@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ink-studio"
+version = "0.1.0"
+description = "Local-first studio that turns poems into carousel slides, captions and song picks"
+requires-python = ">=3.12"
+dependencies = ["playwright>=1.66", "codespell>=2.4", "pyspellchecker>=0.9"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+ink = "ink.cli:main"
+
+[tool.setuptools]
+packages = ["ink"]
+
+[tool.setuptools.package-data]
+ink = ["fonts/*", "data/*", "templates/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

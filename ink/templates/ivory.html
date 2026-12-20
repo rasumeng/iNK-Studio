@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ivory</title>
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond.ttf") format("truetype"); font-weight: 400 800; font-style: normal; }
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond-Italic.ttf") format("truetype"); font-weight: 400 800; font-style: italic; }
+  @font-face { font-family: "Cormorant Garamond"; src: url("../fonts/CormorantGaramond-Italic.ttf") format("truetype"); font-weight: 300 700; font-style: italic; }
+
+  html, body { margin: 0; padding: 0; background: #F5F1E8; }
+
+  .slide {
+    position: relative; width: 1080px; height: 1350px; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 45%, #F5F1E8 50%, #E9E0D0 100%);
+    color: #211F1C;
+    font-family: "EB Garamond", Garamond, serif;
+    font-weight: 400;
+    font-variant-numeric: oldstyle-nums;
+    font-variant-ligatures: common-ligatures;
+  }
+  .grain { position: absolute; left: 0; top: 0; opacity: 0.3; }
+
+  /* 130px side margins; 150px top, 190px bottom (the 40px extra lifts the text above centre) */
+  .frame { position: absolute; left: 130px; right: 130px; top: 150px; bottom: 190px; display: flex; flex-direction: column; justify-content: center; }
+  .text { overflow-wrap: break-word; line-height: 1.5; text-align: left; }
+  .text p { margin: 0; }
+  .prose { text-wrap: pretty; }
+  .verse { white-space: pre-wrap; padding-left: 1em; text-indent: -1em; }
+  .text .gap { margin-top: 0.75em; }
+  .text .verse.gap { margin-top: 1.5em; }
+
+  .cover .title { font-family: "Cormorant Garamond", "EB Garamond", serif; font-style: italic; font-weight: 400; font-size: 120px; line-height: 1.1; margin: 0; overflow-wrap: normal; hyphens: none; }
+  .rule { width: 56px; height: 1px; background: #713D42; margin-bottom: 48px; }
+  .text .sig { font-style: italic; font-size: 32px; margin-top: 56px; }
+  .text .sig-img { display: block; height: 90px; width: auto; max-width: 100%; margin-top: 56px; }
+
+  .num { position: absolute; right: 130px; bottom: 80px; font-size: 26px; line-height: 1; color: #625C53; }
+</style>
+</head>
+<body>
+<div class="slide" id="slide">
+  <svg class="grain" width="1080" height="1350" aria-hidden="true">
+    <filter id="paper" x="0" y="0" width="100%" height="100%">
+      <!-- warm brown specks whose opacity is the noise, stretched sideways a little like paper fibre -->
+      <feTurbulence type="fractalNoise" baseFrequency="0.35 0.6" numOctaves="4" seed="7"/>
+      <feColorMatrix values="0 0 0 0 0.45  0 0 0 0 0.34  0 0 0 0 0.2  1.8 0 0 0 -0.75"/>
+    </filter>
+    <rect width="1080" height="1350" filter="url(#paper)"/>
+  </svg>
+  <div class="frame" id="frame"></div>
+  <div class="num" id="num"></div>
+</div>
+<script>
+  // Text is only ever set with textContent. d: {kind: "cover"|"body", title, units, number, last, signature, signatureImage, size}
+  const endsSentence = (s) => /[.!?…][”’"'»]?$/.test(s.trimEnd());
+
+  // Typography only: a typed ' inside a word is drawn as a proper apostrophe.
+  const curly = (s) => s.replace(/(?<=\p{L})'(?=\p{L})/gu, "’");
+
+  async function setSlide(d) {
+    const frame = document.getElementById("frame");
+    const num = document.getElementById("num");
+    frame.replaceChildren();
+    num.textContent = d.kind === "cover" ? "" : String(d.number);
+
+    const block = document.createElement("div");
+    block.className = d.kind === "cover" ? "text cover" : "text";
+    frame.append(block);
+
+    let title = null;
+    if (d.kind === "cover") {
+      const rule = document.createElement("div");
+      rule.className = "rule";
+      title = document.createElement("h1");
+      title.className = "title";
+      title.textContent = curly(d.title);
+      block.append(rule, title);
+    } else {
+      block.style.fontSize = d.size + "px";
+      d.units.forEach((u, i) => {
+        const p = document.createElement("p");
+        p.textContent = curly(u.text) || "\u00a0";
+        p.className = u.verse ? "verse" : "prose";
+        const gap = u.gap || (!u.verse && i > 0 && endsSentence(d.units[i - 1].text));
+        if (gap && i > 0) p.classList.add("gap");
+        block.append(p);
+      });
+    }
+
+    if (d.kind === "cover" || d.last) {
+      if (d.signatureImage) {
+        const img = document.createElement("img");
+        img.className = "sig-img";
+        img.alt = "";
+        img.src = d.signatureImage;
+        block.append(img);
+      } else if (d.signature) {
+        const sig = document.createElement("p");
+        sig.className = "sig";
+        sig.textContent = "— " + d.signature;
+        block.append(sig);
+      }
+    }
+
+    await Promise.all([...block.querySelectorAll("img")].map((img) => img.decode()));
+
+    if (title) {
+      // Cover title: shrink until it fits the frame and no word overflows.
+      let size = 120;
+      const frameH = () => frame.getBoundingClientRect().height;
+      while (size > 36 && (block.getBoundingClientRect().height > frameH() || title.scrollWidth > title.clientWidth + 0.5)) {
+        size -= 2;
+        title.style.fontSize = size + "px";
+      }
+      return block.getBoundingClientRect().height <= frameH() + 0.5 && title.scrollWidth <= title.clientWidth + 0.5;
+    }
+    return block.getBoundingClientRect().height <= frame.getBoundingClientRect().height + 0.5
+      && [...block.children].every((c) => c.scrollWidth <= block.clientWidth + 0.5);
+  }
+</script>
+</body>
+</html>

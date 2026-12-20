@@ -1,0 +1,38 @@
+{
+  "reflective": {
+    "words": ["think", "wonder", "remember", "understand", "know", "knew", "mind", "words", "page", "question", "past", "time", "mirror", "quiet", "silence", "learn"],
+    "songs": ["Holocene - Bon Iver", "Vienna - Billy Joel", "Nuvole Bianche - Ludovico Einaudi", "Motion Picture Soundtrack - Radiohead", "Fourth of July - Sufjan Stevens", "Both Sides Now - Joni Mitchell"]
+  },
+  "weary": {
+    "words": ["tired", "weary", "sleep", "heavy", "weight", "exhausted", "carry", "rest", "enough", "slow", "ache", "numb"],
+    "songs": ["Re: Stacks - Bon Iver", "Breathe Me - Sia", "Exit Music (For a Film) - Radiohead", "Gymnopédie No. 1 - Erik Satie", "Liability - Lorde", "The Night We Met - Lord Huron"]
+  },
+  "lost": {
+    "words": ["lost", "confused", "scattered", "wander", "fog", "maze", "map", "nowhere", "drift", "pieces", "searching", "blind"],
+    "songs": ["Lost in the Light - Bahamas", "Youth - Daughter", "Space Song - Beach House", "Experience - Ludovico Einaudi", "Where Is My Mind? - Pixies", "To Build a Home - The Cinematic Orchestra"]
+  },
+  "grief": {
+    "words": ["gone", "grave", "goodbye", "mourn", "grief", "tears", "cry", "empty", "funeral", "died", "death", "buried", "ghost"],
+    "songs": ["Casimir Pulaski Day - Sufjan Stevens", "Hurt - Johnny Cash", "Spiegel im Spiegel - Arvo Pärt", "Supermarket Flowers - Ed Sheeran", "Tears in Heaven - Eric Clapton", "I Will Follow You into the Dark - Death Cab for Cutie"]
+  },
+  "love": {
+    "words": ["love", "loved", "kiss", "heart", "hands", "touch", "darling", "beloved", "together", "warm", "yours", "eyes"],
+    "songs": ["First Day of My Life - Bright Eyes", "Bloom - The Paper Kites", "Best Part - Daniel Caesar", "Moon Song - Phoebe Bridgers", "Ribs - Lorde", "Clair de Lune - Claude Debussy"]
+  },
+  "longing": {
+    "words": ["miss", "wish", "away", "distance", "wait", "waiting", "return", "letters", "far", "lonely", "alone", "without", "almost"],
+    "songs": ["Skinny Love - Bon Iver", "Ivy - Frank Ocean", "Comptine d'un autre été - Yann Tiersen", "Apocalypse - Cigarettes After Sex", "Motion Sickness - Phoebe Bridgers", "Somebody Else - The 1975"]
+  },
+  "faith": {
+    "words": ["god", "lord", "pray", "prayer", "grace", "faith", "heaven", "holy", "spirit", "mercy", "soul", "amen", "jesus", "church"],
+    "songs": ["Oceans (Where Feet May Fail) - Hillsong United", "Hold Us Together - H.E.R. & Tauren Wells", "Ultralight Beam - Kanye West", "Jireh - Elevation Worship & Maverick City Music", "Way Maker - Sinach", "Amazing Grace - Aretha Franklin"]
+  },
+  "hopeful": {
+    "words": ["hope", "light", "morning", "dawn", "rise", "begin", "again", "bloom", "sun", "finding", "heal", "grow", "tomorrow", "spring"],
+    "songs": ["Dog Days Are Over - Florence + The Machine", "Here Comes the Sun - The Beatles", "Sunrise - Norah Jones", "Rivers and Roads - The Head and the Heart", "Better Days - OneRepublic", "Saturn - Sleeping at Last"]
+  },
+  "angry": {
+    "words": ["rage", "anger", "burn", "fire", "scream", "hate", "fight", "war", "blood", "break", "betrayed", "lies"],
+    "songs": ["Seven Nation Army - The White Stripes", "Bury a Friend - Billie Eilish", "DNA. - Kendrick Lamar", "You Should See Me in a Crown - Billie Eilish", "Killing in the Name - Rage Against the Machine", "Paint It, Black - The Rolling Stones"]
+  }
+}
