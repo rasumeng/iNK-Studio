@@ -338,12 +338,94 @@ async function jobScreen(slug, refresh) {
         } catch (err) { if (err instanceof NotPaired) throw err; toast(err.message); e.target.disabled = false; }
       },
     }));
+    out.push(el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }));
   } else if (job.state === "needs you") {
     out.push(el("p", { class: "muted", text: "Answer the words above. The slides are redrawn after each answer." }));
   } else if (job.state === "approved") {
-    out.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
+    out.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }),
+      el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }));
   }
   return out;
+}
+
+async function editScreen(slug) {
+  const job = await api(`/api/jobs/${enc(slug)}`);
+  if (!job.units.length) return [...header("Request changes", `#/job/${enc(slug)}`, "This post has not finished running yet.")];
+  const starts = new Set(job.starts);
+  const original = [...starts].sort((a, b) => a - b).join(",");
+
+  const title = el("input", { class: "text", id: "title", maxlength: "80", value: job.title });
+  const caption = el("textarea", { class: "poem small-text", id: "caption", maxlength: "2200" });
+  caption.value = job.caption;
+  const note = el("textarea", { class: "poem small-text", id: "note", maxlength: "500",
+    placeholder: "For example: give the last line its own slide" });
+  note.value = job.note;
+
+  const board = el("div", { class: "board" });
+  function drawBoard() {
+    const rows = [el("div", { class: "slide-label" }, el("span", { text: "Slide 1 · the title" }))];
+    let n = 1; // the title slide comes first
+    job.units.forEach((line, i) => {
+      if (i === 0 || starts.has(i)) {
+        n += 1;
+        rows.push(el("div", { class: "slide-label" },
+          el("span", { text: `Slide ${n}` }),
+          i > 0 ? el("button", { class: "chip", type: "button", text: "Join with the slide above",
+            onclick: () => { starts.delete(i); drawBoard(); } }) : null));
+      } else {
+        rows.push(el("button", { class: "brk", type: "button", "aria-label": `Start a new slide at line ${i + 1}`,
+          text: "+ new slide here", onclick: () => { starts.add(i); drawBoard(); } }));
+      }
+      rows.push(el("div", { class: "line", text: line }));
+    });
+    board.replaceChildren(...rows);
+  }
+  drawBoard();
+
+  const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
+  const form = el("form", {
+    class: "types",
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const payload = {};
+      if (title.value.trim() !== job.title) payload.title = title.value;
+      const now = [...starts].sort((a, b) => a - b);
+      if (now.join(",") !== original) payload.breaks = now;
+      if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
+      if (note.value.trim() !== job.note) payload.note = note.value;
+      if (!Object.keys(payload).length) { toast("Nothing has changed yet"); return; }
+      send.disabled = true;
+      try {
+        await api(`/api/jobs/${enc(slug)}/changes`, { json: payload });
+        toast("Sent. The studio is redoing the slides");
+        location.hash = `#/job/${enc(slug)}`;
+      } catch (err) {
+        if (err instanceof NotPaired) throw err;
+        toast(err.message);
+        send.disabled = false;
+      }
+    },
+  },
+    el("label", { class: "field", for: "title", text: "Title" }, title),
+    el("h2", { class: "label", text: "Where slides break" }),
+    el("p", { class: "muted", text: "Tap between lines to start a new slide, or join a slide with the one above." }),
+    board,
+    job.splitter === "author" ? el("button", {
+      class: "btn secondary", type: "button", text: "Go back to automatic breaks",
+      onclick: async () => {
+        await api(`/api/jobs/${enc(slug)}/changes`, { json: { reset_breaks: true } });
+        location.hash = `#/job/${enc(slug)}`;
+      },
+    }) : null,
+    el("label", { class: "field", for: "caption", text: "Caption" }, caption),
+    el("p", { class: "muted", text: "Edit it freely. Empty it to have the studio write one again." }),
+    el("label", { class: "field", for: "note", text: "Note for the studio" }, note),
+    el("p", { class: "muted", text: job.has_model
+      ? "The AI reads this when it chooses where slides break. Moving breaks yourself above always wins."
+      : "No AI model is set on the laptop, so a note is kept but cannot move breaks. Move them yourself above." }),
+    el("p", { class: "muted", text: "Your poem’s words never change, only spelling you approved." }),
+    send);
+  return [...header("Request changes", `#/job/${enc(slug)}`, job.title), form];
 }
 
 function tile(item) {
@@ -409,7 +491,7 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = tab === name || (tab === "new" && name === "compose") || (tab === "home" && name === "job") || (tab === "vault" && name === "vault");
+    const on = tab === name || (tab === "new" && name === "compose") || (tab === "home" && (name === "job" || name === "edit")) || (tab === "vault" && name === "vault");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -419,6 +501,7 @@ async function render(keepScroll) {
     if (name === "new") nodes = newScreen();
     else if (name === "compose") nodes = composeScreen();
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
+    else if (name === "edit" && id) nodes = await editScreen(id);
     else if (name === "vault" && id) nodes = await itemScreen(id);
     else if (name === "vault") nodes = await vaultScreen();
     else nodes = await homeScreen(keepScroll);

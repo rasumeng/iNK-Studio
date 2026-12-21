@@ -391,3 +391,61 @@ def test_new_keeps_job_when_run_fails(fakes, root, tmp_path, capsys):
     assert "browser missing" in err and "ink run quiet-room" in err
     assert "Traceback" not in err
     assert (root / "quiet-room" / "job.json").exists()
+
+
+def test_author_breaks_title_and_caption(fakes, root):
+    job = make(root, fixes={"wrod": "word"})
+    run(job)
+    approve(job, cfg())
+    jobs.request_changes(job, title="New Name", breaks=[2, 0], caption="My own words.\n#poetry")
+    assert read_job(job)["approved"] is False
+    fakes["calls"].clear()
+    result = run(job)
+    assert "rules" not in fakes["calls"] and "fix" not in fakes["calls"]  # analysis is untouched
+    board = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))
+    assert board["splitter"] == "author" and [len(s) for s in board["slides"]] == [2, 2]
+    assert (job / "caption.txt").read_text(encoding="utf-8") == "My own words.\n#poetry\n"
+    assert read_job(job)["title"] == "New Name" and "slides" in result["ran"]
+    assert len(read_job(job)["requests"]) == 1
+
+    jobs.request_changes(job, caption="")  # empty: written again by the studio
+    run(job)
+    assert "My own words" not in (job / "caption.txt").read_text(encoding="utf-8")
+    jobs.request_changes(job, reset_breaks=True)
+    run(job)
+    board = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))
+    assert board["splitter"] == "rules"
+
+
+def test_a_note_goes_to_the_model(fakes, root, monkeypatch):
+    seen = {}
+
+    def model(units, model, note=""):
+        seen["note"] = note
+        return [0, 1]
+
+    monkeypatch.setattr(jobs.llm, "break_by_model", model)
+    job = make(root, model="m", fixes={"wrod": "word"})
+    run(job)
+    jobs.request_changes(job, breaks=[0, 3])
+    run(job)
+    jobs.request_changes(job, note="give the last line room")
+    run(job)
+    assert seen["note"] == "give the last line room"
+    board = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))
+    assert board["splitter"] == "m"  # the note cleared the hand-made breaks
+
+
+@pytest.mark.parametrize("kw", [{"title": ""}, {"title": "x" * 81}, {"breaks": [99]}, {"breaks": ["1"]},
+                                {"caption": "x" * 2201}, {"note": "x" * 501}, {}])
+def test_bad_change_requests(fakes, root, kw):
+    job = make(root, fixes={"wrod": "word"})
+    run(job)
+    with pytest.raises(ValueError):
+        jobs.request_changes(job, **kw)
+
+
+def test_old_jobs_stay_current(fakes, root):
+    job = make(root, fixes={"wrod": "word"})
+    run(job)
+    assert status(root, cfg())[0]["state"] == "ready"  # no change keys, same hashes as before

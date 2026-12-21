@@ -152,3 +152,10 @@ def test_empty_units_return_none_without_calling(server):
     calls, _ = server
     assert break_by_model([], "m") is None
     assert calls == []
+
+
+def test_note_is_in_the_prompt():
+    from ink.llm import _prompt
+    units = [{"text": "a line", "gap": False}]
+    assert "<note>last line alone</note>" in _prompt(units, 230, 19, "last line alone")
+    assert "<note>" not in _prompt(units, 230, 19)
