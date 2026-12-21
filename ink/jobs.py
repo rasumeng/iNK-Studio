@@ -213,6 +213,11 @@ def _group(units, starts, verse):
             for a, b in zip(starts, ends)]
 
 
+def _set(data, *keys):
+    """The author's change requests that are set. Unset ones are left out so older jobs stay current."""
+    return {k: data[k] for k in keys if data.get(k) not in (None, "")}
+
+
 def _hashes(job, data, config):
     """Input hash of every stage, from what is on disk now (None if an upstream file is missing)."""
     job = Path(job)
@@ -223,14 +228,16 @@ def _hashes(job, data, config):
     sig_img = _signature_image(config)
     return {
         "analysis": _json_hash({"text": original, "fixes": data["fixes"]}),
-        "storyboard": _json_hash({"units": analysis["units"], "model": data["model"]}) if analysis else None,
+        "storyboard": _json_hash({"units": analysis["units"], "model": data["model"],
+                                  **_set(data, "breaks", "note")}) if analysis else None,
         "slides": _json_hash({
             "slides": storyboard["slides"], "title": data["title"], "signature": sig,
             "image": _file_sha(sig_img) if sig_img else None,
             "design": [_file_sha(p) for p in DESIGN_FILES],
         }) if storyboard else None,
         "caption": _json_hash({"number": data["number"], "title": data["title"],
-                               "quote": analysis["quote"], "signature": sig}) if analysis else None,
+                               "quote": analysis["quote"], "signature": sig,
+                               **_set(data, "caption")}) if analysis else None,
         "songs": _json_hash({"moods": analysis["moods"], "songs": _file_sha(SONGS)}) if analysis else None,
     }
 
@@ -309,17 +316,20 @@ def run_job(job, config, on_stage=None):
             _done(job, data, ran, stage, digest, out)
         elif stage == "storyboard":
             analysis = _read_json(job, "analysis.json")
-            units, model = analysis["units"], data["model"]
+            units, model, note = analysis["units"], data["model"], data.get("note") or ""
             splitter, starts = "rules", None
-            if model:
-                starts = llm.break_by_model(units, model)
+            if data.get("breaks") is not None:
+                splitter, starts = "author", data["breaks"]
+            elif model:
+                starts = (llm.break_by_model(units, model, note=note) if note
+                          else llm.break_by_model(units, model))
                 if starts is not None:
                     splitter = model
             if starts is None:
                 starts = poem.break_by_rules(units)
             slides = _group(units, starts, analysis["verse"])
             out = _put(job, data, "storyboard.json", _dump({"splitter": splitter, "slides": slides}))
-            failed = bool(model) and splitter != model  # no record, so the next run asks the model again
+            failed = bool(model) and splitter == "rules"  # no record, so the next run asks the model again
             _done(job, data, ran, stage, None if failed else digest, out)
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
@@ -328,7 +338,10 @@ def run_job(job, config, on_stage=None):
             _done(job, data, ran, stage, digest)
         elif stage == "caption":
             analysis = _read_json(job, "analysis.json")
-            text = extras.caption(data["number"], data["title"], analysis["quote"], sig)
+            if data.get("caption"):
+                text = data["caption"].rstrip() + "\n"  # the author's own caption, used as written
+            else:
+                text = extras.caption(data["number"], data["title"], analysis["quote"], sig)
             out = _put(job, data, "caption.txt", text)
             _done(job, data, ran, stage, digest, out)
         elif stage == "songs":
@@ -340,6 +353,48 @@ def run_job(job, config, on_stage=None):
     storyboard = _read_json(job, "storyboard.json")
     return {"ran": ran, "analysis": _read_json(job, "analysis.json"),
             "splitter": storyboard.get("splitter", "rules")}
+
+
+MAX_TITLE, MAX_CAPTION, MAX_NOTE = 80, 2200, 500
+
+
+def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False):
+    """Record the author's changes. Only titles, captions and where slides break can change;
+    the poem's words never do. Returns the request as logged in job.json."""
+    job = Path(job)
+    data = read_job(job)
+    request = {}
+    if title is not None:
+        title = " ".join(title.split())
+        if not title or len(title) > MAX_TITLE:
+            raise ValueError(f"the title must be 1 to {MAX_TITLE} characters")
+        data["title"] = request["title"] = title
+    if reset_breaks:
+        data.pop("breaks", None)
+        request["breaks"] = "automatic"
+    elif breaks is not None:
+        units = len(_read_json(job, "analysis.json")["units"])
+        if not all(type(b) is int and 0 <= b < units for b in breaks):
+            raise ValueError(f"each break must be a line number from 0 to {units - 1}")
+        data["breaks"] = request["breaks"] = sorted({0, *breaks})
+    if caption is not None:
+        caption = caption.replace("\r\n", "\n").strip()
+        if len(caption) > MAX_CAPTION:
+            raise ValueError(f"the caption is longer than Instagram's {MAX_CAPTION} characters")
+        data["caption"] = request["caption"] = caption  # empty means: write it for me again
+    if note is not None:
+        note = note.strip()
+        if len(note) > MAX_NOTE:
+            raise ValueError(f"the note is longer than {MAX_NOTE} characters")
+        data["note"] = request["note"] = note
+        if note and data.get("breaks") is not None and breaks is None:
+            data.pop("breaks")  # a note asks the model to choose again
+    if not request:
+        raise ValueError("there is nothing to change")
+    data.setdefault("requests", []).append(request)
+    data["approved"] = False
+    _save(job, data)
+    return request
 
 
 def approve(job, config=None):

@@ -153,3 +153,21 @@ def test_slides_are_cached_by_version(client):
     client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "wrod"}})
     settle(client)
     assert client.get(f"/api/jobs/{slug}").json()["slide_rev"] != rev  # redrawn slides get new URLs
+
+
+def test_request_changes_reruns(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["units"] and job["starts"][0] == 0 and job["splitter"] == "rules"
+    r = client.post(f"/api/jobs/{slug}/changes", json={"breaks": [0, 1], "caption": "Mine."})
+    assert r.status_code == 200
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["starts"] == [0, 1] and job["splitter"] == "author"
+    assert job["caption"] == "Mine.\n" and job["own_caption"] and job["state"] == "ready"
+    assert client.post(f"/api/jobs/{slug}/changes", json={}).status_code == 400
+    assert client.post(f"/api/jobs/{slug}/changes", json={"breaks": "0,1"}).status_code == 400
+    assert client.post(f"/api/jobs/{slug}/changes", json={"text": "new words"}).status_code == 400

@@ -193,7 +193,26 @@ def job_view(job, config, worker):
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
+        **_layout(job, data, config),
     }
+
+
+def _layout(job, data, config):
+    """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
+    units, starts, splitter = [], [], ""
+    try:
+        units = [u["text"] for u in jobs._read_json(job, "analysis.json")["units"]]
+        board = jobs._read_json(job, "storyboard.json")
+        splitter = board.get("splitter", "rules")
+        n = 0
+        for slide in board["slides"]:
+            starts.append(n)
+            n += len(slide)
+    except (OSError, ValueError):
+        pass
+    return {"units": units, "starts": starts, "splitter": splitter,
+            "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
+            "has_model": bool(data.get("model"))}
 
 
 def create_app(config=None, run=None, token=None, pairing=None):
@@ -302,6 +321,24 @@ def create_app(config=None, run=None, token=None, pairing=None):
                 isinstance(k, str) and isinstance(v, str) and k and v for k, v in fixes.items()):
             raise HTTPException(400, "fixes must map each word to its replacement")
         jobs.update_options(job, fixes={k.lower(): v for k, v in fixes.items()})
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.post("/api/jobs/{slug}/changes")
+    def request_changes(slug: str, payload: dict = Body(...)):
+        job = _job(slug)
+        if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
+            raise HTTPException(409, "still working on it")
+        fields = {}
+        for key, kind in (("title", str), ("caption", str), ("note", str), ("breaks", list)):
+            if key in payload and payload[key] is not None:
+                if not isinstance(payload[key], kind):
+                    raise HTTPException(400, f"{key} has the wrong type")
+                fields[key] = payload[key]
+        try:
+            jobs.request_changes(job, reset_breaks=payload.get("reset_breaks") is True, **fields)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
         worker.submit(job)
         return job_view(job, config, worker)
 

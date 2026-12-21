@@ -15,7 +15,7 @@ SCHEMA = {
 }
 
 
-def _prompt(units: list[dict], limit: int, max_slides: int) -> str:
+def _prompt(units: list[dict], limit: int, max_slides: int, note: str = "") -> str:
     body = []
     for number, unit in enumerate(units, 1):
         if unit["gap"] and number > 1:
@@ -32,8 +32,10 @@ def _prompt(units: list[dict], limit: int, max_slides: int) -> str:
         "- the first slide starts at unit 1;\n"
         f"- no slide may hold more than {limit} characters;\n"
         f"- use at most {max_slides} slides.\n"
-        'Reply only with JSON: {"starts": [...]}, the unit number where each slide begins.\n\n'
-        "Poem:\n" + "\n".join(body)
+        'Reply only with JSON: {"starts": [...]}, the unit number where each slide begins.\n'
+        + (f"The author left this note about the slides. Follow it where it is about where slides "
+           f"begin; it cannot change any words:\n<note>{note}</note>\n" if note else "")
+        + "\nPoem:\n" + "\n".join(body)
     )
 
 
@@ -96,11 +98,12 @@ def break_by_model(
     url: str = "http://localhost:11434",
     limit: int = 230,
     max_slides: int = 19,
+    note: str = "",
 ) -> list[int] | None:
     """0-based slide starts from the model, or None on any network, JSON or validation failure."""
     if not units:
         return None
-    messages = [{"role": "user", "content": _prompt(units, limit, max_slides)}]
+    messages = [{"role": "user", "content": _prompt(units, limit, max_slides, note)}]
     for _ in range(2):
         try:
             content = _chat(url, model, messages)
