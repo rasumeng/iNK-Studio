@@ -1,4 +1,4 @@
-"""The `ink` command: new, run, status, approve."""
+"""The `ink` command: new, run, status, approve, vault, serve."""
 
 import argparse
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
 
+from ink import vault
 from ink.jobs import (approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
                       status, title_from, update_options)
 
@@ -94,7 +95,26 @@ def _status(args, config):
 def _approve(args, config):
     job = job_folder(_root(config), args.slug)
     approve(job, config)
+    folder = vault.add(job, config)
     print(f"approved: {job.name}")
+    print(f"saved to the vault: {folder}")
+    return 0
+
+
+def _vault(args, config):
+    items = vault.list_items(vault.vault_dir(config))
+    if not items:
+        print("the vault is empty")
+    for i in items:
+        mark = "posted" if i["posted"] else "waiting"
+        print(f"{i['id']}  {mark:<7}  {i['slides']} slides  {i['title']}")
+    return 0
+
+
+def _serve(args, config):
+    from ink.server import serve
+
+    serve(args.host, args.port)
     return 0
 
 
@@ -122,9 +142,16 @@ def _parser():
 
     sub.add_parser("status", help="list jobs").set_defaults(handler=_status)
 
-    approve_p = sub.add_parser("approve", help="mark a finished job as approved")
+    approve_p = sub.add_parser("approve", help="approve a finished job and copy it into the vault")
     approve_p.add_argument("slug")
     approve_p.set_defaults(handler=_approve)
+
+    sub.add_parser("vault", help="list approved posts in the vault").set_defaults(handler=_vault)
+
+    serve_p = sub.add_parser("serve", help="run the local server and phone app")
+    serve_p.add_argument("--host", default="127.0.0.1")
+    serve_p.add_argument("--port", type=int, default=8765)
+    serve_p.set_defaults(handler=_serve)
     return p
 
 

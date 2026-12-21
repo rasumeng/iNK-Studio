@@ -77,6 +77,7 @@ def fakes(tmp_path, monkeypatch):
     repo.mkdir()
     monkeypatch.setattr(jobs, "ROOT", repo)
     monkeypatch.setenv("INK_JOBS_DIR", str(tmp_path / "jobs"))
+    monkeypatch.setenv("INK_VAULT_DIR", str(tmp_path / "vault"))
 
     def fix_spelling(text, fixes):
         state["calls"].append("fix")
