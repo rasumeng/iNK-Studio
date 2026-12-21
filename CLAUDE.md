@@ -1,0 +1,32 @@
+# iNK Studio
+
+Local-first studio that turns a poem into carousel slides, a caption and song picks.
+Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwright).
+
+## Rules
+
+- **Never change a poem's wording.** Only spelling is fixed, and every fix is recorded. Models choose
+  positions (where slides break, which line to quote) and never return poem text.
+- **Never commit private content**: poems, the signature, account handles. They live in the jobs folder
+  (default `~/ink-jobs`, outside the repo) and in gitignored `config.json`. Tests use text written for the tests.
+- **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
+- Songs are titles only. Never download or bundle audio.
+- Nothing posts on its own. `ink approve` only marks a job as approved.
+- It must work with no model. A failed or invalid model answer falls back to the rules.
+
+## Layout
+
+- `ink/poem.py`: spelling, units, rule-based slide breaks
+- `ink/llm.py`: slide breaks from a local Ollama model
+- `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
+- `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
+- `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
+
+A job folder holds `original.txt`, `job.json`, `analysis.json`, `storyboard.json`, `slides/`,
+`caption.txt` and `songs.txt`. A stage reruns only when its inputs change.
+
+## Commands
+
+    .venv\Scripts\python -m pip install -e .[dev]
+    .venv\Scripts\python -m playwright install chromium --only-shell
+    .venv\Scripts\python -m pytest

@@ -1,0 +1,143 @@
+"""The `ink` command: new, run, status, approve."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from playwright.sync_api import Error as PlaywrightError
+
+from ink.jobs import (approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
+                      status, title_from, update_options)
+
+EXPECTED = (OSError, ValueError, PlaywrightError)
+
+
+def _fix(text):
+    word, sep, right = text.partition("=")
+    if not sep or not word or not right:
+        raise argparse.ArgumentTypeError(f"expected word=replacement, got '{text}'")
+    return word.lower(), right
+
+
+def _root(config):
+    root = jobs_dir(config)
+    if any(part.startswith("OneDrive") for part in root.parts):
+        print("warning: this jobs folder is inside OneDrive, so the poems will sync to the cloud",
+              file=sys.stderr)
+    return root
+
+
+def _report(job, result, model):
+    analysis = result["analysis"]
+    print(f"job: {job}")
+    print(f"ran: {', '.join(result['ran']) or 'nothing, all up to date'}")
+    for f in analysis["fixed"]:
+        print(f"fixed: {f['from']} -> {f['to']}")
+    for u in analysis["unsure"]:
+        guess = u["suggestion"]
+        print(f"unsure: {u['word']} (left as written)" + (f", maybe {guess}?" if guess else ""))
+        print(f"  change: ink run {job.name} --fix {u['word']}={guess or 'REPLACEMENT'}")
+        print(f"  keep:   ink run {job.name} --fix {u['word']}={u['word']}")
+    slides = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))["slides"]
+    if result["splitter"] == "rules":
+        how = "rules chose the breaks" + (f" (model {model} failed, so rules were used)" if model else "")
+    else:
+        how = f"model {result['splitter']} chose the breaks"
+    print(f"slides: {len(slides)}, {how}")
+    print()
+    print((job / "caption.txt").read_text(encoding="utf-8"), end="")
+    print("songs:")
+    for line in (job / "songs.txt").read_text(encoding="utf-8").splitlines():
+        print(f"  {line}")
+
+
+def _execute(job, config, new):
+    try:
+        result = run_job(job, config)
+    except EXPECTED as e:
+        kept = f"; the job was kept, use `ink run {job.name}`" if new else ""
+        print(f"error: {e}{kept}", file=sys.stderr)
+        return 1
+    _report(job, result, read_job(job)["model"])
+    return 0
+
+
+def _new(args, config):
+    path = Path(args.poem)
+    text = path.read_text(encoding="utf-8")
+    if args.rules:
+        model = ""
+    else:
+        model = args.model if args.model is not None else config["model"]
+    job = create_job(_root(config), text, args.title or title_from(path), model,
+                     dict(args.fix or []), args.number)
+    return _execute(job, config, new=True)
+
+
+def _run(args, config):
+    job = job_folder(_root(config), args.slug)
+    update_options(job, "" if args.rules else args.model, dict(args.fix or []))
+    return _execute(job, config, new=False)
+
+
+def _status(args, config):
+    rows = status(_root(config), config)
+    if not rows:
+        print("no jobs yet")
+    for r in rows:
+        number = f"{r['number']:03d}" if r["number"] is not None else "---"
+        print(f"{number}  {r['state']:<9}  {r['slug']}  {r['title']}")
+    return 0
+
+
+def _approve(args, config):
+    job = job_folder(_root(config), args.slug)
+    approve(job, config)
+    print(f"approved: {job.name}")
+    return 0
+
+
+def _parser():
+    p = argparse.ArgumentParser(prog="ink", description="Poem to carousel slides, a caption and song picks.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    new = sub.add_parser("new", help="create a job from a poem file and run it")
+    new.add_argument("poem")
+    new.add_argument("--title")
+    new.add_argument("--number", type=int)
+    group = new.add_mutually_exclusive_group()
+    group.add_argument("--model")
+    group.add_argument("--rules", action="store_true")
+    new.add_argument("--fix", action="append", type=_fix, metavar="word=replacement")
+    new.set_defaults(handler=_new)
+
+    run = sub.add_parser("run", help="rerun a job after changing its options")
+    run.add_argument("slug")
+    group = run.add_mutually_exclusive_group()
+    group.add_argument("--model")
+    group.add_argument("--rules", action="store_true")
+    run.add_argument("--fix", action="append", type=_fix, metavar="word=replacement")
+    run.set_defaults(handler=_run)
+
+    sub.add_parser("status", help="list jobs").set_defaults(handler=_status)
+
+    approve_p = sub.add_parser("approve", help="mark a finished job as approved")
+    approve_p.add_argument("slug")
+    approve_p.set_defaults(handler=_approve)
+    return p
+
+
+def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    args = _parser().parse_args(argv)
+    try:
+        return args.handler(args, load_config())
+    except EXPECTED as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
