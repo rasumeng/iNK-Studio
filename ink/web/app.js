@@ -65,8 +65,10 @@ function toast(text) {
 
 function enc(s) { return encodeURIComponent(s); }
 
-function slideUrl(kind, id, name) {
-  return kind === "job" ? `/api/jobs/${enc(id)}/slides/${enc(name)}` : `/api/vault/${enc(id)}/slides/${enc(name)}`;
+// The version in the URL lets the phone keep each slide and download it only once.
+function slideUrl(kind, id, name, rev) {
+  const base = kind === "job" ? `/api/jobs/${enc(id)}/slides/${enc(name)}` : `/api/vault/${enc(id)}/slides/${enc(name)}`;
+  return rev ? `${base}?v=${enc(rev)}` : base;
 }
 
 function percent(job) {
@@ -158,8 +160,18 @@ function jobCard(job) {
       : null);
 }
 
-async function homeScreen() {
+class Unchanged extends Error {}
+const lastData = {};
+// A live update only redraws when the data really changed, so images are never torn down mid-load.
+function changed(key, data, refresh) {
+  const text = JSON.stringify(data);
+  if (refresh && lastData[key] === text) throw new Unchanged();
+  lastData[key] = text;
+}
+
+async function homeScreen(refresh) {
   const [jobs, items] = await Promise.all([api("/api/jobs"), api("/api/vault")]);
+  changed("home", [jobs, items], refresh);
   const open = jobs.filter((j) => j.state !== "approved").reverse();
   const out = [
     ...header("Studio", null, "Send something from here. The laptop does the work."),
@@ -236,10 +248,10 @@ function copyButton(text) {
   });
 }
 
-async function saveAll(kind, id, names, label) {
+async function saveAll(kind, id, names, label, rev) {
   try {
     const files = await Promise.all(names.map(async (n) => {
-      const res = await fetch(slideUrl(kind, id, n), { credentials: "same-origin" });
+      const res = await fetch(slideUrl(kind, id, n, rev), { credentials: "same-origin" });
       if (!res.ok) throw new Error("could not load a slide");
       return new File([await res.blob()], `${label}-${n}`, { type: "image/png" });
     }));
@@ -253,13 +265,14 @@ async function saveAll(kind, id, names, label) {
   toast("Press and hold each slide, then Save to Photos");
 }
 
-function slideStrip(kind, id, names) {
+function slideStrip(kind, id, names, rev) {
   return el("div", { class: "slides" },
-    names.map((n, i) => el("img", { src: slideUrl(kind, id, n), alt: `Slide ${i + 1} of ${names.length}`, loading: "lazy" })));
+    names.map((n, i) => el("img", { src: slideUrl(kind, id, n, rev), alt: `Slide ${i + 1} of ${names.length}`, decoding: "async" })));
 }
 
-async function jobScreen(slug) {
+async function jobScreen(slug, refresh) {
   const job = await api(`/api/jobs/${enc(slug)}`);
+  changed(`job/${slug}`, job, refresh);
   const out = header(job.title, "#/home", STATE_TEXT[job.state] || job.state);
 
   if (job.state === "queued" || job.state === "running") {
@@ -308,7 +321,7 @@ async function jobScreen(slug) {
   }
 
   if (job.slides.length) {
-    out.push(el("h2", { class: "label", text: `${job.slides.length} slides` }), slideStrip("job", slug, job.slides));
+    out.push(el("h2", { class: "label", text: `${job.slides.length} slides` }), slideStrip("job", slug, job.slides, job.slide_rev));
   }
   if (job.caption) out.push(el("h2", { class: "label", text: "Caption" }), el("pre", { class: "caption", text: job.caption }));
   out.push(songsList(job.songs));
@@ -336,7 +349,7 @@ async function jobScreen(slug) {
 function tile(item) {
   const first = item.cover;
   return el("a", { class: "tile", href: `#/vault/${enc(item.id)}` },
-    first ? el("img", { src: slideUrl("vault", item.id, first), alt: "", loading: "lazy" }) : el("div", { class: "ph" }),
+    first ? el("img", { src: slideUrl("vault", item.id, first, item.approved_at), alt: "", loading: "lazy", decoding: "async" }) : el("div", { class: "ph" }),
     el("span", { class: "title", text: item.title }),
     el("span", { class: item.posted ? "good" : "small", text: item.posted ? "Posted" : `${item.slides} slides` }));
 }
@@ -360,9 +373,9 @@ async function itemScreen(id) {
   const label = `ink-${String(item.number ?? "").padStart(3, "0")}`;
   return [
     ...header(item.title, "#/vault", item.posted ? "Posted" : "Ready to post"),
-    slideStrip("vault", item.id, item.slide_files),
+    slideStrip("vault", item.id, item.slide_files, item.approved_at),
     el("div", { class: "btns" },
-      el("button", { class: "btn", type: "button", text: "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label) })),
+      el("button", { class: "btn", type: "button", text: "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
     copyButton(item.caption),
@@ -405,11 +418,12 @@ async function render(keepScroll) {
     const id = arg ? decodeURIComponent(arg) : "";
     if (name === "new") nodes = newScreen();
     else if (name === "compose") nodes = composeScreen();
-    else if (name === "job" && id) nodes = await jobScreen(id);
+    else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
     else if (name === "vault" && id) nodes = await itemScreen(id);
     else if (name === "vault") nodes = await vaultScreen();
-    else nodes = await homeScreen();
+    else nodes = await homeScreen(keepScroll);
   } catch (err) {
+    if (err instanceof Unchanged) return;
     nodes = err instanceof NotPaired
       ? pairScreen()
       : [...header("Can’t reach the laptop", null, err.message),
