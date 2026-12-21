@@ -479,3 +479,9 @@ def test_moving_breaks_clears_retyped_slides(fakes, root):
         jobs.request_changes(job, breaks=[0, 2], slide_text={"0": "x"})
     with pytest.raises(ValueError, match="no slide"):
         jobs.request_changes(job, slide_text={"9": "x"})
+
+
+def test_retyped_slide_keeps_prose_style():
+    board = {"slides": [[{"text": "One long prose sentence.", "gap": False, "verse": False}]]}
+    out = jobs.final_slides(board, {"slide_text": {"0": "One long\nprose sentence."}})[0]
+    assert all(u["verse"] is False and u["typed"] for u in out)

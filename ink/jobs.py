@@ -360,13 +360,16 @@ MAX_TITLE, MAX_CAPTION, MAX_NOTE, MAX_SLIDE = 80, 2200, 500, 1200
 
 
 def text_units(text, verse=True):
-    """Slide text typed by the author: each line is its own line on the slide, a blank line a gap."""
+    """Slide text typed by the author: each line is its own line on the slide, a blank line a gap.
+
+    The lines keep the poem's own style (verse or prose), so a retyped slide looks like the rest.
+    They are marked typed, so only the author's blank lines add space between them."""
     units, gap = [], False
     for line in text.replace("\r\n", "\n").split("\n"):
         if not line.strip():
             gap = bool(units)
             continue
-        units.append({"text": line.rstrip(), "gap": gap, "verse": verse})
+        units.append({"text": line.rstrip(), "gap": gap, "verse": verse, "typed": True})
         gap = False
     return units
 
@@ -384,7 +387,7 @@ def units_text(units):
 def final_slides(storyboard, data):
     """The slides as rendered: the storyboard, with any slide the author retyped by hand."""
     edits = data.get("slide_text") or {}
-    return [text_units(edits[str(i)]) if str(i) in edits else slide
+    return [text_units(edits[str(i)], verse=bool(slide and slide[0]["verse"])) if str(i) in edits else slide
             for i, slide in enumerate(storyboard["slides"])]
 
 

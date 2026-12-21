@@ -82,7 +82,8 @@
         const p = document.createElement("p");
         p.textContent = curly(u.text) || "\u00a0";
         p.className = u.verse ? "verse" : "prose";
-        const gap = u.gap || (!u.verse && i > 0 && endsSentence(d.units[i - 1].text));
+        // Prose gets a little space after each sentence; lines the author typed only where they left a blank line.
+        const gap = u.gap || (!u.verse && !u.typed && i > 0 && endsSentence(d.units[i - 1].text));
         if (gap && i > 0) p.classList.add("gap");
         block.append(p);
       });
