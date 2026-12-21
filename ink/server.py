@@ -1,0 +1,339 @@
+"""The local server: one job queue, the vault, and the phone web app, behind a token.
+
+It listens on 127.0.0.1 only. `tailscale serve` passes your tailnet's HTTPS traffic to it, so the
+phone reaches it privately and nothing is exposed to the internet. Every /api call needs the token,
+sent as `Authorization: Bearer <token>` or the cookie set by visiting /pair?token=<token> once.
+"""
+
+import json
+import queue
+import secrets
+import threading
+import time
+from pathlib import Path
+
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from ink import jobs, poem, vault
+
+WEB = Path(__file__).parent / "web"
+FONTS = Path(__file__).parent / "fonts"
+COOKIE = "ink_token"
+MAX_POEM = 20_000  # characters
+STAGE_LABELS = {
+    "analysis": "Checking spelling",
+    "storyboard": "Choosing slide breaks",
+    "slides": "Rendering slides",
+    "caption": "Writing the caption",
+    "songs": "Picking songs",
+}
+
+
+def load_token(root):
+    """The token lives in the jobs folder, outside the repo, and is made on first start."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / ".server-token"
+    if path.is_file():
+        token = path.read_text(encoding="utf-8").strip()
+        if len(token) >= 32:
+            return token
+    token = secrets.token_urlsafe(32)
+    path.write_text(token + "\n", encoding="utf-8")
+    return token
+
+
+class Worker:
+    """Runs one job at a time, so the GPU and Chromium are never shared."""
+
+    def __init__(self, config, run=None):
+        self.config = config
+        self.run = run or jobs.run_job
+        self.queue = queue.Queue()
+        self.progress = {}  # slug -> {"state", "stage", "label", "error", "updated"}
+        self.version = 0
+        self.changed = threading.Condition()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _set(self, slug, **fields):
+        with self.changed:
+            entry = self.progress.setdefault(slug, {})
+            entry.update(fields, updated=time.time())
+            self.version += 1
+            self.changed.notify_all()
+
+    def submit(self, job):
+        job = Path(job)
+        if self.progress.get(job.name, {}).get("state") in ("queued", "running"):
+            return
+        self._set(job.name, state="queued", stage=None, label="Queued", error=None)
+        self.queue.put(job)
+
+    def wait_change(self, version, timeout):
+        with self.changed:
+            self.changed.wait_for(lambda: self.version != version, timeout=timeout)
+            return self.version
+
+    def idle(self):
+        return self.queue.unfinished_tasks == 0
+
+    def _loop(self):
+        while True:
+            job = self.queue.get()
+            slug = job.name
+            try:
+                self._set(slug, state="running", label="Starting")
+
+                def on_stage(stage, slug=slug):
+                    self._set(slug, stage=stage, label=STAGE_LABELS.get(stage, stage))
+
+                self.run(job, self.config, on_stage=on_stage)
+                self._set(slug, state="done", stage=None, label="Done")
+            except Exception as e:  # report every failure to the phone instead of dying
+                self._set(slug, state="error", stage=None, label="Failed", error=str(e))
+            finally:
+                self.queue.task_done()
+
+
+def _read_text(path):
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def job_view(job, config, worker):
+    job = Path(job)
+    data = jobs.read_job(job)
+    progress = dict(worker.progress.get(job.name, {}))
+    analysis = {}
+    if (job / "analysis.json").is_file():
+        try:
+            analysis = json.loads((job / "analysis.json").read_text(encoding="utf-8"))
+        except ValueError:
+            analysis = {}
+    slides = sorted(p.name for p in (job / "slides").glob("*.png")) if (job / "slides").is_dir() else []
+    busy = progress.get("state") in ("queued", "running")
+    try:
+        current = jobs.is_current(job, config)
+    except (OSError, ValueError):
+        current = False
+    unsure = [u for u in analysis.get("unsure", []) if u["word"].lower() not in data["fixes"]]
+    if busy:
+        state = progress["state"]
+    elif progress.get("state") == "error":
+        state = "error"
+    elif not current:
+        state = "needs run"
+    elif data.get("approved"):
+        state = "approved"
+    elif unsure:
+        state = "needs you"
+    else:
+        state = "ready"
+    return {
+        "slug": job.name,
+        "title": data["title"],
+        "number": data["number"],
+        "content_type": "post.carousel.text",
+        "state": state,
+        "progress": progress,
+        "fixed": analysis.get("fixed", []),
+        "unsure": unsure,
+        "slides": slides if not busy else [],
+        "caption": _read_text(job / "caption.txt") if not busy else "",
+        "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
+        "approved": bool(data.get("approved")),
+    }
+
+
+def create_app(config=None, run=None, token=None):
+    config = jobs.load_config() if config is None else config
+    root = jobs.jobs_dir(config)
+    root.mkdir(parents=True, exist_ok=True)
+    vroot = vault.vault_dir(config)
+    token = token or load_token(root)
+    worker = Worker(config, run)
+    app = FastAPI(title="iNK Studio", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.worker = worker
+    app.state.token = token
+
+    def _authorised(request):
+        header = request.headers.get("authorization", "")
+        given = header[7:] if header.lower().startswith("bearer ") else request.cookies.get(COOKIE, "")
+        return secrets.compare_digest(given.encode(), token.encode())
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+            if not _authorised(request):
+                return JSONResponse({"error": "not paired: open the pairing link from `ink serve`"},
+                                    status_code=401)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def _job(slug):
+        try:
+            return jobs.job_folder(root, slug)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
+
+    def _item(item_id):
+        try:
+            return vault.item_folder(vroot, item_id)
+        except ValueError as e:
+            raise HTTPException(404, str(e)) from None
+
+    @app.get("/pair")
+    def pair(request: Request):
+        given = request.query_params.get("token", "")
+        if not secrets.compare_digest(given.encode(), token.encode()):
+            raise HTTPException(401, "wrong pairing token")
+        response = RedirectResponse("/", status_code=303)
+        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+        response.set_cookie(COOKIE, token, max_age=400 * 24 * 3600, httponly=True, secure=secure,
+                            samesite="strict")
+        return response
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True}
+
+    @app.get("/api/me")
+    def me():
+        return {"paired": True}
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        rows = []
+        for row in jobs.status(root, config):
+            if row["state"] == "broken":
+                continue
+            try:
+                rows.append(job_view(root / row["slug"], config, worker))
+            except (OSError, ValueError):
+                continue
+        return rows
+
+    @app.post("/api/jobs")
+    def new_job(payload: dict = Body(...)):
+        text = payload.get("text")
+        title = (payload.get("title") or "").strip()
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(400, "the poem is empty")
+        if len(text) > MAX_POEM:
+            raise HTTPException(413, f"the poem is longer than {MAX_POEM} characters")
+        if not title:
+            first = next(line for line in text.splitlines() if line.strip())
+            first = poem.fix_spelling(first, {})[0]  # spelling only, same rule as the poem itself
+            title = first.strip().rstrip(".,;:!?")[:60]
+        try:
+            job = jobs.create_job(root, text, title, config.get("model", ""), {})
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.get("/api/jobs/{slug}")
+    def get_job(slug: str):
+        return job_view(_job(slug), config, worker)
+
+    @app.post("/api/jobs/{slug}/fixes")
+    def set_fixes(slug: str, payload: dict = Body(...)):
+        job = _job(slug)
+        fixes = payload.get("fixes")
+        if not isinstance(fixes, dict) or not fixes or not all(
+                isinstance(k, str) and isinstance(v, str) and k and v for k, v in fixes.items()):
+            raise HTTPException(400, "fixes must map each word to its replacement")
+        jobs.update_options(job, fixes={k.lower(): v for k, v in fixes.items()})
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.post("/api/jobs/{slug}/run")
+    def rerun(slug: str):
+        job = _job(slug)
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.post("/api/jobs/{slug}/approve")
+    def approve(slug: str):
+        job = _job(slug)
+        if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
+            raise HTTPException(409, "still working on it")
+        if job_view(job, config, worker)["unsure"]:
+            raise HTTPException(409, "check the unsure words first")
+        try:
+            jobs.approve(job, config)
+            folder = vault.add(job, config)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
+        return vault.read_item(folder)
+
+    @app.get("/api/jobs/{slug}/slides/{name}")
+    def job_slide(slug: str, name: str):
+        return _png(_job(slug) / "slides", name)
+
+    @app.get("/api/vault")
+    def vault_list():
+        return vault.list_items(vroot)
+
+    @app.get("/api/vault/{item_id}")
+    def vault_item(item_id: str):
+        folder = _item(item_id)
+        post = vault.read_item(folder)
+        post["caption"] = _read_text(folder / "caption.txt")
+        post["songs"] = [s for s in _read_text(folder / "songs.txt").splitlines() if s]
+        return post
+
+    @app.post("/api/vault/{item_id}/posted")
+    def vault_posted(item_id: str, payload: dict = Body(default={})):
+        _item(item_id)
+        return vault.mark_posted(vroot, item_id, payload.get("posted", True) is not False)
+
+    @app.get("/api/vault/{item_id}/slides/{name}")
+    def vault_slide(item_id: str, name: str):
+        return _png(_item(item_id) / "slides", name)
+
+    @app.get("/api/events")
+    def events():
+        def stream():
+            version = -1
+            deadline = time.time() + 300  # the page reconnects; keeps idle connections short
+            while time.time() < deadline:
+                version = worker.wait_change(version, timeout=15)
+                yield f"data: {json.dumps({'version': version})}\n\n"
+        return StreamingResponse(stream(), media_type="text/event-stream")
+
+    def _png(folder, name):
+        if not (name.endswith(".png") and name[:-4].isdigit() and len(name) <= 8):
+            raise HTTPException(404, "no such slide")
+        path = folder / name
+        if not path.is_file():
+            raise HTTPException(404, "no such slide")
+        return FileResponse(path, media_type="image/png")
+
+    @app.get("/")
+    def index():
+        return FileResponse(WEB / "index.html", media_type="text/html")
+
+    app.mount("/fonts", StaticFiles(directory=FONTS), name="fonts")
+    app.mount("/static", StaticFiles(directory=WEB), name="static")
+    return app
+
+
+def serve(host="127.0.0.1", port=8765):
+    import uvicorn
+
+    config = jobs.load_config()
+    root = jobs.jobs_dir(config)
+    token = load_token(root)
+    print(f"iNK Studio is running on http://{host}:{port}")
+    print(f"Pair this browser: http://{host}:{port}/pair?token={token}")
+    print("On your phone, open https://<your-laptop>.<your-tailnet>.ts.net/pair?token=<the same token>")
+    print("Keep the token private. It is stored in", root / ".server-token")
+    uvicorn.run(create_app(config, token=token), host=host, port=port, log_level="warning")

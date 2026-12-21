@@ -13,6 +13,10 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - Songs are titles only. Never download or bundle audio.
 - Nothing posts on its own. `ink approve` only marks a job as approved.
 - It must work with no model. A failed or invalid model answer falls back to the rules.
+- The server listens on 127.0.0.1 only and every `/api` call needs the token in `<jobs>/.server-token`.
+  The phone reaches it through `tailscale serve` (tailnet only). Never use Tailscale Funnel.
+- Vault items are never edited after they are made, except `posted` in `post.json`.
+- The phone app builds the page with `textContent`, never `innerHTML` with data.
 
 ## Layout
 
@@ -21,6 +25,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
+- `ink/vault.py`: approved posts copied to `~/ink-vault/YYYY-MM-DD_slug/` (setting `vault_dir`)
+- `ink/server.py`: FastAPI server, one-job-at-a-time worker, SSE progress, pairing token
+- `ink/web/`: the phone web app (plain HTML/CSS/JS, light Ivory and dark Midnight themes)
 
 A job folder holds `original.txt`, `job.json`, `analysis.json`, `storyboard.json`, `slides/`,
 `caption.txt` and `songs.txt`. A stage reruns only when its inputs change.
