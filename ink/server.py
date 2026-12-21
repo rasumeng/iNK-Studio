@@ -24,7 +24,7 @@ from ink import jobs, poem, vault
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 COOKIE = "ink_token"
-API_VERSION = 2  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 3  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -200,7 +200,7 @@ def job_view(job, config, worker):
 
 def _layout(job, data, config):
     """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
-    units, starts, splitter = [], [], ""
+    units, starts, splitter, texts = [], [], "", []
     try:
         units = [u["text"] for u in jobs._read_json(job, "analysis.json")["units"]]
         board = jobs._read_json(job, "storyboard.json")
@@ -209,9 +209,11 @@ def _layout(job, data, config):
         for slide in board["slides"]:
             starts.append(n)
             n += len(slide)
+        texts = [jobs.units_text(s) for s in jobs.final_slides(board, data)]
     except (OSError, ValueError):
         pass
-    return {"units": units, "starts": starts, "splitter": splitter,
+    return {"units": units, "starts": starts, "splitter": splitter, "slide_texts": texts,
+            "edited_slides": sorted(int(k) for k in (data.get("slide_text") or {})),
             "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
             "has_model": bool(data.get("model"))}
 
@@ -331,7 +333,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
         if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
             raise HTTPException(409, "still working on it")
         fields = {}
-        for key, kind in (("title", str), ("caption", str), ("note", str), ("breaks", list)):
+        for key, kind in (("title", str), ("caption", str), ("note", str), ("breaks", list),
+                          ("slide_text", dict)):
             if key in payload and payload[key] is not None:
                 if not isinstance(payload[key], kind):
                     raise HTTPException(400, f"{key} has the wrong type")

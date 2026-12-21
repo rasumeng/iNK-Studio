@@ -178,3 +178,16 @@ def test_page_and_server_agree_on_the_api_version(client):
     assert client.get("/api/health").json()["api"] == server.API_VERSION
     js = (server.WEB / "app.js").read_text(encoding="utf-8")
     assert int(re.search(r"const API_VERSION = (\d+);", js).group(1)) == server.API_VERSION
+
+
+def test_retype_a_slide(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    settle(client)
+    r = client.post(f"/api/jobs/{slug}/changes", json={"slide_text": {"0": "a\nb"}})
+    assert r.status_code == 200
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["slide_texts"][0] == "a\nb" and job["edited_slides"] == [0] and job["state"] == "ready"
+    assert client.post(f"/api/jobs/{slug}/changes", json={"slide_text": "a"}).status_code == 400

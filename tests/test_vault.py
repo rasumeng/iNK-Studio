@@ -73,3 +73,14 @@ def test_vault_dir_setting(monkeypatch, tmp_path):
     assert vault.vault_dir(cfg(vault_dir="v")) == tmp_path / "v"
     monkeypatch.setenv("INK_VAULT_DIR", str(tmp_path / "env"))
     assert vault.vault_dir(cfg(vault_dir="v")) == tmp_path / "env"
+
+
+def test_vault_keeps_retyped_slides(fakes, root):
+    from ink import jobs as j
+    job = make(root, fixes={"wrod": "word"})
+    run_job(job, cfg())
+    j.request_changes(job, slide_text={"0": "Line one\nline two"})
+    run_job(job, cfg())
+    approve(job, cfg())
+    folder = vault.add(job, cfg(), today="2026-12-21")
+    assert (folder / "poem.txt").read_text(encoding="utf-8").startswith("Line one\nline two\n\n")
