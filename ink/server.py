@@ -2,18 +2,20 @@
 
 It listens on 127.0.0.1 only. `tailscale serve` passes your tailnet's HTTPS traffic to it, so the
 phone reaches it privately and nothing is exposed to the internet. Every /api call needs the token,
-sent as `Authorization: Bearer <token>` or the cookie set by visiting /pair?token=<token> once.
+sent as `Authorization: Bearer <token>` or as the cookie a device gets when it opens a pairing link.
+A pairing link carries a short code, not the token: each code works once and expires after 10 minutes.
 """
 
 import json
 import queue
 import secrets
+import sys
 import threading
 import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from ink import jobs, poem, vault
@@ -43,6 +45,39 @@ def load_token(root):
     token = secrets.token_urlsafe(32)
     path.write_text(token + "\n", encoding="utf-8")
     return token
+
+
+PAIR_TTL = 600  # seconds a pairing code stays valid
+
+
+class Pairing:
+    """Short pairing codes for QR links. Each works once and expires, so a photo of an old QR is useless."""
+
+    def __init__(self, ttl=PAIR_TTL, clock=time.monotonic):
+        self.ttl = ttl
+        self.clock = clock
+        self.codes = {}
+        self.lock = threading.Lock()
+
+    def new_code(self):
+        code = secrets.token_urlsafe(12)  # 96 bits
+        with self.lock:
+            now = self.clock()
+            self.codes = {c: t for c, t in self.codes.items() if t > now}
+            self.codes[code] = now + self.ttl
+        return code
+
+    def redeem(self, code):
+        with self.lock:
+            expires = self.codes.pop(code, None) if isinstance(code, str) else None
+        return expires is not None and expires > self.clock()
+
+
+PAIR_FAILED = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>iNK Studio</title><body style="font-family:-apple-system,sans-serif;padding:24px;background:#f6f1e7;color:#1d1c1a">
+<h1 style="font-family:Georgia,serif">This pairing code has expired</h1>
+<p>Each code works once, for 10 minutes. On the laptop, press Enter in the <b>ink serve</b> window
+to get a new QR code, then scan it again.</p></body>"""
 
 
 class Worker:
@@ -147,7 +182,7 @@ def job_view(job, config, worker):
     }
 
 
-def create_app(config=None, run=None, token=None):
+def create_app(config=None, run=None, token=None, pairing=None):
     config = jobs.load_config() if config is None else config
     root = jobs.jobs_dir(config)
     root.mkdir(parents=True, exist_ok=True)
@@ -157,6 +192,8 @@ def create_app(config=None, run=None, token=None):
     app = FastAPI(title="iNK Studio", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.worker = worker
     app.state.token = token
+    pairing = pairing or Pairing()
+    app.state.pairing = pairing
 
     def _authorised(request):
         header = request.headers.get("authorization", "")
@@ -189,11 +226,11 @@ def create_app(config=None, run=None, token=None):
 
     @app.get("/pair")
     def pair(request: Request):
-        given = request.query_params.get("token", "")
-        if not secrets.compare_digest(given.encode(), token.encode()):
-            raise HTTPException(401, "wrong pairing token")
+        if not pairing.redeem(request.query_params.get("code", "")):
+            return HTMLResponse(PAIR_FAILED, status_code=401)
         response = RedirectResponse("/", status_code=303)
-        secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+        secure = (request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+                  or request.url.hostname.endswith(".ts.net"))
         response.set_cookie(COOKIE, token, max_age=400 * 24 * 3600, httponly=True, secure=secure,
                             samesite="strict")
         return response
@@ -326,14 +363,60 @@ def create_app(config=None, run=None, token=None):
     return app
 
 
-def serve(host="127.0.0.1", port=8765):
+def print_qr(url, out=None):
+    import qrcode
+
+    out = out or sys.stdout
+    qr = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_L)
+    qr.add_data(url)
+    qr.make(fit=True)
+    try:
+        qr.print_ascii(out=out, invert=True)
+    except UnicodeEncodeError:  # an old console without block characters
+        print("(this terminal cannot draw the QR code; type the link instead)", file=out)
+
+
+def _show_pairing(pairing, local, phone):
+    code = pairing.new_code()
+    print()
+    if phone:
+        link = f"{phone}/pair?code={code}"
+        print("Scan this with the iPhone camera to pair it (works once, for 10 minutes):")
+        print_qr(link)
+        print(f"  {link}")
+    print(f"Pair a browser on this laptop: {local}/pair?code={code}")
+    print("Press Enter for a new code. Press Ctrl+C to stop.")
+
+
+def serve(host="127.0.0.1", port=8765, tailscale=True):
     import uvicorn
+
+    from ink import tailnet
 
     config = jobs.load_config()
     root = jobs.jobs_dir(config)
     token = load_token(root)
-    print(f"iNK Studio is running on http://{host}:{port}")
-    print(f"Pair this browser: http://{host}:{port}/pair?token={token}")
-    print("On your phone, open https://<your-laptop>.<your-tailnet>.ts.net/pair?token=<the same token>")
-    print("Keep the token private. It is stored in", root / ".server-token")
-    uvicorn.run(create_app(config, token=token), host=host, port=port, log_level="warning")
+    pairing = Pairing()
+    local = f"http://{host}:{port}"
+    phone, notes = tailnet.setup(port, auto=tailscale) if tailscale else (None, ["Tailscale skipped."])
+    print(f"iNK Studio is running on {local}")
+    if phone:
+        print(f"Your phone reaches it at {phone} (only devices on your tailnet can open it).")
+    for note in notes:
+        print(note)
+    if not phone:
+        print("The phone cannot reach the studio yet. See 'Phone setup' in the README.")
+    _show_pairing(pairing, local, phone)
+
+    def keys():
+        try:
+            while True:
+                input()
+                _show_pairing(pairing, local, phone)
+        except (EOFError, OSError):
+            return
+
+    if sys.stdin and sys.stdin.isatty():
+        threading.Thread(target=keys, daemon=True).start()
+    uvicorn.run(create_app(config, token=token, pairing=pairing), host=host, port=port,
+                log_level="warning")
