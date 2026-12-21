@@ -449,3 +449,33 @@ def test_old_jobs_stay_current(fakes, root):
     job = make(root, fixes={"wrod": "word"})
     run(job)
     assert status(root, cfg())[0]["state"] == "ready"  # no change keys, same hashes as before
+
+
+def test_retyped_slide_only_redraws(fakes, root):
+    job = make(root, fixes={"wrod": "word"})
+    run(job)
+    jobs.request_changes(job, slide_text={"0": "I wonder what\nthe quiet mirror keeps.\n\nI am tired."})
+    fakes["calls"].clear()
+    result = run(job)
+    assert result["ran"] == ["slides"]  # no spelling, breaks or model step
+    first = fakes["rendered"][-1][0]
+    assert [u["text"] for u in first] == ["I wonder what", "the quiet mirror keeps.", "I am tired."]
+    assert [u["gap"] for u in first] == [False, False, True] and all(u["verse"] for u in first)
+    assert jobs.units_text(first) == "I wonder what\nthe quiet mirror keeps.\n\nI am tired."
+
+    jobs.request_changes(job, slide_text={"0": ""})  # back to the poem's text
+    assert "slide_text" not in read_job(job)
+    run(job)
+    assert fakes["rendered"][-1][0][0]["text"] == "I wonder what the quiet mirror keeps."
+
+
+def test_moving_breaks_clears_retyped_slides(fakes, root):
+    job = make(root, fixes={"wrod": "word"})
+    run(job)
+    jobs.request_changes(job, slide_text={"1": "x\ny"})
+    req = jobs.request_changes(job, breaks=[0, 1])
+    assert "slide_text" not in read_job(job) and req["slide_text"].startswith("cleared")
+    with pytest.raises(ValueError, match="two separate"):
+        jobs.request_changes(job, breaks=[0, 2], slide_text={"0": "x"})
+    with pytest.raises(ValueError, match="no slide"):
+        jobs.request_changes(job, slide_text={"9": "x"})

@@ -37,7 +37,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 2;
+const API_VERSION = 3;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -369,24 +369,69 @@ async function editScreen(slug) {
   note.value = job.note;
 
   const board = el("div", { class: "board" });
+  const texts = job.slide_texts || [];
+  const edited = new Set(job.edited_slides || []);
+  const typed = {};    // slide index -> text typed here, "" means back to the poem's text
+  const open = new Set();  // slides whose edit box is open
+  const breaksMoved = () => [...starts].sort((a, b) => a - b).join(",") !== original;
+  const retyping = () => Object.keys(typed).length > 0 || open.size > 0;
+
+  function shownText(k) {
+    if (k in typed) return typed[k] === "" ? null : typed[k];
+    return edited.has(k) ? texts[k] : null;
+  }
+
+  function textLines(text) {
+    return text.split("\n").map((line) => line.trim() ? el("div", { class: "line", text: line }) : el("div", { class: "line-gap" }));
+  }
+
   function drawBoard() {
+    const canBreak = !retyping();
+    const canType = !breaksMoved();
+    const sorted = [...starts].sort((a, b) => a - b);
     const rows = [el("div", { class: "slide-label" }, el("span", { text: "Slide 1 · the title" }))];
-    let n = 1; // the title slide comes first
-    job.units.forEach((line, i) => {
-      if (i === 0 || starts.has(i)) {
-        n += 1;
-        rows.push(el("div", { class: "slide-label" },
-          el("span", { text: `Slide ${n}` }),
-          i > 0 ? el("button", { class: "chip", type: "button", text: "Join with the slide above",
-            onclick: () => { starts.delete(i); drawBoard(); } }) : null));
-      } else {
-        rows.push(el("button", { class: "brk", type: "button", "aria-label": `Start a new slide at line ${i + 1}`,
-          text: "+ new slide here", onclick: () => { starts.add(i); drawBoard(); } }));
+    sorted.forEach((first, k) => {
+      const end = k + 1 < sorted.length ? sorted[k + 1] : job.units.length;
+      const custom = shownText(k);
+      rows.push(el("div", { class: "slide-label" },
+        el("span", { text: `Slide ${k + 2}` + (custom !== null ? " · your text" : "") }),
+        el("span", { class: "chip-row" },
+          canType && !open.has(k) ? el("button", { class: "chip", type: "button", text: "Edit text",
+            onclick: () => { open.add(k); drawBoard(); } }) : null,
+          canBreak && k > 0 ? el("button", { class: "chip", type: "button", text: "Join above",
+            onclick: () => { starts.delete(first); drawBoard(); } }) : null)));
+      if (open.has(k)) {
+        const box = el("textarea", { class: "poem slide-text", "aria-label": `Text of slide ${k + 2}` });
+        box.value = custom !== null ? custom : job.units.slice(first, end).join("\n");
+        box.rows = Math.max(4, box.value.split("\n").length + 1);
+        rows.push(box, el("div", { class: "btns" },
+          el("button", { class: "btn", type: "button", text: "Done", onclick: () => {
+            const original = edited.has(k) ? texts[k] : job.units.slice(first, end).join("\n");
+            if (box.value.trim() && box.value !== original) typed[k] = box.value;
+            else if (!box.value.trim() && edited.has(k)) typed[k] = "";
+            open.delete(k); drawBoard();
+          } }),
+          custom !== null ? el("button", { class: "btn secondary", type: "button", text: "Use the poem’s text",
+            onclick: () => { if (edited.has(k)) typed[k] = ""; else delete typed[k]; open.delete(k); drawBoard(); } }) : null));
+        return;
       }
-      rows.push(el("div", { class: "line", text: line }));
+      if (custom !== null) { rows.push(...textLines(custom)); return; }
+      for (let i = first; i < end; i++) {
+        if (i > first && canBreak) {
+          rows.push(el("button", { class: "brk", type: "button", "aria-label": `Start a new slide at line ${i + 1}`,
+            text: "+ new slide here", onclick: () => { starts.add(i); drawBoard(); } }));
+        }
+        rows.push(el("div", { class: "line", text: job.units[i] }));
+      }
     });
+    let hint = "Tap between lines to start a new slide, or Edit text to retype a slide your way (line breaks are kept).";
+    if (!canBreak) hint = "Finish or send your retyped slides before moving breaks.";
+    else if (!canType) hint = "You moved the breaks. Send that first, then you can retype slides.";
+    else if (edited.size) hint += " Moving a break undoes the slides you retyped.";
+    boardHint.textContent = hint;
     board.replaceChildren(...rows);
   }
+  const boardHint = el("p", { class: "muted" });
   drawBoard();
 
   const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
@@ -398,6 +443,8 @@ async function editScreen(slug) {
       if (title.value.trim() !== job.title) payload.title = title.value;
       const now = [...starts].sort((a, b) => a - b);
       if (now.join(",") !== original) payload.breaks = now;
+      if (open.size) { toast("Tap Done on the slide you are editing first"); return; }
+      if (Object.keys(typed).length) payload.slide_text = typed;
       if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
       if (note.value.trim() !== job.note) payload.note = note.value;
       if (!Object.keys(payload).length) { toast("Nothing has changed yet"); return; }
@@ -415,7 +462,7 @@ async function editScreen(slug) {
   },
     el("label", { class: "field", for: "title", text: "Title" }, title),
     el("h2", { class: "label", text: "Where slides break" }),
-    el("p", { class: "muted", text: "Tap between lines to start a new slide, or join a slide with the one above." }),
+    boardHint,
     board,
     job.splitter === "author" ? el("button", {
       class: "btn secondary", type: "button", text: "Go back to automatic breaks",
@@ -430,7 +477,7 @@ async function editScreen(slug) {
     el("p", { class: "muted", text: job.has_model
       ? "The AI reads this when it chooses where slides break. Moving breaks yourself above always wins."
       : "No AI model is set on the laptop, so a note is kept but cannot move breaks. Move them yourself above." }),
-    el("p", { class: "muted", text: "Your poem’s words never change, only spelling you approved." }),
+    el("p", { class: "muted", text: "The studio never changes your words. Only text you retype yourself is used as you type it." }),
     send);
   return [...header("Request changes", `#/job/${enc(slug)}`, job.title), form];
 }

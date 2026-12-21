@@ -232,6 +232,7 @@ def _hashes(job, data, config):
                                   **_set(data, "breaks", "note")}) if analysis else None,
         "slides": _json_hash({
             "slides": storyboard["slides"], "title": data["title"], "signature": sig,
+            **_set(data, "slide_text"),
             "image": _file_sha(sig_img) if sig_img else None,
             "design": [_file_sha(p) for p in DESIGN_FILES],
         }) if storyboard else None,
@@ -333,7 +334,7 @@ def run_job(job, config, on_stage=None):
             _done(job, data, ran, stage, None if failed else digest, out)
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
-            render.render_slides(data["title"], storyboard["slides"], job / "slides",
+            render.render_slides(data["title"], final_slides(storyboard, data), job / "slides",
                                  signature=sig, signature_image=sig_img)
             _done(job, data, ran, stage, digest)
         elif stage == "caption":
@@ -355,12 +356,45 @@ def run_job(job, config, on_stage=None):
             "splitter": storyboard.get("splitter", "rules")}
 
 
-MAX_TITLE, MAX_CAPTION, MAX_NOTE = 80, 2200, 500
+MAX_TITLE, MAX_CAPTION, MAX_NOTE, MAX_SLIDE = 80, 2200, 500, 1200
 
 
-def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False):
-    """Record the author's changes. Only titles, captions and where slides break can change;
-    the poem's words never do. Returns the request as logged in job.json."""
+def text_units(text, verse=True):
+    """Slide text typed by the author: each line is its own line on the slide, a blank line a gap."""
+    units, gap = [], False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if not line.strip():
+            gap = bool(units)
+            continue
+        units.append({"text": line.rstrip(), "gap": gap, "verse": verse})
+        gap = False
+    return units
+
+
+def units_text(units):
+    """The reverse of text_units, for showing a slide in an edit box."""
+    out = []
+    for i, u in enumerate(units):
+        if u["gap"] and i:
+            out.append("")
+        out.append(u["text"])
+    return "\n".join(out)
+
+
+def final_slides(storyboard, data):
+    """The slides as rendered: the storyboard, with any slide the author retyped by hand."""
+    edits = data.get("slide_text") or {}
+    return [text_units(edits[str(i)]) if str(i) in edits else slide
+            for i, slide in enumerate(storyboard["slides"])]
+
+
+def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
+                    slide_text=None):
+    """Record the author's changes and return the request as logged in job.json.
+
+    The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
+    that text is used exactly as typed and only redraws the slides. Everything the studio does on its
+    own still keeps the poem's words."""
     job = Path(job)
     data = read_job(job)
     request = {}
@@ -389,6 +423,29 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
         data["note"] = request["note"] = note
         if note and data.get("breaks") is not None and breaks is None:
             data.pop("breaks")  # a note asks the model to choose again
+    moved = "breaks" in request or bool(request.get("note"))
+    if moved and data.get("slide_text"):
+        data.pop("slide_text")  # slides were regrouped, so the hand-typed ones no longer line up
+        request["slide_text"] = "cleared because the breaks moved"
+    if slide_text:
+        if moved:
+            raise ValueError("move the breaks and retype slides in two separate requests")
+        count = len(_read_json(job, "storyboard.json")["slides"])
+        edits = dict(data.get("slide_text") or {})
+        for key, text in slide_text.items():
+            if not (str(key).isdigit() and int(key) < count) or not isinstance(text, str):
+                raise ValueError(f"there is no slide {key}")
+            text = text.replace("\r\n", "\n").strip("\n")
+            if len(text) > MAX_SLIDE:
+                raise ValueError(f"slide {int(key) + 2} is longer than {MAX_SLIDE} characters")
+            if text.strip():
+                edits[str(int(key))] = text
+            else:
+                edits.pop(str(int(key)), None)  # back to the poem's own text
+        data["slide_text"] = edits
+        request["slide_text"] = {str(int(k)): v for k, v in slide_text.items()}
+        if not edits:
+            data.pop("slide_text")
     if not request:
         raise ValueError("there is nothing to change")
     data.setdefault("requests", []).append(request)

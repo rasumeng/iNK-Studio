@@ -12,7 +12,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
 - Songs are titles only. Never download or bundle audio.
 - A change request (phone "Request changes", `jobs.request_changes`) may set the title, the caption,
-  where slides break, or a note the model reads for breaks. It never touches the poem's words.
+  where slides break, or a note the model reads for breaks. The author may also retype a slide
+  (`slide_text`): that text is used exactly as typed and only redraws the slides. Nothing automatic
+  ever changes the poem's words.
 - Nothing posts on its own. `ink approve` only marks a job as approved.
 - It must work with no model. A failed or invalid model answer falls back to the rules.
 - The server listens on 127.0.0.1 only and every `/api` call needs the token in `<jobs>/.server-token`.
