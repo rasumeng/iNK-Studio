@@ -6,6 +6,7 @@ sent as `Authorization: Bearer <token>` or as the cookie a device gets when it o
 A pairing link carries a short code, not the token: each code works once and expires after 10 minutes.
 """
 
+import hashlib
 import json
 import queue
 import secrets
@@ -137,6 +138,18 @@ def _read_text(path):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
+def _rev(folder, names):
+    """Changes whenever any slide file is rewritten, so the phone knows to fetch them again."""
+    stamps = []
+    for name in names:
+        try:
+            st = (folder / name).stat()
+        except OSError:
+            continue
+        stamps.append(f"{name}:{st.st_mtime_ns}:{st.st_size}")
+    return hashlib.sha256("|".join(stamps).encode()).hexdigest()[:16] if stamps else ""
+
+
 def job_view(job, config, worker):
     job = Path(job)
     data = jobs.read_job(job)
@@ -176,6 +189,7 @@ def job_view(job, config, worker):
         "fixed": analysis.get("fixed", []),
         "unsure": unsure,
         "slides": slides if not busy else [],
+        "slide_rev": _rev(job / "slides", slides) if not busy else "",
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
@@ -209,7 +223,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     def _job(slug):
@@ -312,8 +326,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
         return vault.read_item(folder)
 
     @app.get("/api/jobs/{slug}/slides/{name}")
-    def job_slide(slug: str, name: str):
-        return _png(_job(slug) / "slides", name)
+    def job_slide(slug: str, name: str, v: str = ""):
+        return _png(_job(slug) / "slides", name, versioned=bool(v))
 
     @app.get("/api/vault")
     def vault_list():
@@ -333,26 +347,36 @@ def create_app(config=None, run=None, token=None, pairing=None):
         return vault.mark_posted(vroot, item_id, payload.get("posted", True) is not False)
 
     @app.get("/api/vault/{item_id}/slides/{name}")
-    def vault_slide(item_id: str, name: str):
-        return _png(_item(item_id) / "slides", name)
+    def vault_slide(item_id: str, name: str, v: str = ""):
+        return _png(_item(item_id) / "slides", name, versioned=bool(v))
 
     @app.get("/api/events")
     def events():
         def stream():
-            version = -1
+            version = worker.version
+            yield f"data: {json.dumps({'version': version})}\n\n"
             deadline = time.time() + 300  # the page reconnects; keeps idle connections short
             while time.time() < deadline:
-                version = worker.wait_change(version, timeout=15)
-                yield f"data: {json.dumps({'version': version})}\n\n"
+                new = worker.wait_change(version, timeout=15)
+                if new == version:
+                    yield ": still here\n\n"  # a comment keeps the connection open without a redraw
+                else:
+                    version = new
+                    yield f"data: {json.dumps({'version': version})}\n\n"
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    def _png(folder, name):
+    def _png(folder, name, versioned=False):
         if not (name.endswith(".png") and name[:-4].isdigit() and len(name) <= 8):
             raise HTTPException(404, "no such slide")
         path = folder / name
         if not path.is_file():
             raise HTTPException(404, "no such slide")
-        return FileResponse(path, media_type="image/png")
+        response = FileResponse(path, media_type="image/png")
+        # A slide URL carries ?v=<version>, so the phone can keep it and only fetch it once.
+        # Without one, the phone must check with the laptop first (the ETag makes that cheap).
+        response.headers["Cache-Control"] = ("private, max-age=31536000, immutable" if versioned
+                                             else "private, no-cache")
+        return response
 
     @app.get("/")
     def index():

@@ -134,3 +134,22 @@ def test_a_failed_run_is_reported(client, fakes):
 def test_token_is_made_once(tmp_path):
     first = server.load_token(tmp_path)
     assert len(first) >= 32 and server.load_token(tmp_path) == first
+
+
+def test_slides_are_cached_by_version(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    rev = job["slide_rev"]
+    assert rev
+    url = f"/api/jobs/{slug}/slides/{job['slides'][0]}"
+    assert "immutable" in client.get(f"{url}?v={rev}").headers["cache-control"]
+    plain = client.get(url)
+    assert plain.headers["cache-control"] == "private, no-cache" and plain.headers.get("etag")
+    assert client.get("/api/jobs").headers["cache-control"] == "no-store"  # data is never cached
+
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "wrod"}})
+    settle(client)
+    assert client.get(f"/api/jobs/{slug}").json()["slide_rev"] != rev  # redrawn slides get new URLs
