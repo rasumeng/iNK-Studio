@@ -382,8 +382,9 @@ function pairScreen() {
     ...header("Pair this phone", null, "This phone has not been paired with the laptop yet."),
     el("div", { class: "card" },
       el("span", { text: "1. On the laptop, run  ink serve" }),
-      el("span", { text: "2. Open the pairing link it prints, on this phone, through Tailscale." }),
+      el("span", { text: "2. Scan the QR code it shows with this phone’s camera." }),
       el("span", { text: "3. Then add this page to your Home Screen from the Share menu." })),
+    el("p", { class: "muted", text: "A code works once, for 10 minutes. Press Enter in the ink serve window for a new one." }),
   ];
 }
 

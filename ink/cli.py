@@ -114,7 +114,7 @@ def _vault(args, config):
 def _serve(args, config):
     from ink.server import serve
 
-    serve(args.host, args.port)
+    serve(args.host, args.port, tailscale=not args.no_tailscale)
     return 0
 
 
@@ -151,6 +151,8 @@ def _parser():
     serve_p = sub.add_parser("serve", help="run the local server and phone app")
     serve_p.add_argument("--host", default="127.0.0.1")
     serve_p.add_argument("--port", type=int, default=8765)
+    serve_p.add_argument("--no-tailscale", action="store_true",
+                         help="do not look for Tailscale or run tailscale serve")
     serve_p.set_defaults(handler=_serve)
     return p
 

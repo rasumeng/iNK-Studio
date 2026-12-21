@@ -33,11 +33,41 @@ def test_api_needs_the_token(fakes, root):
         assert anon.get("/api/health").status_code == 200
         assert anon.get("/api/jobs").status_code == 401
         assert anon.get("/api/jobs", headers={"Authorization": "Bearer wrong"}).status_code == 401
-        assert anon.get("/pair?token=wrong").status_code == 401
-        r = anon.get(f"/pair?token={TOKEN}", follow_redirects=False)
+        assert anon.get("/pair?code=wrong").status_code == 401
+        assert anon.get(f"/pair?token={TOKEN}").status_code == 401  # the token itself is not a code
+        code = app.state.pairing.new_code()
+        r = anon.get(f"/pair?code={code}", follow_redirects=False)
         assert r.status_code == 303 and "httponly" in r.headers["set-cookie"].lower()
         assert anon.get("/api/jobs").status_code == 200  # the cookie now pairs this client
         assert anon.get("/").status_code == 200
+
+
+def test_a_pairing_code_works_once(fakes, root):
+    app = server.create_app(cfg(), token=TOKEN)
+    code = app.state.pairing.new_code()
+    with TestClient(app) as first, TestClient(app) as second:
+        assert first.get(f"/pair?code={code}", follow_redirects=False).status_code == 303
+        r = second.get(f"/pair?code={code}", follow_redirects=False)
+        assert r.status_code == 401 and "expired" in r.text
+        assert second.get("/api/jobs").status_code == 401
+
+
+def test_pairing_codes_expire():
+    now = [100.0]
+    pairing = server.Pairing(ttl=600, clock=lambda: now[0])
+    old, fresh = pairing.new_code(), None
+    now[0] += 601
+    fresh = pairing.new_code()
+    assert not pairing.redeem(old)
+    assert pairing.redeem(fresh) and not pairing.redeem(fresh)
+    assert not pairing.redeem(None) and not pairing.redeem("")
+
+
+def test_qr_prints(capsys):
+    import io
+    out = io.StringIO()
+    server.print_qr("https://laptop.example.ts.net/pair?code=abc", out=out)
+    assert len(out.getvalue().splitlines()) > 10
 
 
 def test_poem_to_vault(client):

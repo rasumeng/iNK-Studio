@@ -26,24 +26,45 @@ py -3.12 -m venv .venv
 Nothing is ever posted for you. Approved posts are copied to `ink-vault` in your home folder, one dated
 folder each, with the slides as separate PNGs, the caption, the songs and a `post.json`.
 
-## Phone app (iPhone, over Tailscale)
+## Phone setup (iPhone, over Tailscale)
 
-1. Install Tailscale on the laptop and the iPhone and sign in to the same account on both.
-2. On the laptop, start the studio: `.venv\Scripts\ink serve`. It prints a pairing link with a token.
-3. In a second terminal, share it with your own devices only: `tailscale serve --bg 8765`.
-   It prints an address like `https://laptop.your-tailnet.ts.net`. Do not use `tailscale funnel`,
-   which would put it on the public internet.
-4. On the iPhone, open `https://laptop.your-tailnet.ts.net/pair?token=<token>` in Safari once.
-   Then use Share, Add to Home Screen.
-5. In the Tailscale iPhone app, turn on VPN On Demand so the app always reaches the laptop.
+Tailscale makes a private network of your own devices, called a tailnet. The phone reaches the laptop
+through it from anywhere, and nobody outside your tailnet can open the studio. You do steps 1 to 5 once.
 
-The token is in `ink-jobs\.server-token`. Delete that file and restart `ink serve` to unpair every device.
-From the phone you can type a poem, answer spelling questions, watch progress, approve, and save the
-slides to Photos with Save all slides.
+**On the laptop**
 
-Each poem gets a folder in `ink-jobs` in your home folder, outside this repo. Edit `storyboard.json` in it to
-move a slide break by hand, then use `ink run`. Use `--fix word=replacement` to correct a word the
-speller wasn't sure about, or `--fix word=word` to keep it.
+1. Install Tailscale from https://tailscale.com/download and sign in. Use the same account you will use
+   on the phone.
+2. Start the studio from this folder: `.venv\Scripts\ink serve`.
+   It finds the laptop's Tailscale name by itself and runs `tailscale serve` for you, so the phone can
+   reach port 8765 over HTTPS. The first time, Tailscale may print a link asking you to turn on
+   HTTPS certificates or Serve for your tailnet. Open it, allow it, and start `ink serve` again.
+3. When it is ready, the window shows a QR code and the full address,
+   like `https://laptop.tail1234.ts.net/pair?code=...`.
+
+**On the iPhone**
+
+4. Install Tailscale from the App Store, sign in with the same account, and allow the VPN profile.
+   In the Tailscale app's settings, turn on VPN On Demand so it stays connected.
+5. Scan the QR code with the Camera app and open the link. The phone is now paired.
+   In Safari, tap Share, then Add to Home Screen, to get the iNK app icon.
+
+**Day to day**
+
+Start `ink serve` on the laptop and open the iNK icon on the phone. To pair another device, press
+Enter in the `ink serve` window for a new QR code.
+
+**Why this is safe**
+
+- The studio only listens on the laptop itself. `tailscale serve` passes on traffic from your own
+  devices only. `ink serve` never turns on `tailscale funnel` (the public version), and warns you
+  if something else on the laptop has.
+- A QR code holds a short pairing code, not the real key. Each code works once and expires after
+  10 minutes, so a photo of an old QR code is useless.
+- Pairing leaves a cookie on the phone that only this site can read. To unpair every device, delete
+  `ink-jobs\.server-token` and restart `ink serve`.
+
+Use `ink serve --no-tailscale` to keep the studio on the laptop only.
 
 ## Settings
 
