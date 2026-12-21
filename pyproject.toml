@@ -7,10 +7,11 @@ name = "ink-studio"
 version = "0.1.0"
 description = "Local-first studio that turns poems into carousel slides, captions and song picks"
 requires-python = ">=3.12"
-dependencies = ["playwright>=1.66", "codespell>=2.4", "pyspellchecker>=0.9"]
+dependencies = ["playwright>=1.66", "codespell>=2.4", "pyspellchecker>=0.9", "fastapi>=0.115",
+                "uvicorn>=0.30"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "httpx"]
 
 [project.scripts]
 ink = "ink.cli:main"
@@ -19,7 +20,7 @@ ink = "ink.cli:main"
 packages = ["ink"]
 
 [tool.setuptools.package-data]
-ink = ["fonts/*", "data/*", "templates/*"]
+ink = ["fonts/*", "data/*", "templates/*", "web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

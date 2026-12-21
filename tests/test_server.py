@@ -1,0 +1,106 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
+
+from ink import server
+
+TOKEN = "t" * 43
+POEM_TEXT = "I wonder what the quiet mirror keeps.\nWrod by wrod I start again.\n\nThe page is blank.\n"
+
+
+@pytest.fixture
+def client(fakes, root):
+    app = server.create_app(cfg(), token=TOKEN)
+    with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+        c.worker = app.state.worker
+        yield c
+
+
+def settle(client):
+    for _ in range(200):
+        if client.worker.idle():
+            return
+        time.sleep(0.02)
+    raise AssertionError("worker did not finish")
+
+
+def test_api_needs_the_token(fakes, root):
+    app = server.create_app(cfg(), token=TOKEN)
+    with TestClient(app) as anon:
+        assert anon.get("/api/health").status_code == 200
+        assert anon.get("/api/jobs").status_code == 401
+        assert anon.get("/api/jobs", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        assert anon.get("/pair?token=wrong").status_code == 401
+        r = anon.get(f"/pair?token={TOKEN}", follow_redirects=False)
+        assert r.status_code == 303 and "httponly" in r.headers["set-cookie"].lower()
+        assert anon.get("/api/jobs").status_code == 200  # the cookie now pairs this client
+        assert anon.get("/").status_code == 200
+
+
+def test_poem_to_vault(client):
+    r = client.post("/api/jobs", json={"text": POEM_TEXT})
+    assert r.status_code == 200
+    slug = r.json()["slug"]
+    assert r.json()["title"] == "I wonder what the quiet mirror keeps"
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["state"] == "needs you" and job["unsure"][0]["word"] == "wrod"
+    assert client.post(f"/api/jobs/{slug}/approve").status_code == 409
+
+    r = client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    assert r.status_code == 200
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["state"] == "ready" and job["slides"] and job["caption"]
+    assert client.get(f"/api/jobs/{slug}/slides/{job['slides'][0]}").status_code == 200
+
+    item = client.post(f"/api/jobs/{slug}/approve").json()
+    assert item["slide_files"] == job["slides"]
+    assert client.get(f"/api/jobs/{slug}").json()["state"] == "approved"
+    listed = client.get("/api/vault").json()
+    assert [i["id"] for i in listed] == [item["id"]]
+    full = client.get(f"/api/vault/{item['id']}").json()
+    assert full["caption"] == job["caption"] and full["songs"] == job["songs"]
+    assert client.get(f"/api/vault/{item['id']}/slides/01.png").status_code == 200
+    assert client.post(f"/api/vault/{item['id']}/posted", json={"posted": True}).json()["posted"] is True
+
+
+def test_keep_as_written_clears_the_question(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "wrod"}})
+    settle(client)
+    assert client.get(f"/api/jobs/{slug}").json()["state"] == "ready"
+
+
+@pytest.mark.parametrize("payload, code", [({"text": ""}, 400), ({"text": 5}, 400),
+                                           ({"text": "x" * 20_001}, 413)])
+def test_bad_poems_are_refused(client, payload, code):
+    assert client.post("/api/jobs", json=payload).status_code == code
+
+
+def test_bad_fixes_and_paths_are_refused(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    assert client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"a": ""}}).status_code == 400
+    assert client.post(f"/api/jobs/{slug}/fixes", json={"fixes": []}).status_code == 400
+    assert client.get(f"/api/jobs/{slug}/slides/..%2Fjob.json").status_code == 404
+    assert client.get(f"/api/jobs/{slug}/slides/job.json").status_code == 404
+    assert client.get("/api/jobs/..%2F..%2Fetc").status_code == 404
+    assert client.get("/api/vault/nope").status_code == 404
+
+
+def test_a_failed_run_is_reported(client, fakes):
+    fakes["fail_render"] = True
+    slug = client.post("/api/jobs", json={"text": "One line.\nTwo lines.\n", "title": "Broken"}).json()["slug"]
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["state"] == "error" and "browser missing" in job["progress"]["error"]
+
+
+def test_token_is_made_once(tmp_path):
+    first = server.load_token(tmp_path)
+    assert len(first) >= 32 and server.load_token(tmp_path) == first

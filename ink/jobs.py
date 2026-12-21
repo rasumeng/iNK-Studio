@@ -11,7 +11,7 @@ from ink import extras, llm, poem, render
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
-DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": ""}
+DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 OUTPUTS = {
     "analysis": "analysis.json",
@@ -281,7 +281,8 @@ def _done(job, data, ran, stage, digest=None, out=None):
     _save(job, data)
 
 
-def run_job(job, config):
+def run_job(job, config, on_stage=None):
+    """Run every stale stage. on_stage(name) is called before each stage that runs."""
     job = Path(job)
     sig = config.get("signature", "")
     sig_img = _signature_image(config)
@@ -295,6 +296,8 @@ def run_job(job, config):
         digest = _hashes(job, data, config)[stage]
         if _current(job, data, stage, digest):
             continue
+        if on_stage:
+            on_stage(stage)
         if stage == "analysis":
             original = (job / "original.txt").read_text(encoding="utf-8-sig")
             text, fixed, unsure = poem.fix_spelling(original, data["fixes"])
@@ -348,6 +351,12 @@ def approve(job, config=None):
         raise ValueError(f"run `ink run {job.name}` first (out of date: {', '.join(stale)})")
     data["approved"] = True
     _save(job, data)
+
+
+def is_current(job, config=None):
+    """True when every stage is up to date."""
+    config = load_config() if config is None else config
+    return not _stale(Path(job), read_job(job), config)
 
 
 def status(root, config):
