@@ -171,3 +171,10 @@ def test_request_changes_reruns(client):
     assert client.post(f"/api/jobs/{slug}/changes", json={}).status_code == 400
     assert client.post(f"/api/jobs/{slug}/changes", json={"breaks": "0,1"}).status_code == 400
     assert client.post(f"/api/jobs/{slug}/changes", json={"text": "new words"}).status_code == 400
+
+
+def test_page_and_server_agree_on_the_api_version(client):
+    import re
+    assert client.get("/api/health").json()["api"] == server.API_VERSION
+    js = (server.WEB / "app.js").read_text(encoding="utf-8")
+    assert int(re.search(r"const API_VERSION = (\d+);", js).group(1)) == server.API_VERSION

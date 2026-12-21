@@ -24,6 +24,7 @@ from ink import jobs, poem, vault
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 COOKIE = "ink_token"
+API_VERSION = 2  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -270,7 +271,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
 
     @app.get("/api/health")
     def health():
-        return {"ok": True}
+        return {"ok": True, "api": API_VERSION}
 
     @app.get("/api/me")
     def me():

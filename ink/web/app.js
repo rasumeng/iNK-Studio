@@ -35,6 +35,10 @@ function el(tag, attrs, ...kids) {
 }
 
 class NotPaired extends Error {}
+class Offline extends Error {}
+// Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
+const API_VERSION = 2;
+let serverOutdated = false;
 
 async function api(path, options = {}) {
   const init = { credentials: "same-origin", ...options };
@@ -43,7 +47,9 @@ async function api(path, options = {}) {
     init.headers = { "Content-Type": "application/json" };
     init.body = JSON.stringify(options.json);
   }
-  const res = await fetch(path, init);
+  let res;
+  try { res = await fetch(path, init); }
+  catch { throw new Offline("The phone could not reach the laptop. Check that ink serve is running and Tailscale is on."); }
   if (res.status === 401) throw new NotPaired();
   let body = null;
   try { body = await res.json(); } catch { body = null; }
@@ -125,7 +131,7 @@ let refreshTimer;
 function connectEvents() {
   if (events) events.close();
   events = new EventSource("/api/events");
-  events.onopen = () => setOnline(true, "Laptop online");
+  events.onopen = () => { setOnline(true, "Laptop online"); checkServer(); };
   events.onerror = () => setOnline(false, "Reconnecting…");
   events.onmessage = () => {
     // Redraw screens that show progress; never the compose box, so typing is not lost.
@@ -350,6 +356,7 @@ async function jobScreen(slug, refresh) {
 
 async function editScreen(slug) {
   const job = await api(`/api/jobs/${enc(slug)}`);
+  if (!job.units) { serverOutdated = true; return outdatedScreen(); }
   if (!job.units.length) return [...header("Request changes", `#/job/${enc(slug)}`, "This post has not finished running yet.")];
   const starts = new Set(job.starts);
   const original = [...starts].sort((a, b) => a - b).join(",");
@@ -483,11 +490,33 @@ function pairScreen() {
   ];
 }
 
+function outdatedScreen() {
+  return [
+    ...header("Restart the studio", null, "The laptop is still running an older ink serve than this page."),
+    el("div", { class: "card" },
+      el("span", { text: "1. In the ink serve window on the laptop, press Ctrl+C." }),
+      el("span", { text: "2. Run  ink serve  again, then tap Try again here." })),
+    el("button", { class: "btn", type: "button", text: "Try again", onclick: () => checkServer().then(() => render()) }),
+  ];
+}
+
+async function checkServer() {
+  try {
+    const res = await fetch("/api/health", { credentials: "same-origin", cache: "no-store" });
+    const body = await res.json();
+    serverOutdated = (body.api || 1) < API_VERSION;
+  } catch { /* offline is reported by the screens themselves */ }
+}
+
 // ---------- router ----------
 
 async function render(keepScroll) {
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
+  if (serverOutdated) {  // drawn without taking a turn, so it never cancels a render already on its way
+    view.replaceChildren(...outdatedScreen());
+    return;
+  }
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
@@ -507,10 +536,12 @@ async function render(keepScroll) {
     else nodes = await homeScreen(keepScroll);
   } catch (err) {
     if (err instanceof Unchanged) return;
-    nodes = err instanceof NotPaired
-      ? pairScreen()
-      : [...header("Can’t reach the laptop", null, err.message),
-         el("button", { class: "btn", type: "button", text: "Try again", onclick: () => render() })];
+    if (err instanceof NotPaired) nodes = pairScreen();
+    else if (serverOutdated) nodes = outdatedScreen();
+    else {
+      nodes = [...header(err instanceof Offline ? "Can’t reach the laptop" : "Something went wrong", null, err.message),
+        el("button", { class: "btn", type: "button", text: "Try again", onclick: () => render() })];
+    }
   }
   if (mine !== renderToken) return; // a newer render started while this one waited
   const y = window.scrollY;
@@ -526,4 +557,4 @@ document.addEventListener("visibilitychange", () => {
 
 applyTheme();
 connectEvents();
-render();
+checkServer().then(() => render());
