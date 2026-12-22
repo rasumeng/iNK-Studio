@@ -94,6 +94,12 @@ def test_initial_and_abbreviation_do_not_split():
     assert [u["text"] for u in units] == ["J. Smith and Dr. Lee met.", "They talked."]
 
 
+def test_an_ellipsis_ends_a_sentence_only_before_a_capital():
+    for dots in ("...", "…"):
+        units = split_units(f"If I wait{dots} the rain will stop. Or not{dots} It might.")
+        assert [u["text"] for u in units] == [f"If I wait{dots} the rain will stop.", f"Or not{dots}", "It might."]
+
+
 def test_closing_quote_belongs_to_sentence():
     units = split_units('He said "Stop." Then he left.')
     assert [u["text"] for u in units] == ['He said "Stop."', "Then he left."]
@@ -115,6 +121,15 @@ def test_one_multiline_paragraph_makes_it_verse():
     units = split_units("One line only.\n\nTwo lines\nhere.")
     assert all(u["verse"] for u in units)
     assert len(units) == 3
+
+
+def test_long_paragraphs_stay_prose_when_a_few_lines_are_broken_by_hand():
+    long = "The kettle sang to an empty kitchen for most of the morning. Nobody came down to turn it off."
+    units = split_units(f"One short line.\nThen another. And more.\n\n{long}\n\n{long}\n")
+    assert not any(u["verse"] for u in units)
+    assert [u["text"] for u in units[:3]] == ["One short line.", "Then another.", "And more."]
+    assert [i for i, u in enumerate(units) if u["gap"]] == [3, 5]
+    assert all(u["verse"] for u in split_units(f"One.\nTwo.\n\nThree.\nFour.\n\n{long}\n"))
 
 
 def test_long_sentence_is_split_at_commas_evenly():

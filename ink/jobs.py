@@ -231,11 +231,6 @@ def _read_json(job, name):
     return obj
 
 
-def _is_verse(text):
-    return any(sum(1 for line in block.splitlines() if line.strip()) > 1
-               for block in re.split(r"\n\s*\n", text))
-
-
 def _group(units, starts, verse):
     starts = sorted({0, *(s for s in starts if 0 <= s < len(units))}) if units else []
     ends = starts[1:] + [len(units)]
@@ -362,7 +357,7 @@ def run_job(job, config, on_stage=None):
             original = (job / "original.txt").read_text(encoding="utf-8-sig")
             text, fixed, unsure = poem.fix_spelling(original, data["fixes"])
             units = poem.split_units(text)
-            verse = _is_verse(text)
+            verse = poem.is_verse(text)
             analysis = {"text": text, "fixed": fixed, "unsure": unsure, "verse": verse, "units": units,
                         "moods": extras.moods(text), "quote": extras.pull_quote(units, verse)}
             out = _put(job, data, "analysis.json", _dump(analysis))
