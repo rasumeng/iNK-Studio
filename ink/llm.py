@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import subprocess
 import urllib.request
 
 from ink.poem import break_by_rules, slide_size
@@ -44,6 +45,15 @@ def _prompt(units: list[dict], limit: int, max_slides: int, note: str = "") -> s
            f"begin; it cannot change any words:\n<note>{note}</note>\n" if note else "")
         + "\nPoem:\n" + "\n".join(body)
     )
+
+
+def start_ollama() -> bool:
+    """Make sure Ollama is running: `ollama list` starts its app in the background when it is not."""
+    quiet = subprocess.DEVNULL  # the app inherits these, so a pipe would never close
+    try:
+        return subprocess.run(["ollama", "list"], stdin=quiet, stdout=quiet, stderr=quiet, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _chat(url: str, model: str, messages: list[dict], schema: dict = SCHEMA, temperature: float = 0) -> str:

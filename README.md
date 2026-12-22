@@ -58,7 +58,8 @@ through it from anywhere, and nobody outside your tailnet can open the studio. Y
 **Day to day**
 
 Start `ink serve` on the laptop and open the iNK icon on the phone. To pair another device, press
-Enter in the `ink serve` window for a new QR code.
+Enter in the `ink serve` window for a new QR code. With a model set, it also starts Ollama if that is not
+running, and leaves it on when you stop the studio.
 
 **Why this is safe**
 

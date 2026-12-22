@@ -4,6 +4,7 @@ import urllib.request
 
 import pytest
 
+from ink import llm
 from ink.llm import LINE_EXAMPLE, break_by_model, caption_line
 
 
@@ -200,3 +201,17 @@ def test_bad_caption_lines_are_asked_again_once(server, bad):
 def test_caption_line_failures_return_none(server, failure):
     server[1].append(failure)
     assert caption_line(POEM, "m") is None
+
+
+def test_start_ollama_says_whether_it_is_running(monkeypatch):
+    def fake(result):
+        def run(cmd, **kw):
+            if isinstance(result, Exception):
+                raise result
+            return llm.subprocess.CompletedProcess(cmd, result)
+        monkeypatch.setattr(llm.subprocess, "run", run)
+
+    for result, running in ((0, True), (1, False), (FileNotFoundError(), False),
+                            (llm.subprocess.TimeoutExpired("ollama", 30), False)):
+        fake(result)
+        assert llm.start_ollama() is running
