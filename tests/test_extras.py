@@ -82,3 +82,8 @@ def test_caption_full_format():
 def test_caption_leaves_out_empty_parts():
     assert extras.caption(12, "Quiet Room", "", "") == "012. Quiet Room\n"
     assert extras.caption(12, "Quiet Room", "", "Ink") == "012. Quiet Room\n\n— Ink\n"
+
+
+def test_card_caption_has_no_number():
+    assert extras.card_caption("A quiet line.", "Ink") == "A quiet line.\n\n— Ink\n"
+    assert extras.card_caption("A quiet line.", "") == "A quiet line.\n"

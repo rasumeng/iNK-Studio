@@ -1,13 +1,14 @@
-"""Job folders: one poem per folder, each stage rerun only when its inputs change."""
+"""Job folders: one poem or quote card per folder, each stage rerun only when its inputs change."""
 
 import hashlib
 import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 
-from ink import extras, llm, poem, render
+from ink import card, extras, llm, poem, render
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
@@ -21,9 +22,13 @@ OUTPUTS = {
     "songs": "songs.txt",
 }
 DESIGN_FILES = [PKG / "render.py", PKG / "templates" / "ivory.html"]
+CARD_FILES = [PKG / "card.py"]  # only cards depend on it, so carousels keep their hashes
 SONGS = PKG / "data" / "songs.json"
 SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+CAROUSEL, SINGLE = "post.carousel.text", "post.single"
+TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight")}
+MAX_CARD = 400
 
 
 def load_config():
@@ -71,6 +76,16 @@ def _dump(obj):
 def _write(path, text):
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8", newline="\n")
+    replace(tmp, path)
+
+
+def replace(tmp, path):
+    """os.replace that waits a moment when Windows refuses because the phone is reading the file."""
+    for wait in (0.01, 0.02, 0.05, 0.1, 0.2):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            time.sleep(wait)
     os.replace(tmp, path)
 
 
@@ -137,19 +152,34 @@ def job_folder(root, slug):
     return job
 
 
-def create_job(root, text, title, model, fixes, number=None):
+def create_job(root, text, title, model, fixes, number=None, content_type=CAROUSEL, template="ivory",
+               account=None):
+    if content_type not in TEMPLATES:
+        raise ValueError(f"unknown content type '{content_type}'")
+    if template not in TEMPLATES[content_type]:
+        raise ValueError(f"template must be one of: {', '.join(TEMPLATES[content_type])}")
     text = _normalise(text)
     if not text.strip():
         raise ValueError("the poem is empty")
-    job = Path(root) / _slug(title)
+    slug = _slug(title)
+    if content_type == SINGLE:
+        if len(text) > MAX_CARD:
+            raise ValueError(f"the card is longer than {MAX_CARD} characters")
+        slug += "-card"  # a card made from a poem never collides with the poem
+        number = 0  # not numbered, so cards never use up poem numbers
+    job = Path(root) / slug
     if job.exists():
         raise FileExistsError(f"job '{job.name}' already exists; use `ink run {job.name}`")
     if number is None:
         number = _next_number(root)
     job.mkdir(parents=True)
     _write(job / "original.txt", text)
-    _save(job, {"title": title, "number": number, "model": model, "fixes": dict(fixes),
-                "approved": False, "done": {}, "written": {}})
+    data = {"title": title, "number": number, "model": model, "fixes": dict(fixes),
+            "content_type": content_type, "template": template,
+            "approved": False, "done": {}, "written": {}}
+    if account:
+        data["account"] = account
+    _save(job, data)
     return job
 
 
@@ -218,6 +248,15 @@ def _set(data, *keys):
     return {k: data[k] for k in keys if data.get(k) not in (None, "")}
 
 
+def _is_card(data):
+    return data.get("content_type") == SINGLE
+
+
+def _asks_line(data):
+    """Jobs from before content types never get a model line, so approved ones stay current."""
+    return bool(data["model"] and "content_type" in data and not data.get("caption"))
+
+
 def _hashes(job, data, config):
     """Input hash of every stage, from what is on disk now (None if an upstream file is missing)."""
     job = Path(job)
@@ -234,11 +273,14 @@ def _hashes(job, data, config):
             "slides": storyboard["slides"], "title": data["title"], "signature": sig,
             **_set(data, "slide_text"),
             "image": _file_sha(sig_img) if sig_img else None,
-            "design": [_file_sha(p) for p in DESIGN_FILES],
+            "design": [_file_sha(p) for p in DESIGN_FILES + (CARD_FILES if _is_card(data) else [])],
+            **(_set(data, "template") if _is_card(data) else {}),
         }) if storyboard else None,
         "caption": _json_hash({"number": data["number"], "title": data["title"],
                                "quote": analysis["quote"], "signature": sig,
-                               **_set(data, "caption")}) if analysis else None,
+                               **_set(data, "caption"),
+                               **({"line": [data["model"], analysis.get("text", "")]} if _asks_line(data)
+                                  else {})}) if analysis else None,
         "songs": _json_hash({"moods": analysis["moods"], "songs": _file_sha(SONGS)}) if analysis else None,
     }
 
@@ -247,6 +289,15 @@ def _current(job, data, stage, digest):
     record = data["done"].get(stage)
     return (digest is not None and record is not None and record.get("in") == digest
             and (Path(job) / OUTPUTS[stage]).exists())
+
+
+def _retry(job, data, stage):
+    """True when the model failed last time and asking again cannot undo the author's own edits."""
+    if not data["done"][stage].get("retry"):
+        return False
+    if stage == "storyboard" and data.get("slide_text"):
+        return False  # new breaks would no longer line up with the retyped slides
+    return _file_sha(Path(job) / OUTPUTS[stage]) == data["written"].get(OUTPUTS[stage])
 
 
 def _stale(job, data, config):
@@ -276,16 +327,17 @@ def _put(job, data, name, text):
     return out
 
 
-def _done(job, data, ran, stage, digest=None, out=None):
+def _done(job, data, ran, stage, digest, out=None, retry=False):
+    """retry: the model failed, so the fallback counts as done but the next run asks the model again."""
     ran.append(stage)
-    data["approved"] = False
-    if digest is None:
-        data["done"].pop(stage, None)
-    else:
-        record = {"in": digest}
-        if out:
-            record["out"] = out
-        data["done"][stage] = record
+    record = {"in": digest}
+    if out:
+        record["out"] = out
+    if retry:
+        record["retry"] = True
+    if not retry or data["done"].get(stage) != record:  # failing again the same way changed nothing
+        data["approved"] = False
+    data["done"][stage] = record
     _save(job, data)
 
 
@@ -302,7 +354,7 @@ def run_job(job, config, on_stage=None):
 
     for stage in STAGES:
         digest = _hashes(job, data, config)[stage]
-        if _current(job, data, stage, digest):
+        if _current(job, data, stage, digest) and not _retry(job, data, stage):
             continue
         if on_stage:
             on_stage(stage)
@@ -319,32 +371,46 @@ def run_job(job, config, on_stage=None):
             analysis = _read_json(job, "analysis.json")
             units, model, note = analysis["units"], data["model"], data.get("note") or ""
             splitter, starts = "rules", None
-            if data.get("breaks") is not None:
+            if _is_card(data):
+                starts = [0]
+            elif data.get("breaks") is not None:
                 splitter, starts = "author", data["breaks"]
             elif model:
                 starts = (llm.break_by_model(units, model, note=note) if note
                           else llm.break_by_model(units, model))
                 if starts is not None:
                     splitter = model
+            failed = starts is None and bool(model)
             if starts is None:
                 starts = poem.break_by_rules(units)
             slides = _group(units, starts, analysis["verse"])
             out = _put(job, data, "storyboard.json", _dump({"splitter": splitter, "slides": slides}))
-            failed = bool(model) and splitter == "rules"  # no record, so the next run asks the model again
-            _done(job, data, ran, stage, None if failed else digest, out)
+            _done(job, data, ran, stage, digest, out, retry=failed)
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
-            render.render_slides(data["title"], final_slides(storyboard, data), job / "slides",
-                                 signature=sig, signature_image=sig_img)
+            slides = final_slides(storyboard, data)
+            if _is_card(data):
+                units = [u for slide in slides for u in slide]
+                card.render_card(units, job / "slides", data["template"], sig, sig_img)
+            else:
+                render.render_slides(data["title"], slides, job / "slides",
+                                     signature=sig, signature_image=sig_img)
             _done(job, data, ran, stage, digest)
         elif stage == "caption":
             analysis = _read_json(job, "analysis.json")
+            line, asked = None, _asks_line(data)
             if data.get("caption"):
                 text = data["caption"].rstrip() + "\n"  # the author's own caption, used as written
             else:
-                text = extras.caption(data["number"], data["title"], analysis["quote"], sig)
+                if asked:
+                    line = llm.caption_line(analysis.get("text", ""), data["model"])
+                if _is_card(data):
+                    text = extras.card_caption(line or data["title"], sig)
+                else:
+                    text = extras.caption(data["number"], data["title"], line or analysis["quote"], sig)
+            data["caption_by"] = "author" if data.get("caption") else "model" if line else "template"
             out = _put(job, data, "caption.txt", text)
-            _done(job, data, ran, stage, digest, out)
+            _done(job, data, ran, stage, digest, out, retry=asked and not line)
         elif stage == "songs":
             analysis = _read_json(job, "analysis.json")
             text = "".join(line + "\n" for line in extras.songs_for(analysis["moods"]))
@@ -392,7 +458,7 @@ def final_slides(storyboard, data):
 
 
 def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-                    slide_text=None):
+                    slide_text=None, template=None):
     """Record the author's changes and return the request as logged in job.json.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
@@ -400,7 +466,16 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
     own still keeps the poem's words."""
     job = Path(job)
     data = read_job(job)
+    single = _is_card(data)
+    if single and (breaks is not None or reset_breaks or note is not None):
+        raise ValueError("a card has no slide breaks to change")
     request = {}
+    if template is not None:
+        if not single:
+            raise ValueError("only a card can change its paper")
+        if template not in TEMPLATES[SINGLE]:
+            raise ValueError(f"template must be one of: {', '.join(TEMPLATES[SINGLE])}")
+        data["template"] = request["template"] = template
     if title is not None:
         title = " ".join(title.split())
         if not title or len(title) > MAX_TITLE:
@@ -439,8 +514,10 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
             if not (str(key).isdigit() and int(key) < count) or not isinstance(text, str):
                 raise ValueError(f"there is no slide {key}")
             text = text.replace("\r\n", "\n").strip("\n")
-            if len(text) > MAX_SLIDE:
-                raise ValueError(f"slide {int(key) + 2} is longer than {MAX_SLIDE} characters")
+            limit = MAX_CARD if single else MAX_SLIDE
+            if len(text) > limit:
+                what = "the card" if single else f"slide {int(key) + 2}"
+                raise ValueError(f"{what} is longer than {limit} characters")
             if text.strip():
                 edits[str(int(key))] = text
             else:

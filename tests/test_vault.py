@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from test_jobs import POEM, cfg, fakes, make, root  # noqa: F401  (fixtures)
+from test_jobs import POEM, cfg, fakes, make, make_card, root  # noqa: F401  (fixtures)
 
 from ink import vault
 from ink.jobs import approve, run_job, update_options
@@ -23,6 +23,7 @@ def test_add_copies_an_approved_job(fakes, root, tmp_path):
     assert names == sorted(p.name for p in (job / "slides").glob("*.png")) and names[0] == "01.png"
     post = json.loads((folder / "post.json").read_text(encoding="utf-8"))
     assert post["id"] == folder.name and post["slides"] == len(names) and post["posted"] is False
+    assert (post["content_type"], post["template"]) == ("post.carousel.text", "ivory") and "account" not in post
     assert {"from": "teh", "to": "the"} in post["fixes_applied"]
     assert "carry the nights" in (folder / "poem.txt").read_text(encoding="utf-8")
     assert (folder / "caption.txt").read_text(encoding="utf-8")
@@ -84,3 +85,13 @@ def test_vault_keeps_retyped_slides(fakes, root):
     approve(job, cfg())
     folder = vault.add(job, cfg(), today="2026-12-21")
     assert (folder / "poem.txt").read_text(encoding="utf-8").startswith("Line one\nline two\n\n")
+
+
+def test_a_card_keeps_its_type_paper_and_account(fakes, root):
+    job = make_card(root, template="midnight", account="ab12")
+    run_job(job, cfg())
+    approve(job, cfg())
+    folder = vault.add(job, cfg(), today="2026-12-21")
+    post = vault.read_item(vault.item_folder(folder.parent, "2026-12-21_quiet-room-card"))
+    assert (post["content_type"], post["template"], post["account"]) == ("post.single", "midnight", "ab12")
+    assert post["number"] == 0 and post["slide_files"] == ["01.png"]

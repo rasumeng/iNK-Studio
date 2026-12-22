@@ -76,8 +76,9 @@ def add(job, config, today=None):
         "id": name,
         "title": data["title"],
         "number": data["number"],
-        "content_type": "post.carousel.text",
-        "template": "ivory",
+        "content_type": data.get("content_type", jobs.CAROUSEL),
+        "template": data.get("template", "ivory"),
+        **({"account": data["account"]} if data.get("account") else {}),
         "slides": len(slides),
         "source_job": job.name,
         "fixes_applied": analysis.get("fixed", []),
@@ -86,7 +87,7 @@ def add(job, config, today=None):
         "posted_at": None,
     }
     (tmp / "post.json").write_text(json.dumps(post, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, root / name)
+    jobs.replace(tmp, root / name)
     _rebuild_index(root)
     return root / name
 
@@ -114,7 +115,7 @@ def mark_posted(root, item_id, posted=True):
     post["posted_at"] = _now() if posted else None
     tmp = path.with_name("post.json.tmp")
     tmp.write_text(json.dumps(post, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    jobs.replace(tmp, path)
     _rebuild_index(root)
     return post
 
@@ -136,7 +137,7 @@ def _rebuild_index(root):
     rows.sort(key=lambda r: r["id"], reverse=True)
     tmp = root / (INDEX + ".tmp")
     tmp.write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, root / INDEX)
+    jobs.replace(tmp, root / INDEX)
     return rows
 
 
