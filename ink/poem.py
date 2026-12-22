@@ -16,6 +16,7 @@ ABBREVIATIONS = {"Mr", "Mrs", "Dr", "St"}
 MIN_LINE = 24  # verse lines count as at least this many characters
 IDEAL = 130
 SENTENCE_MAX = 180
+LONG_LINE = 80  # a paragraph on one line longer than this was written as prose
 
 
 def _key(word: str) -> str:
@@ -167,10 +168,25 @@ def _sentences(paragraph: str) -> list[str]:
     for match in SENTENCE_END.finditer(paragraph):
         if match.group()[0] == "." and _is_abbreviation(paragraph[: match.start()]):
             continue
+        if paragraph[: match.start() + 1].endswith(("...", "…")) and paragraph[match.end() :][:1].islower():
+            continue  # the sentence trails off, then goes on
         pieces.append(paragraph[start : match.start() + len(match.group().rstrip())])
         start = match.end()
     pieces.append(paragraph[start:])
     return [p for piece in pieces for p in _cap_length(piece.strip()) if p]
+
+
+def _paragraphs(text: str) -> list[list[str]]:
+    blocks = re.split(r"\n\s*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
+    paragraphs = [[line.rstrip() for line in block.split("\n") if line.strip()] for block in blocks]
+    return [p for p in paragraphs if p]
+
+
+def is_verse(text: str) -> bool:
+    """Lines broken by hand make it verse, unless at least half the paragraphs are one long line."""
+    paragraphs = _paragraphs(text)
+    long = sum(len(p) == 1 and len(p[0]) > LONG_LINE for p in paragraphs)
+    return any(len(p) > 1 for p in paragraphs) and 2 * long < len(paragraphs)
 
 
 def split_units(text: str) -> list[dict]:
@@ -179,16 +195,10 @@ def split_units(text: str) -> list[dict]:
     Each unit has "verse" too: True for line units, False for sentence units. The size and
     break rules need it.
     """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    paragraphs = [
-        [line.rstrip() for line in block.split("\n") if line.strip()]
-        for block in re.split(r"\n\s*\n", text)
-    ]
-    paragraphs = [p for p in paragraphs if p]
-    verse = any(len(p) > 1 for p in paragraphs)
+    verse = is_verse(text)
     units = []
-    for index, lines in enumerate(paragraphs):
-        pieces = lines if verse else _sentences(lines[0].strip())
+    for index, lines in enumerate(_paragraphs(text)):
+        pieces = lines if verse else [s for line in lines for s in _sentences(line.strip())]
         for position, piece in enumerate(pieces):
             units.append({"text": piece, "gap": position == 0 and index > 0, "verse": verse})
     return units
