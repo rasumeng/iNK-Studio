@@ -8,7 +8,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 
 from ink import vault
-from ink.jobs import (approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
+from ink.jobs import (SINGLE, approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
                       status, title_from, update_options)
 
 EXPECTED = (OSError, ValueError, PlaywrightError)
@@ -29,7 +29,7 @@ def _root(config):
     return root
 
 
-def _report(job, result, model):
+def _report(job, result, data):
     analysis = result["analysis"]
     print(f"job: {job}")
     print(f"ran: {', '.join(result['ran']) or 'nothing, all up to date'}")
@@ -40,12 +40,16 @@ def _report(job, result, model):
         print(f"unsure: {u['word']} (left as written)" + (f", maybe {guess}?" if guess else ""))
         print(f"  change: ink run {job.name} --fix {u['word']}={guess or 'REPLACEMENT'}")
         print(f"  keep:   ink run {job.name} --fix {u['word']}={u['word']}")
-    slides = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))["slides"]
-    if result["splitter"] == "rules":
-        how = "rules chose the breaks" + (f" (model {model} failed, so rules were used)" if model else "")
+    model = data["model"]
+    if data.get("content_type") == SINGLE:
+        print(f"card: {data['template']} paper")
     else:
-        how = f"model {result['splitter']} chose the breaks"
-    print(f"slides: {len(slides)}, {how}")
+        slides = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))["slides"]
+        if result["splitter"] == "rules":
+            how = "rules chose the breaks" + (f" (model {model} failed, so rules were used)" if model else "")
+        else:
+            how = f"model {result['splitter']} chose the breaks"
+        print(f"slides: {len(slides)}, {how}")
     print()
     print((job / "caption.txt").read_text(encoding="utf-8"), end="")
     print("songs:")
@@ -60,7 +64,7 @@ def _execute(job, config, new):
         kept = f"; the job was kept, use `ink run {job.name}`" if new else ""
         print(f"error: {e}{kept}", file=sys.stderr)
         return 1
-    _report(job, result, read_job(job)["model"])
+    _report(job, result, read_job(job))
     return 0
 
 
@@ -87,7 +91,7 @@ def _status(args, config):
     if not rows:
         print("no jobs yet")
     for r in rows:
-        number = f"{r['number']:03d}" if r["number"] is not None else "---"
+        number = f"{r['number']:03d}" if r["number"] else "---"  # cards are not numbered
         print(f"{number}  {r['state']:<9}  {r['slug']}  {r['title']}")
     return 0
 
@@ -107,7 +111,8 @@ def _vault(args, config):
         print("the vault is empty")
     for i in items:
         mark = "posted" if i["posted"] else "waiting"
-        print(f"{i['id']}  {mark:<7}  {i['slides']} slides  {i['title']}")
+        size = "card" if i["content_type"] == SINGLE else f"{i['slides']} slides"
+        print(f"{i['id']}  {mark:<7}  {size}  {i['title']}")
     return 0
 
 

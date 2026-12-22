@@ -3,13 +3,17 @@
 
 const STAGES = ["analysis", "storyboard", "slides", "caption", "songs"];
 const TYPES = [
-  { id: "carousel.text", name: "Text carousel", note: "A poem or text, split into slides", live: true },
-  { id: "single", name: "Single image", note: "One designed post" },
+  { id: "post.carousel.text", name: "Text carousel", note: "A poem or text, split into slides", href: "#/compose" },
+  { id: "post.single", name: "Single image", note: "A quote card on Ivory or Midnight paper", href: "#/card" },
   { id: "dump", name: "Photo dump", note: "Your photos, ordered and cropped" },
   { id: "carousel.mixed", name: "Mixed carousel", note: "Text slides and photos together" },
   { id: "reel.edited", name: "Edited reel", note: "Your clips, cut and captioned" },
   { id: "reel.generated", name: "Generated reel", note: "Made from a prompt" },
 ];
+const PAPERS = [["ivory", "Ivory"], ["midnight", "Midnight"]];
+const PLATFORMS = [["instagram", "Instagram"], ["tiktok", "TikTok"]];
+const MAX_CARD = 400;  // same limit as MAX_CARD on the laptop
+const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
 let route = "";
@@ -37,7 +41,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 3;
+const API_VERSION = 4;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -93,6 +97,28 @@ const STATE_TEXT = {
   ready: "Ready to approve",
   approved: "Approved, in the vault",
 };
+
+function isCard(post) { return post.content_type === "post.single"; }
+
+function slideCount(post, n) { return isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
+
+function statusLine(status, account) { return account ? `${status} · For ${account}` : status; }
+
+function busyLabel(job) {
+  if (isCard(job) && ["storyboard", "slides"].includes(job.progress.stage)) return "Drawing the card";
+  return job.progress.label || STATE_TEXT[job.state];
+}
+
+// Runs a button's request once; on failure says why and lets it be tapped again.
+async function act(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); }
+  catch (err) {
+    btn.disabled = false;
+    if (err instanceof NotPaired) throw err;
+    toast(err.message);
+  }
+}
 
 // ---------- theme ----------
 
@@ -155,11 +181,12 @@ function header(title, back, note) {
 function jobCard(job) {
   const busy = job.state === "queued" || job.state === "running";
   const hl = job.state === "needs you" || job.state === "ready";
-  const status = busy ? (job.progress.label || STATE_TEXT[job.state]) : STATE_TEXT[job.state] || job.state;
+  const status = busy ? busyLabel(job) : STATE_TEXT[job.state] || job.state;
   return el("a", { class: "card" + (hl ? " hl" : ""), href: `#/job/${enc(job.slug)}` },
     el("div", { class: "row" },
       el("span", { class: "title", text: job.title }),
       el("span", { class: job.state === "needs you" || job.state === "error" ? "warn" : "small", text: status })),
+    isCard(job) ? el("span", { class: "small", text: "Quote card" }) : null,
     busy ? el("div", { class: "bar" }, el("div", { style: `width:${percent(job)}%` })) : null,
     job.state === "needs you"
       ? el("span", { class: "small", text: `${job.unsure.length} word${job.unsure.length === 1 ? "" : "s"} to check` })
@@ -195,8 +222,8 @@ async function homeScreen(refresh) {
 function newScreen() {
   return [
     ...header("New", "#/home", "What are you making?"),
-    el("div", { class: "types" }, TYPES.map((t) => t.live
-      ? el("a", { class: "type", href: "#/compose" },
+    el("div", { class: "types" }, TYPES.map((t) => t.href
+      ? el("a", { class: "type", href: t.href },
           el("span", { class: "t" }, el("span", { class: "title", text: t.name }), el("span", { class: "small", text: t.note })),
           el("span", { "aria-hidden": "true", text: "›" }))
       : el("div", { class: "type off", "aria-disabled": "true" },
@@ -205,12 +232,43 @@ function newScreen() {
   ];
 }
 
+// One of a few options, as chips. The pick is in node.dataset.value.
+function choice(label, options, value) {
+  const row = el("div", { class: "chips", role: "group", "aria-label": label });
+  const pick = (id) => {
+    row.dataset.value = id;
+    options.forEach(([option], i) => {
+      row.children[i].classList.toggle("on", option === id);
+      row.children[i].setAttribute("aria-pressed", String(option === id));
+    });
+  };
+  row.append(...options.map(([id, name]) => el("button", { class: "chip", type: "button", text: name, onclick: () => pick(id) })));
+  pick(value);
+  return row;
+}
+
+function platformName(id) { return (PLATFORMS.find(([p]) => p === id) || [id, id])[1]; }
+
+// Filled in after the screen is drawn, so writing never waits for the laptop.
+function accountField() {
+  const select = el("select", { class: "text", id: "account" });
+  const field = el("label", { class: "field", for: "account", hidden: true }, "For", select);
+  api("/api/profile").then((profile) => {
+    if (profile.accounts.length < 2) return;
+    select.append(...profile.accounts.map((a) => el("option", { value: a.id, text: `${a.name} · ${platformName(a.platform)}` })));
+    select.value = profile.default;
+    field.hidden = false;
+  }).catch(() => { /* with no pick the laptop uses the default account */ });
+  return { field, select };
+}
+
 function composeScreen() {
   const title = el("input", { class: "text", id: "title", maxlength: "60", autocomplete: "off", placeholder: "Taken from the first line if empty" });
   const text = el("textarea", { class: "poem", id: "poem", maxlength: "20000", placeholder: "Type or paste the poem. Line breaks are kept." });
   const draft = sessionStorage.getItem("ink-draft");
   if (draft) text.value = draft;
   text.addEventListener("input", () => sessionStorage.setItem("ink-draft", text.value));
+  const account = accountField();
   const go = el("button", { class: "btn", type: "submit", text: "Make slides" });
   const form = el("form", {
     class: "types",
@@ -219,7 +277,7 @@ function composeScreen() {
       if (!text.value.trim()) { toast("Write the poem first"); return; }
       go.disabled = true;
       try {
-        const job = await api("/api/jobs", { json: { text: text.value, title: title.value } });
+        const job = await api("/api/jobs", { json: { text: text.value, title: title.value, account: account.select.value || undefined } });
         sessionStorage.removeItem("ink-draft");
         location.hash = `#/job/${enc(job.slug)}`;
       } catch (err) {
@@ -231,16 +289,101 @@ function composeScreen() {
   },
     el("label", { class: "field", for: "title", text: "Title" }, title),
     el("label", { class: "field", for: "poem", text: "Poem" }, text),
+    account.field,
     el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
     go);
   return [...header("Text carousel", "#/new"), form];
+}
+
+function cardDraft() {
+  try { return JSON.parse(sessionStorage.getItem(CARD_DRAFT)) || {}; } catch { return {}; }
+}
+
+function charCount(text) {
+  const count = el("span", { class: "small", "aria-live": "off" });
+  const draw = () => {
+    count.textContent = `${text.value.length} of ${MAX_CARD} characters`;
+    count.className = text.value.length > MAX_CARD ? "warn" : "small";
+  };
+  text.addEventListener("input", draw);
+  draw();
+  return count;
+}
+
+function cardScreen() {
+  const draft = cardDraft();
+  const text = el("textarea", { class: "poem card-text", id: "words", maxlength: MAX_CARD, placeholder: "Type or paste a few lines. Line breaks are kept." });
+  text.value = draft.text || "";
+  const title = el("input", { class: "text", id: "title", maxlength: "60", autocomplete: "off", placeholder: "Taken from the first line if empty", value: draft.title });
+  const paper = choice("Paper", PAPERS, draft.template || "ivory");
+  const account = accountField();
+  const go = el("button", { class: "btn", type: "submit", text: "Make card" });
+  const keep = () => sessionStorage.setItem(CARD_DRAFT,
+    JSON.stringify({ text: text.value, title: title.value, template: paper.dataset.value }));
+  text.addEventListener("input", keep);
+  title.addEventListener("input", keep);
+  paper.addEventListener("click", keep);
+  const form = el("form", {
+    class: "types",
+    onsubmit: (e) => {
+      e.preventDefault();
+      if (!text.value.trim()) { toast("Write the words first"); return; }
+      act(go, async () => {
+        const job = await api("/api/jobs", { json: {
+          content_type: "post.single", text: text.value, title: title.value,
+          template: paper.dataset.value, account: account.select.value || undefined } });
+        sessionStorage.removeItem(CARD_DRAFT);
+        location.hash = `#/job/${enc(job.slug)}`;
+      });
+    },
+  },
+    el("label", { class: "field", for: "words", text: "Words" }, text),
+    charCount(text),
+    el("label", { class: "field", for: "title", text: "Title" }, title),
+    el("p", { class: "muted", text: "Used to name it, never on the card." }),
+    el("div", { class: "field" }, "Paper", paper),
+    account.field,
+    el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
+    go);
+  return [...header("Quote card", "#/new"), form];
+}
+
+// Opens the card screen with the poem's quote already in it.
+function quoteCardLink(job) {
+  if (isCard(job) || !job.quote) return null;
+  return el("a", {
+    class: "btn secondary", href: "#/card", text: "Make a quote card from this poem",
+    onclick: (e) => {
+      const old = cardDraft().text;
+      if (old && old !== job.quote && !confirm("Replace the card you were writing?")) { e.preventDefault(); return; }
+      sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ text: job.quote, title: job.title }));
+    },
+  });
+}
+
+const PLAY = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 0l8 5-8 5z"/></svg>';
+
+function songRow(song) {
+  const cut = song.lastIndexOf(" - ");
+  const title = cut < 0 ? song : song.slice(0, cut);
+  const artist = cut < 0 ? "" : song.slice(cut + 3);
+  const play = el("a", {
+    class: "chip", href: `https://open.spotify.com/search/${enc(`${title} ${artist}`.trim())}`,
+    target: "_blank", rel: "noopener noreferrer", "aria-label": `Find ${title} in Spotify`,
+  });
+  play.innerHTML = PLAY; // fixed icon, no data
+  play.append("Play");
+  return el("div", { class: "row" },
+    el("span", {}, el("div", { class: "title", text: title }), artist ? el("div", { class: "small", text: artist }) : null),
+    play);
 }
 
 function songsList(songs) {
   if (!songs.length) return null;
   return [
     el("h2", { class: "label", text: "Songs to pick from" }),
-    el("div", { class: "card" }, songs.map((s) => el("span", { text: s }))),
+    el("div", { class: "card" }, songs.map(songRow)),
+    el("p", { class: "muted", text: "Play searches for the song in Spotify. The saved song list stays titles only." }),
   ];
 }
 
@@ -268,22 +411,22 @@ async function saveAll(kind, id, names, label, rev) {
   } catch (err) {
     if (err && err.name === "AbortError") return;
   }
-  toast("Press and hold each slide, then Save to Photos");
+  toast(`Press and hold ${names.length === 1 ? "the image" : "each slide"}, then Save to Photos`);
 }
 
 function slideStrip(kind, id, names, rev) {
   return el("div", { class: "slides" },
-    names.map((n, i) => el("img", { src: slideUrl(kind, id, n, rev), alt: `Slide ${i + 1} of ${names.length}`, decoding: "async" })));
+    names.map((n, i) => el("img", { src: slideUrl(kind, id, n, rev), alt: names.length === 1 ? "The finished image" : `Slide ${i + 1} of ${names.length}`, decoding: "async" })));
 }
 
 async function jobScreen(slug, refresh) {
   const job = await api(`/api/jobs/${enc(slug)}`);
   changed(`job/${slug}`, job, refresh);
-  const out = header(job.title, "#/home", STATE_TEXT[job.state] || job.state);
+  const out = header(job.title, "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
 
   if (job.state === "queued" || job.state === "running") {
     out.push(el("div", { class: "card" },
-      el("span", { class: "title", text: job.progress.label || "Queued" }),
+      el("span", { class: "title", text: busyLabel(job) }),
       el("div", { class: "bar" }, el("div", { style: `width:${percent(job)}%` })),
       el("span", { class: "small", text: "You can leave this screen. It keeps going on the laptop." })));
     return out;
@@ -327,14 +470,15 @@ async function jobScreen(slug, refresh) {
   }
 
   if (job.slides.length) {
-    out.push(el("h2", { class: "label", text: `${job.slides.length} slides` }), slideStrip("job", slug, job.slides, job.slide_rev));
+    out.push(el("h2", { class: "label", text: isCard(job) ? "Your card" : slideCount(job, job.slides.length) }),
+      slideStrip("job", slug, job.slides, job.slide_rev));
   }
   if (job.caption) out.push(el("h2", { class: "label", text: "Caption" }), el("pre", { class: "caption", text: job.caption }));
   out.push(songsList(job.songs));
 
   if (job.state === "ready") {
     out.push(el("button", {
-      class: "btn", type: "button", text: "Approve and save to vault",
+      class: "btn", type: "button", text: isCard(job) ? "Approve card and save to vault" : "Approve and save to vault",
       onclick: async (e) => {
         e.target.disabled = true;
         try {
@@ -344,20 +488,82 @@ async function jobScreen(slug, refresh) {
         } catch (err) { if (err instanceof NotPaired) throw err; toast(err.message); e.target.disabled = false; }
       },
     }));
-    out.push(el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }));
+    out.push(el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }), quoteCardLink(job));
   } else if (job.state === "needs you") {
-    out.push(el("p", { class: "muted", text: "Answer the words above. The slides are redrawn after each answer." }));
+    out.push(el("p", { class: "muted", text: `Answer the words above. The ${isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
     out.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }),
-      el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }));
+      el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }), quoteCardLink(job));
   }
   return out;
+}
+
+function captionHint(job) {
+  return el("p", { class: "muted", text: job.caption_by === "model"
+    ? "The studio wrote the reflective line. Edit or empty it freely."
+    : "Edit it freely. Empty it to have the studio write one again." });
+}
+
+function sendChanges(job, btn, payload) {
+  if (!Object.keys(payload).length) { toast("Nothing has changed yet"); return; }
+  act(btn, async () => {
+    await api(`/api/jobs/${enc(job.slug)}/changes`, { json: payload });
+    toast(`Sent. The studio is redoing the ${isCard(job) ? "card" : "slides"}`);
+    location.hash = `#/job/${enc(job.slug)}`;
+  });
+}
+
+function editCardScreen(job) {
+  const shown = (job.slide_texts || [])[0] || job.units.join("\n");
+  const retyped = (job.edited_slides || []).includes(0);
+  let original = false;  // the author asked for the words as first written
+  const title = el("input", { class: "text", id: "title", maxlength: "80", value: job.title });
+  const words = el("textarea", { class: "poem card-text", id: "words", maxlength: MAX_CARD });
+  words.value = shown;
+  words.addEventListener("input", () => { original = false; });
+  const count = charCount(words);
+  const paper = choice("Paper", PAPERS, job.template || "ivory");
+  const caption = el("textarea", { class: "poem small-text", id: "caption", maxlength: "2200" });
+  caption.value = job.caption;
+  const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
+  const form = el("form", {
+    class: "types",
+    onsubmit: (e) => {
+      e.preventDefault();
+      if (!words.value.trim()) { toast("The card needs some words"); return; }
+      const payload = {};
+      if (title.value.trim() !== job.title) payload.title = title.value;
+      if (original) payload.slide_text = { 0: "" };
+      else if (words.value !== shown) payload.slide_text = { 0: words.value };
+      if (paper.dataset.value !== (job.template || "ivory")) payload.template = paper.dataset.value;
+      if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
+      sendChanges(job, send, payload);
+    },
+  },
+    el("label", { class: "field", for: "title", text: "Title" }, title),
+    el("label", { class: "field", for: "words", text: "Words on the card" }, words),
+    count,
+    retyped ? el("button", {
+      class: "btn secondary", type: "button", text: "Use the original words",
+      onclick: () => {
+        words.value = job.units.join("\n");
+        words.dispatchEvent(new Event("input"));
+        original = true;
+      },
+    }) : null,
+    el("p", { class: "muted", text: "The studio never changes your words. Text you retype is used exactly as you type it." }),
+    el("div", { class: "field" }, "Paper", paper),
+    el("label", { class: "field", for: "caption", text: "Caption" }, caption),
+    captionHint(job),
+    send);
+  return [...header("Request changes", `#/job/${enc(job.slug)}`, job.title), form];
 }
 
 async function editScreen(slug) {
   const job = await api(`/api/jobs/${enc(slug)}`);
   if (!job.units) { serverOutdated = true; return outdatedScreen(); }
   if (!job.units.length) return [...header("Request changes", `#/job/${enc(slug)}`, "This post has not finished running yet.")];
+  if (isCard(job)) return editCardScreen(job);
   const starts = new Set(job.starts);
   const original = [...starts].sort((a, b) => a - b).join(",");
 
@@ -437,7 +643,7 @@ async function editScreen(slug) {
   const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
   const form = el("form", {
     class: "types",
-    onsubmit: async (e) => {
+    onsubmit: (e) => {
       e.preventDefault();
       const payload = {};
       if (title.value.trim() !== job.title) payload.title = title.value;
@@ -447,17 +653,7 @@ async function editScreen(slug) {
       if (Object.keys(typed).length) payload.slide_text = typed;
       if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
       if (note.value.trim() !== job.note) payload.note = note.value;
-      if (!Object.keys(payload).length) { toast("Nothing has changed yet"); return; }
-      send.disabled = true;
-      try {
-        await api(`/api/jobs/${enc(slug)}/changes`, { json: payload });
-        toast("Sent. The studio is redoing the slides");
-        location.hash = `#/job/${enc(slug)}`;
-      } catch (err) {
-        if (err instanceof NotPaired) throw err;
-        toast(err.message);
-        send.disabled = false;
-      }
+      sendChanges(job, send, payload);
     },
   },
     el("label", { class: "field", for: "title", text: "Title" }, title),
@@ -472,7 +668,7 @@ async function editScreen(slug) {
       },
     }) : null,
     el("label", { class: "field", for: "caption", text: "Caption" }, caption),
-    el("p", { class: "muted", text: "Edit it freely. Empty it to have the studio write one again." }),
+    captionHint(job),
     el("label", { class: "field", for: "note", text: "Note for the studio" }, note),
     el("p", { class: "muted", text: job.has_model
       ? "The AI reads this when it chooses where slides break. Moving breaks yourself above always wins."
@@ -487,7 +683,7 @@ function tile(item) {
   return el("a", { class: "tile", href: `#/vault/${enc(item.id)}` },
     first ? el("img", { src: slideUrl("vault", item.id, first, item.approved_at), alt: "", loading: "lazy", decoding: "async" }) : el("div", { class: "ph" }),
     el("span", { class: "title", text: item.title }),
-    el("span", { class: item.posted ? "good" : "small", text: item.posted ? "Posted" : `${item.slides} slides` }));
+    el("span", { class: item.posted ? "good" : "small", text: item.posted ? "Posted" : slideCount(item, item.slides) }));
 }
 
 async function vaultScreen() {
@@ -506,12 +702,12 @@ async function vaultScreen() {
 
 async function itemScreen(id) {
   const item = await api(`/api/vault/${enc(id)}`);
-  const label = `ink-${String(item.number ?? "").padStart(3, "0")}`;
+  const label = item.number ? `ink-${String(item.number).padStart(3, "0")}` : "ink-card";
   return [
-    ...header(item.title, "#/vault", item.posted ? "Posted" : "Ready to post"),
+    ...header(item.title, "#/vault", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
     slideStrip("vault", item.id, item.slide_files, item.approved_at),
     el("div", { class: "btns" },
-      el("button", { class: "btn", type: "button", text: "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
+      el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
     copyButton(item.caption),
@@ -524,6 +720,86 @@ async function itemScreen(id) {
       },
     }),
   ];
+}
+
+async function profileScreen() {
+  const profile = await api("/api/profile");
+  return [
+    ...header("Profile", null, "Kept on your laptop. Handles never go on a slide, a caption or a song list."),
+    el("h2", { class: "label", text: "Accounts" }),
+    profile.accounts.length
+      ? el("div", { class: "types" }, profile.accounts.map((a) => el("a", { class: "type", href: `#/account/${enc(a.id)}` },
+          el("span", { class: "t" },
+            el("span", { class: "title", text: a.name }),
+            el("span", { class: "small", text: platformName(a.platform) + (a.handle ? ` · @${a.handle}` : "") }),
+            a.id === profile.default ? el("span", { class: "good", text: "New posts go here" }) : null),
+          el("span", { "aria-hidden": "true", text: "›" }))))
+      : el("p", { class: "empty", text: "No accounts yet. Add one to say where a post is meant to go." }),
+    el("a", { class: "btn" + (profile.accounts.length ? " secondary" : ""), href: "#/account", text: "Link account" }),
+    el("h2", { class: "label", text: "Music" }),
+    el("div", { class: "type off", "aria-disabled": "true" },
+      el("span", { class: "t" },
+        el("span", { class: "title", text: "Spotify taste" }),
+        el("span", { class: "small", text: "Song picks from your own listening. Needs a Spotify sign-in first." })),
+      el("span", { class: "soon", text: "Later" })),
+  ];
+}
+
+async function accountScreen(id) {
+  const profile = id ? await api("/api/profile") : null;
+  const account = id ? profile.accounts.find((a) => a.id === id) : { name: "", platform: "instagram", handle: "" };
+  if (!account) throw new Error("That account is no longer in the studio.");
+  const url = "/api/profile/accounts" + (id ? `/${enc(id)}` : "");
+  const done = (text) => { toast(text); location.hash = "#/profile"; };
+
+  const platform = choice("Platform", PLATFORMS, account.platform);
+  const name = el("input", { class: "text", id: "name", maxlength: "40", autocomplete: "off", placeholder: "For example: Poetry page", value: account.name });
+  const handle = el("input", { class: "text", id: "handle", maxlength: "61", autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false",
+    placeholder: "Optional, stays on your laptop", value: account.handle });
+  const save = el("button", { class: "btn", type: "submit", text: "Save" });
+  const form = el("form", {
+    class: "types",
+    onsubmit: (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) { toast("Give the account a name first"); return; }
+      act(save, async () => {
+        await api(url, { json: { name: name.value.trim(), platform: platform.dataset.value, handle: handle.value.trim() } });
+        done("Saved");
+      });
+    },
+  },
+    el("div", { class: "field" }, "Platform", platform),
+    el("label", { class: "field", for: "name", text: "Name in the studio" }, name),
+    el("label", { class: "field", for: "handle", text: "Handle" }, handle),
+    el("p", { class: "muted", text: "This is a label only. The studio never signs in or posts for you." }),
+    save);
+  const out = [...header(id ? "Edit account" : "Link account", "#/profile"), form];
+  if (!id) return out;
+
+  if (id !== profile.default) {
+    out.push(el("button", {
+      class: "btn secondary", type: "button", text: "Send new posts here",
+      onclick: (e) => act(e.target, async () => {
+        await api("/api/profile/default", { json: { id } });
+        done("New posts go here now");
+      }),
+    }));
+  }
+  let armed = false;
+  out.push(el("button", {
+    class: "btn secondary danger", type: "button", text: "Remove",
+    onclick: (e) => {
+      const btn = e.target;
+      if (!armed) {
+        armed = true;
+        btn.textContent = "Tap again to remove";
+        setTimeout(() => { armed = false; btn.textContent = "Remove"; }, 4000);
+        return;
+      }
+      act(btn, async () => { await api(url, { method: "DELETE" }); done("Removed"); });
+    },
+  }));
+  return out;
 }
 
 function pairScreen() {
@@ -567,7 +843,7 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = tab === name || (tab === "new" && name === "compose") || (tab === "home" && (name === "job" || name === "edit")) || (tab === "vault" && name === "vault");
+    const on = tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -576,6 +852,9 @@ async function render(keepScroll) {
     const id = arg ? decodeURIComponent(arg) : "";
     if (name === "new") nodes = newScreen();
     else if (name === "compose") nodes = composeScreen();
+    else if (name === "card") nodes = cardScreen();
+    else if (name === "profile") nodes = await profileScreen();
+    else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
     else if (name === "edit" && id) nodes = await editScreen(id);
     else if (name === "vault" && id) nodes = await itemScreen(id);
@@ -599,7 +878,10 @@ async function render(keepScroll) {
 
 window.addEventListener("hashchange", () => render());
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") { connectEvents(); render(true); }
+  if (document.visibilityState !== "visible") return;
+  connectEvents();
+  // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
+  if (!/^(compose|card|edit|account)/.test(route)) render(true);
 });
 
 applyTheme();

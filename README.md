@@ -23,6 +23,12 @@ py -3.12 -m venv .venv
 .venv\Scripts\ink serve                             # the phone app, see below
 ```
 
+The phone app also makes **quote cards**: one image from up to 400 characters, or from a line of a finished poem,
+on Ivory or Midnight paper. Its Profile page holds labels for the accounts you post to, with no sign-in.
+
+With a model set, new posts get one short reflective line in the caption, written by the model and checked so it
+does not copy the poem. You can edit or empty it before approving. Without a model, a poem's caption quotes a line from it.
+
 Nothing is ever posted for you. Approved posts are copied to `ink-vault` in your home folder, one dated
 folder each, with the slides as separate PNGs, the caption, the songs and a `post.json`.
 

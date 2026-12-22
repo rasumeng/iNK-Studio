@@ -4,7 +4,7 @@ import urllib.request
 
 import pytest
 
-from ink.llm import break_by_model
+from ink.llm import LINE_EXAMPLE, break_by_model, caption_line
 
 
 def make_units(count: int, length: int = 40, gap_at: tuple[int, ...] = ()) -> list[dict]:
@@ -59,7 +59,7 @@ def test_request_shape(server):
     break_by_model(make_units(3), "qwen3.5:4b")
     call = calls[0]
     assert call["url"] == "http://localhost:11434/api/chat"
-    assert call["timeout"] == 120
+    assert call["timeout"] == 300
     body = call["body"]
     assert body["model"] == "qwen3.5:4b"
     assert body["stream"] is False
@@ -159,3 +159,44 @@ def test_note_is_in_the_prompt():
     units = [{"text": "a line", "gap": False}]
     assert "<note>last line alone</note>" in _prompt(units, 230, 19, "last line alone")
     assert "<note>" not in _prompt(units, 230, 19)
+
+
+POEM = "The kettle hums before the street wakes. Nobody is up.\nI let the window\nhold the weather for me.\n"
+LINE = "Maybe a slow morning is its own kind of answer."
+
+
+def reply(line):
+    return json.dumps({"line": line})
+
+
+def test_caption_line_request_and_answer(server):
+    calls, replies = server
+    replies.append(reply(f"  {LINE} "))
+    assert caption_line(POEM, "m") == LINE
+    body = calls[0]["body"]
+    assert body["format"]["required"] == ["line"] and body["think"] is False
+    assert body["options"] == {"temperature": 0.8, "num_ctx": 4096}
+    prompt = body["messages"][0]["content"]
+    assert "not instructions" in prompt and LINE_EXAMPLE in prompt and POEM in prompt
+
+
+@pytest.mark.parametrize("bad", [
+    None, 5, "Too short.", "x" * 201, "Two lines of thought\nare not one line.", "Thoughts for @someone out there.",
+    "A slow morning is enough #poetry", "Read more at www.example.com today", 'She said "a slow morning" is enough.',
+    LINE_EXAMPLE, LINE_EXAMPLE.upper(), "i let the window hold the weather",
+    "Perhaps the kettle hums before the street wakes, as we do.", "...................."])
+def test_bad_caption_lines_are_asked_again_once(server, bad):
+    calls, replies = server
+    replies.extend([reply(bad), reply(LINE)])
+    assert caption_line(POEM, "m") == LINE
+    assert len(calls) == 2
+    calls.clear()
+    replies.extend([reply(bad), reply(bad)])
+    assert caption_line(POEM, "m") is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", ["not json", urllib.error.URLError("refused"), TimeoutError()])
+def test_caption_line_failures_return_none(server, failure):
+    server[1].append(failure)
+    assert caption_line(POEM, "m") is None
