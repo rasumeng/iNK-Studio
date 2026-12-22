@@ -19,7 +19,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ink import jobs, poem, profile, vault
+from ink import jobs, llm, poem, profile, vault
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -521,6 +521,8 @@ def serve(host="127.0.0.1", port=8765, tailscale=True):
     pairing = Pairing()
     local = f"http://{host}:{port}"
     phone, notes = tailnet.setup(port, auto=tailscale) if tailscale else (None, ["Tailscale skipped."])
+    if config.get("model") and not llm.start_ollama():
+        notes.append("Ollama did not start, so posts use the simple slide breaks and captions until you open it.")
     print(f"iNK Studio is running on {local}")
     if phone:
         print(f"Your phone reaches it at {phone} (only devices on your tailnet can open it).")

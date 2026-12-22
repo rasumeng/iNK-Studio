@@ -33,7 +33,7 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 ## Layout
 
 - `ink/poem.py`: spelling, units, rule-based slide breaks
-- `ink/llm.py`: slide breaks and the caption's reflective line from a local Ollama model
+- `ink/llm.py`: slide breaks and the caption's reflective line from a local Ollama model; `ink serve` starts Ollama
 - `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
 - `ink/card.py`: quote cards (`post.single`), Ivory or Midnight
 - `ink/profile.py`: account labels
