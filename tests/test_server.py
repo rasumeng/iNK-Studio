@@ -134,3 +134,175 @@ def test_a_failed_run_is_reported(client, fakes):
 def test_token_is_made_once(tmp_path):
     first = server.load_token(tmp_path)
     assert len(first) >= 32 and server.load_token(tmp_path) == first
+
+
+def test_slides_are_cached_by_version(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    rev = job["slide_rev"]
+    assert rev
+    url = f"/api/jobs/{slug}/slides/{job['slides'][0]}"
+    assert "immutable" in client.get(f"{url}?v={rev}").headers["cache-control"]
+    plain = client.get(url)
+    assert plain.headers["cache-control"] == "private, no-cache" and plain.headers.get("etag")
+    assert client.get("/api/jobs").headers["cache-control"] == "no-store"  # data is never cached
+
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "wrod"}})
+    settle(client)
+    assert client.get(f"/api/jobs/{slug}").json()["slide_rev"] != rev  # redrawn slides get new URLs
+
+
+def test_request_changes_reruns(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["units"] and job["starts"][0] == 0 and job["splitter"] == "rules"
+    r = client.post(f"/api/jobs/{slug}/changes", json={"breaks": [0, 1], "caption": "Mine."})
+    assert r.status_code == 200
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["starts"] == [0, 1] and job["splitter"] == "author"
+    assert job["caption"] == "Mine.\n" and job["own_caption"] and job["state"] == "ready"
+    assert client.post(f"/api/jobs/{slug}/changes", json={}).status_code == 400
+    assert client.post(f"/api/jobs/{slug}/changes", json={"breaks": "0,1"}).status_code == 400
+    assert client.post(f"/api/jobs/{slug}/changes", json={"text": "new words"}).status_code == 400
+
+
+def test_page_and_server_agree_on_the_api_version(client):
+    import re
+    assert client.get("/api/health").json()["api"] == server.API_VERSION
+    js = (server.WEB / "app.js").read_text(encoding="utf-8")
+    assert int(re.search(r"const API_VERSION = (\d+);", js).group(1)) == server.API_VERSION
+
+
+def test_retype_a_slide(client):
+    slug = client.post("/api/jobs", json={"text": POEM_TEXT, "title": "Mirror"}).json()["slug"]
+    settle(client)
+    client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
+    settle(client)
+    r = client.post(f"/api/jobs/{slug}/changes", json={"slide_text": {"0": "a\nb"}})
+    assert r.status_code == 200
+    settle(client)
+    job = client.get(f"/api/jobs/{slug}").json()
+    assert job["slide_texts"][0] == "a\nb" and job["edited_slides"] == [0] and job["state"] == "ready"
+    assert client.post(f"/api/jobs/{slug}/changes", json={"slide_text": "a"}).status_code == 400
+
+
+def add(client, name, handle=""):
+    r = client.post("/api/profile/accounts", json={"name": name, "platform": "instagram", "handle": handle})
+    assert r.status_code == 200
+    return r.json()["accounts"][-1]["id"]
+
+
+def finished(client, **payload):
+    slug = client.post("/api/jobs", json=payload).json()["slug"]
+    settle(client)
+    return client.get(f"/api/jobs/{slug}").json()
+
+
+@pytest.mark.parametrize("method, path", [
+    ("GET", "/api/profile"), ("POST", "/api/profile/accounts"), ("POST", "/api/profile/accounts/a"),
+    ("DELETE", "/api/profile/accounts/a"), ("POST", "/api/profile/default")])
+def test_the_profile_needs_the_token(fakes, root, method, path):
+    with TestClient(server.create_app(cfg(), token=TOKEN)) as anon:
+        assert anon.request(method, path, json={"name": "One", "platform": "tiktok"}).status_code == 401
+    assert not (root / "profile.json").exists()
+
+
+def test_profile_endpoints(client):
+    assert client.get("/api/profile").json() == {"accounts": [], "default": None}
+    a, b = add(client, "Page one", "@made.up"), add(client, "Page two")
+    assert client.get("/api/profile").json()["accounts"][0]["handle"] == "made.up"
+    assert client.post("/api/profile/default", json={"id": b}).json()["default"] == b
+    r = client.post(f"/api/profile/accounts/{a}", json={"platform": "tiktok", "handle": ""})
+    assert r.json()["accounts"][0] == {"id": a, "name": "Page one", "platform": "tiktok", "handle": ""}
+    assert client.delete(f"/api/profile/accounts/{b}").json()["default"] == a
+
+    assert client.post("/api/profile/accounts", json={"name": "New", "platform": "fax"}).status_code == 400
+    assert client.post("/api/profile/accounts", json={"platform": "tiktok"}).status_code == 400
+    assert client.post(f"/api/profile/accounts/{a}", json={"name": ""}).status_code == 400
+    assert client.post("/api/profile/accounts/nope", json={"name": "X"}).status_code == 404
+    assert client.delete("/api/profile/accounts/nope").status_code == 404
+    assert client.post("/api/profile/default", json={}).status_code == 404
+
+
+def test_new_posts_use_the_default_account(client):
+    text = "One line.\nTwo lines.\n"
+    assert finished(client, text=text, title="Before")["account"] == ""
+    add(client, "Page one")
+    b = add(client, "Page two")
+    assert finished(client, text=text, title="Default")["account"] == "Page one"
+    assert finished(client, text=text, title="Chosen", account=b)["account"] == "Page two"
+    assert client.post("/api/jobs", json={"text": text, "title": "Bad", "account": "nope"}).status_code == 400
+    client.delete(f"/api/profile/accounts/{b}")
+    assert client.get("/api/jobs/chosen").json()["account"] == ""
+
+
+def test_a_handle_never_leaves_the_profile(client):
+    account = add(client, "Page one", "@secret.made.up")
+    job = finished(client, text="One line.\nTwo lines.\n", title="Quiet")
+    replies = [client.get("/api/jobs"), client.get("/api/jobs/quiet"), client.post("/api/jobs/quiet/approve")]
+    item = replies[-1].json()
+    replies += [client.get("/api/vault"), client.get(f"/api/vault/{item['id']}"),
+                client.post(f"/api/vault/{item['id']}/posted", json={"posted": True})]
+    for r in replies:
+        assert r.status_code == 200 and "secret.made.up" not in r.text
+    assert job["account"] == item["account"] == replies[4].json()["account"] == "Page one"
+    assert replies[5].json()["account"] == "Page one"
+    assert account not in replies[4].text  # the label is shown, not the id
+
+
+def test_a_damaged_profile_does_not_break_the_other_screens(client, root):
+    account = add(client, "Page one")
+    finished(client, text="One line.\nTwo lines.\n", title="Quiet")
+    item = client.post("/api/jobs/quiet/approve").json()
+    (root / "profile.json").write_text("{broken", encoding="utf-8")
+    assert client.get("/api/profile").status_code == 400
+    assert client.post("/api/profile/accounts", json={"name": "New", "platform": "tiktok"}).status_code == 400
+    assert [j["account"] for j in client.get("/api/jobs").json()] == [""]
+    assert client.get("/api/jobs/quiet").json()["account"] == ""
+    assert client.get(f"/api/vault/{item['id']}").json()["account"] == ""
+    assert finished(client, text="Another line.\n", title="Still works")["state"] == "ready"
+    r = client.post("/api/jobs", json={"text": "A line.\n", "title": "Asked", "account": account})
+    assert r.status_code == 400
+    assert (root / "profile.json").read_text(encoding="utf-8") == "{broken"
+
+
+def test_job_view_defaults_to_a_carousel(client):
+    job = finished(client, text="The quiet mirror keeps what I forgot.\nTwo lines.\n", title="Plain")
+    assert job["content_type"] == "post.carousel.text" and job["template"] == "ivory"
+    assert job["quote"] == "The quiet mirror keeps what I forgot." and job["caption_by"] == "template"
+
+
+def test_make_a_card(client, monkeypatch):
+    from ink import card
+
+    def fake_card(units, out_dir, template, signature="", signature_image=None):
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "01.png").write_bytes(template.encode())
+
+    monkeypatch.setattr(card, "render_card", fake_card)
+    single = {"content_type": "post.single", "template": "midnight"}
+    job = finished(client, text="One quiet line.\n", title="Quiet", **single)
+    assert job["slug"] == "quiet-card" and job["number"] == 0 and job["state"] == "ready"
+    assert job["content_type"] == "post.single" and job["template"] == "midnight" and job["slides"] == ["01.png"]
+
+    r = client.post("/api/jobs/quiet-card/changes", json={"template": "ivory"})
+    assert r.status_code == 200
+    settle(client)
+    assert client.get("/api/jobs/quiet-card").json()["template"] == "ivory"
+    assert client.get("/api/jobs/quiet-card/slides/01.png").content == b"ivory"
+    assert client.post("/api/jobs/quiet-card/changes", json={"template": 5}).status_code == 400
+    assert client.post("/api/jobs/quiet-card/changes", json={"breaks": [0]}).status_code == 400
+    item = client.post("/api/jobs/quiet-card/approve").json()
+    assert item["content_type"] == "post.single" and item["template"] == "ivory"
+
+    for bad in ({"text": "x" * 401}, {"content_type": "post.reel"}, {"content_type": ["post.single"]},
+                {"template": "neon"}):
+        r = client.post("/api/jobs", json={"text": "A line.\n", "title": "Bad", **single, **bad})
+        assert r.status_code == 400

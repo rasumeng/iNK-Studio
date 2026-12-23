@@ -55,6 +55,10 @@ def pull_quote(units, verse):
     return best
 
 
+def card_caption(line, signature):
+    return "\n\n".join([line, f"— {signature}"] if signature else [line]) + "\n"
+
+
 def caption(number, title, quote, signature):
     parts = [f"{number:03d}. {title}"]
     if quote:

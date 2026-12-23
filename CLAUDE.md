@@ -6,13 +6,24 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 ## Rules
 
 - **Never change a poem's wording.** Only spelling is fixed, and every fix is recorded. Models choose
-  positions (where slides break, which line to quote) and never return poem text.
+  positions (where slides break, which line to quote) and never return poem text. The one text a model writes is
+  the reflective line in the caption: never on a slide, never copied from the poem, and the author can edit it.
 - **Never commit private content**: poems, the signature, account handles. They live in the jobs folder
   (default `~/ink-jobs`, outside the repo) and in gitignored `config.json`. Tests use text written for the tests.
 - **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
-- Songs are titles only. Never download or bundle audio.
+- Songs are titles only. Never download or bundle audio. Spotify links are search links made on the phone;
+  `songs.txt` stays titles only.
+- Accounts on the Profile page are labels only: no sign-in. Handles live in `<jobs>/profile.json` and leave the
+  laptop only through the `/api/profile` endpoints, never in a job, vault or export.
+- A change request (phone "Request changes", `jobs.request_changes`) may set the title, the caption,
+  where slides break, or a note the model reads for breaks. The author may also retype a slide
+  (`slide_text`): that text is used exactly as typed and only redraws the slides. Nothing automatic
+  ever changes the poem's words.
 - Nothing posts on its own. `ink approve` only marks a job as approved.
-- It must work with no model. A failed or invalid model answer falls back to the rules.
+- It must work with no model. A failed or invalid model answer falls back to the rules; the job can still be
+  approved, and the next run asks the model again.
+- `ink/render.py` and `ink/templates/ivory.html` are hashed into every carousel, so editing them un-approves
+  finished posts. Change them only on purpose; put new looks in their own file, as `ink/card.py` does.
 - The server listens on 127.0.0.1 only and every `/api` call needs the token in `<jobs>/.server-token`.
   The phone reaches it through `tailscale serve` (tailnet only). Never use Tailscale Funnel.
   Devices pair with one-time codes that expire in 10 minutes (QR in the terminal), never the token itself.
@@ -22,8 +33,10 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 ## Layout
 
 - `ink/poem.py`: spelling, units, rule-based slide breaks
-- `ink/llm.py`: slide breaks from a local Ollama model
+- `ink/llm.py`: slide breaks and the caption's reflective line from a local Ollama model; `ink serve` starts Ollama
 - `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
+- `ink/card.py`: quote cards (`post.single`), Ivory or Midnight
+- `ink/profile.py`: account labels
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
 - `ink/vault.py`: approved posts copied to `~/ink-vault/YYYY-MM-DD_slug/` (setting `vault_dir`)

@@ -6,6 +6,7 @@ sent as `Authorization: Bearer <token>` or as the cookie a device gets when it o
 A pairing link carries a short code, not the token: each code works once and expires after 10 minutes.
 """
 
+import hashlib
 import json
 import queue
 import secrets
@@ -18,11 +19,12 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ink import jobs, poem, vault
+from ink import jobs, llm, poem, profile, vault
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 COOKIE = "ink_token"
+API_VERSION = 4  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -137,6 +139,18 @@ def _read_text(path):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
+def _rev(folder, names):
+    """Changes whenever any slide file is rewritten, so the phone knows to fetch them again."""
+    stamps = []
+    for name in names:
+        try:
+            st = (folder / name).stat()
+        except OSError:
+            continue
+        stamps.append(f"{name}:{st.st_mtime_ns}:{st.st_size}")
+    return hashlib.sha256("|".join(stamps).encode()).hexdigest()[:16] if stamps else ""
+
+
 def job_view(job, config, worker):
     job = Path(job)
     data = jobs.read_job(job)
@@ -170,16 +184,42 @@ def job_view(job, config, worker):
         "slug": job.name,
         "title": data["title"],
         "number": data["number"],
-        "content_type": "post.carousel.text",
+        "content_type": data.get("content_type", "post.carousel.text"),
+        "template": data.get("template", "ivory"),
+        "account": profile.account_name(job.parent, data.get("account")),
+        "quote": analysis.get("quote", ""),
+        "caption_by": data.get("caption_by", ""),
         "state": state,
         "progress": progress,
         "fixed": analysis.get("fixed", []),
         "unsure": unsure,
         "slides": slides if not busy else [],
+        "slide_rev": _rev(job / "slides", slides) if not busy else "",
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
+        **_layout(job, data, config),
     }
+
+
+def _layout(job, data, config):
+    """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
+    units, starts, splitter, texts = [], [], "", []
+    try:
+        units = [u["text"] for u in jobs._read_json(job, "analysis.json")["units"]]
+        board = jobs._read_json(job, "storyboard.json")
+        splitter = board.get("splitter", "rules")
+        n = 0
+        for slide in board["slides"]:
+            starts.append(n)
+            n += len(slide)
+        texts = [jobs.units_text(s) for s in jobs.final_slides(board, data)]
+    except (OSError, ValueError):
+        pass
+    return {"units": units, "starts": starts, "splitter": splitter, "slide_texts": texts,
+            "edited_slides": sorted(int(k) for k in (data.get("slide_text") or {})),
+            "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
+            "has_model": bool(data.get("model"))}
 
 
 def create_app(config=None, run=None, token=None, pairing=None):
@@ -209,7 +249,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Cache-Control", "no-store")
         return response
 
     def _job(slug):
@@ -224,6 +264,33 @@ def create_app(config=None, run=None, token=None, pairing=None):
         except ValueError as e:
             raise HTTPException(404, str(e)) from None
 
+    def _post_view(post):
+        """A vault item with its account's name in place of the id."""
+        return {**post, "account": profile.account_name(root, post.get("account"))}
+
+    def _profile(change, *args, **fields):
+        try:
+            return change(root, *args, **fields)
+        except profile.UnknownAccount as e:
+            raise HTTPException(404, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    def _account_for(payload):
+        """The account id for a new job: the one asked for, or the default."""
+        wanted = payload.get("account")
+        try:
+            data = profile.load(root)
+        except ValueError as e:
+            if wanted is None:
+                return None  # a damaged profile must not stop a new post
+            raise HTTPException(400, str(e)) from None
+        if wanted is None:
+            return data["default"]
+        if wanted not in [a["id"] for a in data["accounts"]]:
+            raise HTTPException(400, "there is no such account")
+        return wanted
+
     @app.get("/pair")
     def pair(request: Request):
         if not pairing.redeem(request.query_params.get("code", "")):
@@ -237,11 +304,33 @@ def create_app(config=None, run=None, token=None, pairing=None):
 
     @app.get("/api/health")
     def health():
-        return {"ok": True}
+        return {"ok": True, "api": API_VERSION}
 
     @app.get("/api/me")
     def me():
         return {"paired": True}
+
+    @app.get("/api/profile")
+    def get_profile():
+        return _profile(profile.load)
+
+    @app.post("/api/profile/accounts")
+    def add_account(payload: dict = Body(...)):
+        return _profile(profile.add_account, payload.get("name"), payload.get("platform"),
+                        payload.get("handle") or "")
+
+    @app.post("/api/profile/accounts/{account_id}")
+    def update_account(account_id: str, payload: dict = Body(...)):
+        fields = {k: payload[k] for k in ("name", "platform", "handle") if payload.get(k) is not None}
+        return _profile(profile.update_account, account_id, **fields)
+
+    @app.delete("/api/profile/accounts/{account_id}")
+    def remove_account(account_id: str):
+        return _profile(profile.remove_account, account_id)
+
+    @app.post("/api/profile/default")
+    def set_default(payload: dict = Body(...)):
+        return _profile(profile.set_default, payload.get("id"))
 
     @app.get("/api/jobs")
     def list_jobs():
@@ -267,8 +356,12 @@ def create_app(config=None, run=None, token=None, pairing=None):
             first = next(line for line in text.splitlines() if line.strip())
             first = poem.fix_spelling(first, {})[0]  # spelling only, same rule as the poem itself
             title = first.strip().rstrip(".,;:!?")[:60]
+        options = {k: payload[k] for k in ("content_type", "template") if payload.get(k) is not None}
+        if not all(isinstance(v, str) for v in options.values()):
+            raise HTTPException(400, "content_type and template must be text")
+        account = _account_for(payload)
         try:
-            job = jobs.create_job(root, text, title, config.get("model", ""), {})
+            job = jobs.create_job(root, text, title, config.get("model", ""), {}, account=account, **options)
         except FileExistsError as e:
             raise HTTPException(409, str(e)) from None
         except ValueError as e:
@@ -291,6 +384,25 @@ def create_app(config=None, run=None, token=None, pairing=None):
         worker.submit(job)
         return job_view(job, config, worker)
 
+    @app.post("/api/jobs/{slug}/changes")
+    def request_changes(slug: str, payload: dict = Body(...)):
+        job = _job(slug)
+        if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
+            raise HTTPException(409, "still working on it")
+        fields = {}
+        for key, kind in (("title", str), ("caption", str), ("note", str), ("breaks", list),
+                          ("slide_text", dict), ("template", str)):
+            if key in payload and payload[key] is not None:
+                if not isinstance(payload[key], kind):
+                    raise HTTPException(400, f"{key} has the wrong type")
+                fields[key] = payload[key]
+        try:
+            jobs.request_changes(job, reset_breaks=payload.get("reset_breaks") is True, **fields)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
     @app.post("/api/jobs/{slug}/run")
     def rerun(slug: str):
         job = _job(slug)
@@ -309,11 +421,11 @@ def create_app(config=None, run=None, token=None, pairing=None):
             folder = vault.add(job, config)
         except ValueError as e:
             raise HTTPException(409, str(e)) from None
-        return vault.read_item(folder)
+        return _post_view(vault.read_item(folder))
 
     @app.get("/api/jobs/{slug}/slides/{name}")
-    def job_slide(slug: str, name: str):
-        return _png(_job(slug) / "slides", name)
+    def job_slide(slug: str, name: str, v: str = ""):
+        return _png(_job(slug) / "slides", name, versioned=bool(v))
 
     @app.get("/api/vault")
     def vault_list():
@@ -322,7 +434,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.get("/api/vault/{item_id}")
     def vault_item(item_id: str):
         folder = _item(item_id)
-        post = vault.read_item(folder)
+        post = _post_view(vault.read_item(folder))
         post["caption"] = _read_text(folder / "caption.txt")
         post["songs"] = [s for s in _read_text(folder / "songs.txt").splitlines() if s]
         return post
@@ -330,29 +442,39 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.post("/api/vault/{item_id}/posted")
     def vault_posted(item_id: str, payload: dict = Body(default={})):
         _item(item_id)
-        return vault.mark_posted(vroot, item_id, payload.get("posted", True) is not False)
+        return _post_view(vault.mark_posted(vroot, item_id, payload.get("posted", True) is not False))
 
     @app.get("/api/vault/{item_id}/slides/{name}")
-    def vault_slide(item_id: str, name: str):
-        return _png(_item(item_id) / "slides", name)
+    def vault_slide(item_id: str, name: str, v: str = ""):
+        return _png(_item(item_id) / "slides", name, versioned=bool(v))
 
     @app.get("/api/events")
     def events():
         def stream():
-            version = -1
+            version = worker.version
+            yield f"data: {json.dumps({'version': version})}\n\n"
             deadline = time.time() + 300  # the page reconnects; keeps idle connections short
             while time.time() < deadline:
-                version = worker.wait_change(version, timeout=15)
-                yield f"data: {json.dumps({'version': version})}\n\n"
+                new = worker.wait_change(version, timeout=15)
+                if new == version:
+                    yield ": still here\n\n"  # a comment keeps the connection open without a redraw
+                else:
+                    version = new
+                    yield f"data: {json.dumps({'version': version})}\n\n"
         return StreamingResponse(stream(), media_type="text/event-stream")
 
-    def _png(folder, name):
+    def _png(folder, name, versioned=False):
         if not (name.endswith(".png") and name[:-4].isdigit() and len(name) <= 8):
             raise HTTPException(404, "no such slide")
         path = folder / name
         if not path.is_file():
             raise HTTPException(404, "no such slide")
-        return FileResponse(path, media_type="image/png")
+        response = FileResponse(path, media_type="image/png")
+        # A slide URL carries ?v=<version>, so the phone can keep it and only fetch it once.
+        # Without one, the phone must check with the laptop first (the ETag makes that cheap).
+        response.headers["Cache-Control"] = ("private, max-age=31536000, immutable" if versioned
+                                             else "private, no-cache")
+        return response
 
     @app.get("/")
     def index():
@@ -399,6 +521,8 @@ def serve(host="127.0.0.1", port=8765, tailscale=True):
     pairing = Pairing()
     local = f"http://{host}:{port}"
     phone, notes = tailnet.setup(port, auto=tailscale) if tailscale else (None, ["Tailscale skipped."])
+    if config.get("model") and not llm.start_ollama():
+        notes.append("Ollama did not start, so posts use the simple slide breaks and captions until you open it.")
     print(f"iNK Studio is running on {local}")
     if phone:
         print(f"Your phone reaches it at {phone} (only devices on your tailnet can open it).")
