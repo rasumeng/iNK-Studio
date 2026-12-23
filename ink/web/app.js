@@ -2,15 +2,6 @@
 "use strict";
 
 const STAGES = ["analysis", "storyboard", "slides", "caption", "songs"];
-const TYPES = [
-  { id: "carousel.text", name: "Text carousel", note: "A poem or text, split into slides", live: true },
-  { id: "single", name: "Single image", note: "One designed post" },
-  { id: "dump", name: "Photo dump", note: "Your photos, ordered and cropped" },
-  { id: "carousel.mixed", name: "Mixed carousel", note: "Text slides and photos together" },
-  { id: "reel.edited", name: "Edited reel", note: "Your clips, cut and captioned" },
-  { id: "reel.generated", name: "Generated reel", note: "Made from a prompt" },
-];
-
 const view = document.getElementById("view");
 let route = "";
 let vaultFilter = "all";
@@ -97,6 +88,8 @@ function applyTheme() {
   const saved = localStorage.getItem("ink-theme");
   const dark = saved ? saved === "dark" : systemDark();
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.querySelectorAll("[data-mode]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.mode === document.documentElement.dataset.theme)));
   const btn = document.getElementById("theme");
   btn.innerHTML = dark ? SUN : MOON; // fixed icons, no data
   btn.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
@@ -127,7 +120,7 @@ function connectEvents() {
   events.onerror = () => setOnline(false, "Reconnecting…");
   events.onmessage = () => {
     // Redraw screens that show progress; never the compose box, so typing is not lost.
-    if (/^(home|job)/.test(route)) {
+    if (/^(home|projects|job)/.test(route)) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => render(true), 250);
     }
@@ -144,46 +137,76 @@ function header(title, back, note) {
   ];
 }
 
-function jobCard(job) {
-  const busy = job.state === "queued" || job.state === "running";
-  const hl = job.state === "needs you" || job.state === "ready";
-  const status = busy ? (job.progress.label || STATE_TEXT[job.state]) : STATE_TEXT[job.state] || job.state;
-  return el("a", { class: "card" + (hl ? " hl" : ""), href: `#/job/${enc(job.slug)}` },
-    el("div", { class: "row" },
-      el("span", { class: "title", text: job.title }),
-      el("span", { class: job.state === "needs you" || job.state === "error" ? "warn" : "small", text: status })),
-    busy ? el("div", { class: "bar" }, el("div", { style: `width:${percent(job)}%` })) : null,
-    job.state === "needs you"
-      ? el("span", { class: "small", text: `${job.unsure.length} word${job.unsure.length === 1 ? "" : "s"} to check` })
-      : null);
-}
-
-async function homeScreen() {
-  const [jobs, items] = await Promise.all([api("/api/jobs"), api("/api/vault")]);
-  const open = jobs.filter((j) => j.state !== "approved").reverse();
-  const out = [
-    ...header("Studio", null, "Send something from here. The laptop does the work."),
-    el("a", { class: "btn", href: "#/new", text: "New post" }),
-    el("h2", { class: "label", text: "In the studio" }),
-  ];
-  if (open.length) out.push(...open.map(jobCard));
-  else out.push(el("p", { class: "empty", text: "Nothing in progress." }));
-  out.push(el("h2", { class: "label", text: "Recently in the vault" }));
-  if (items.length) out.push(el("div", { class: "grid" }, items.slice(0, 4).map(tile)));
-  else out.push(el("p", { class: "empty", text: "Approved posts land here." }));
-  return out;
-}
-
-function newScreen() {
+function formatChooser() {
   return [
-    ...header("New", "#/home", "What are you making?"),
-    el("div", { class: "types" }, TYPES.map((t) => t.live
-      ? el("a", { class: "type", href: "#/compose" },
-          el("span", { class: "t" }, el("span", { class: "title", text: t.name }), el("span", { class: "small", text: t.note })),
-          el("span", { "aria-hidden": "true", text: "›" }))
-      : el("div", { class: "type off", "aria-disabled": "true" },
-          el("span", { class: "t" }, el("span", { class: "title", text: t.name }), el("span", { class: "small", text: t.note })),
-          el("span", { class: "soon", text: "Later" })))),
+    el("h1", { class: "prompt" }, "What are you ", el("em", {}, "making?")),
+    el("div", { class: "formats" }, ["Single image", "Carousel", "Photo dump", "Reel"].map(name => {
+      const live = name === "Carousel";
+      return el(live ? "a" : "div", {
+        class: "format", href: live ? "#/compose" : null, "aria-disabled": live ? null : "true",
+      }, el("div", { class: "art" }),
+        el("div", { class: "format-label" }, name,
+          live ? el("span", { "aria-hidden": "true", text: "↗" })
+            : el("span", { class: "later", text: "Coming soon" })));
+    })),
+  ];
+}
+
+function projectCard(project) {
+  const saved = !!project.id;
+  const id = saved ? project.id : project.slug;
+  const cover = saved ? project.cover : project.slides[0];
+  const count = saved ? project.slides : project.slides.length;
+  const busy = ["queued", "running"].includes(project.state);
+  const state = saved ? (project.posted ? "Posted" : "Approved")
+    : project.state === "ready" ? "In review"
+    : (busy && project.progress?.label) || STATE_TEXT[project.state] || project.state;
+  const preview = el("div", { class: "preview" },
+    el("span", { "aria-hidden": "true", text: project.title }));
+  if (cover) {
+    const image = el("img", {
+      src: slideUrl(saved ? "vault" : "job", id, cover), alt: "", loading: "lazy",
+      onerror: () => image.remove(),
+    });
+    preview.append(image);
+  }
+  return el("a", { class: "project", href: saved ? `#/vault/${enc(id)}` : `#/job/${enc(id)}` },
+    preview,
+    el("div", { class: "details" },
+      el("strong", { text: project.title }),
+      el("span", { class: "small", text: count ? `Carousel · ${count} slide${count === 1 ? "" : "s"}` : "Carousel" }),
+      el("span", { class: saved ? "status saved" : "status", text: state }),
+      busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
+}
+
+async function homeScreen(all = false) {
+  const [jobs, items] = await Promise.all([api("/api/jobs"), api("/api/vault")]);
+  const projects = [...jobs.filter(j => j.state !== "approved"), ...items]
+    .sort((a, b) => b.number - a.number);
+  return [
+    ...(all ? [] : formatChooser()),
+    el("section", { class: all ? "library" : "recent" },
+      el("div", { class: "row" },
+        el(all ? "h1" : "h2", { text: all ? "Projects" : "Recent projects" }),
+        el("a", { href: all ? "#/vault" : "#/projects", text: all ? "Open Vault →" : "View all →" })),
+      projects.length
+        ? el("div", { class: "projects" }, (all ? projects : projects.slice(0, 4)).map(projectCard))
+        : el("div", { class: "start" },
+            el("p", { text: "Your projects will appear here." }),
+            el("a", { href: "#/compose", text: "Start a carousel →" }))),
+  ];
+}
+
+function profileScreen() {
+  return [
+    ...header("Profile", "#/home"),
+    el("h2", { class: "label", text: "Appearance" }),
+    ...["Ivory", "Midnight"].map((label, i) => {
+      const theme = i ? "dark" : "light";
+      return el("button", { class: "btn secondary", text: label, "data-mode": theme,
+        "aria-pressed": String(document.documentElement.dataset.theme === theme),
+        onclick: () => { localStorage.setItem("ink-theme", theme); applyTheme(); } });
+    }),
   ];
 }
 
@@ -391,19 +414,28 @@ function pairScreen() {
 // ---------- router ----------
 
 async function render(keepScroll) {
+  clearTimeout(refreshTimer);
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = tab === name || (tab === "new" && name === "compose") || (tab === "home" && name === "job") || (tab === "vault" && name === "vault");
+    const on = tab === name || (tab === "new" && name === "compose") ||
+      (tab === "home" && name === "job") || (tab === "projects" && name === "vault");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   let nodes;
   try {
     const id = arg ? decodeURIComponent(arg) : "";
-    if (name === "new") nodes = newScreen();
+    if (name === "new") nodes = formatChooser();
+    else if (name === "projects") nodes = await homeScreen(true);
+    else if (name === "profile") nodes = profileScreen();
+    else if (name === "templates") nodes = [
+      ...header("Templates", "#/home"),
+      el("a", { class: "card", href: "#/compose" },
+        el("strong", { text: "Ivory" }), el("span", { text: "Create a text carousel →" })),
+    ];
     else if (name === "compose") nodes = composeScreen();
     else if (name === "job" && id) nodes = await jobScreen(id);
     else if (name === "vault" && id) nodes = await itemScreen(id);
@@ -417,6 +449,7 @@ async function render(keepScroll) {
   }
   if (mine !== renderToken) return; // a newer render started while this one waited
   const y = window.scrollY;
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   if (keepScroll) window.scrollTo(0, y);
   else { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
