@@ -1,7 +1,7 @@
 """Screenshot the web app with made-up content, to brief Codex and to show results.
 
-    python tools/shots.py "#/job/{poem}" review-before
-    python tools/shots.py "#/home" home --click "Expand"
+    python tools/shots.py "job/{poem}" review-before
+    python tools/shots.py home home --click "Expand"
 
 Saves design/<name>-<size>-<theme>.png. Uses a throwaway jobs folder, never the real one.
 """
@@ -33,7 +33,7 @@ and I decide that this is allso a kind of visit.
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("route", help="hash route; {poem} and {card} become the sample jobs")
+    ap.add_argument("route", help="the part after #/ in the address; {poem} and {card} become the sample jobs")
     ap.add_argument("name")
     ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
     a = ap.parse_args()
@@ -74,7 +74,7 @@ def main():
                     page = ctx.new_page()
                     page.on("pageerror", lambda e: print("PAGE ERROR", e))
                     page.on("console", lambda m: m.type == "error" and print("CONSOLE", m.text))
-                    page.goto(f"{base}/{route}")
+                    page.goto(f"{base}/#/{route}")
                     page.wait_for_timeout(900)
                     for label in a.click:
                         page.get_by_role("button", name=label).or_(page.get_by_role("link", name=label)).first.click()
