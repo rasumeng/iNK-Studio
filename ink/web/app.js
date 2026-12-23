@@ -265,7 +265,7 @@ function templateDetail(template, filter) {
     href: format === "single" ? "#/card" : "#/compose",
     onclick: () => {
       if (format === "single") {
-        sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ ...cardDraft(), template: id }));
+        sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ ...readDraft(CARD_DRAFT), template: id }));
       }
     },
   });
@@ -359,53 +359,141 @@ function choice(label, options, value) {
 function platformName(id) { return (PLATFORMS.find(([p]) => p === id) || [id, id])[1]; }
 
 // Filled in after the screen is drawn, so writing never waits for the laptop.
-function accountField() {
+function accountField(saved) {
   const select = el("select", { class: "text", id: "account" });
   const field = el("label", { class: "field", for: "account", hidden: true }, "For", select);
   api("/api/profile").then((profile) => {
     if (profile.accounts.length < 2) return;
     select.append(...profile.accounts.map((a) => el("option", { value: a.id, text: `${a.name} · ${platformName(a.platform)}` })));
-    select.value = profile.default;
+    select.value = profile.accounts.some(a => a.id === saved) ? saved : profile.default;
     field.hidden = false;
   }).catch(() => { /* with no pick the laptop uses the default account */ });
   return { field, select };
 }
 
-function composeScreen() {
-  const title = el("input", { class: "text", id: "title", maxlength: "60", autocomplete: "off", placeholder: "Taken from the first line if empty" });
-  const text = el("textarea", { class: "poem", id: "poem", maxlength: "20000", placeholder: "Type or paste the poem. Line breaks are kept." });
-  const draft = sessionStorage.getItem("ink-draft");
-  if (draft) text.value = draft;
-  text.addEventListener("input", () => sessionStorage.setItem("ink-draft", text.value));
-  const account = accountField();
-  const go = el("button", { class: "btn", type: "submit", text: "Make slides" });
-  const form = el("form", {
-    class: "types",
-    onsubmit: async (e) => {
-      e.preventDefault();
-      if (!text.value.trim()) { toast("Write the poem first"); return; }
-      go.disabled = true;
-      try {
-        const job = await api("/api/jobs", { json: { text: text.value, title: title.value, account: account.select.value || undefined } });
-        sessionStorage.removeItem("ink-draft");
-        location.hash = `#/job/${enc(job.slug)}`;
-      } catch (err) {
-        if (err instanceof NotPaired) throw err;
-        toast(err.message);
-        go.disabled = false;
+function compositionScreen(single) {
+  const limit = single ? MAX_CARD : 20000;
+  const key = single ? CARD_DRAFT : "ink-carousel-draft";
+  const draft = readDraft(key);
+  if (!single && draft.text == null) draft.text = sessionStorage.getItem("ink-draft");
+  const title = el("input", { class: "text", id: "title", maxlength: 60, autocomplete: "off",
+    placeholder: "Use the first line", value: draft.title });
+  const text = el("textarea", {
+    class: "poem", id: single ? "words" : "poem", "aria-describedby": "writing-count writing-error",
+    placeholder: single ? "Type or paste a few lines…" : "Type or paste your poem here…",
+  });
+  text.value = draft.text || "";
+  const paper = single ? choice("Paper", PAPERS, draft.template || "ivory") : null;
+  const account = accountField(draft.account);
+  const count = el("span", { class: "small", id: "writing-count" });
+  const error = el("p", { id: "writing-error", role: "alert" });
+  const submissionError = el("p", { class: "submission-error", role: "alert" });
+  const warning = el("p", { class: "fit-note", role: "status" });
+  const go = el("button", { class: "btn", type: "submit", text: single ? "Make card →" : "Make slides →" });
+  const copy = el("div", { class: "proof-text" });
+  const frame = el("div", { class: "proof-frame" }, copy);
+  const proof = el("div", { class: single ? "proof" : "proof cover", "aria-hidden": "true" }, frame);
+  const style = el("span", { class: "small" });
+
+  // Fit the local draft to the renderer's proportions. Production determines final line breaks.
+  function fit() {
+    if (!proof.isConnected || !frame.clientHeight) return;
+    let size = single ? 84 : 120;
+    do {
+      copy.style.fontSize = size / 10.8 + "cqw";
+      const fits = copy.scrollHeight <= frame.clientHeight;
+      const wrapped = copy.scrollHeight > (copy.textContent.split("\n").length + 0.1) * parseFloat(getComputedStyle(copy).lineHeight);
+      if (fits && (!single || !wrapped || size <= 44)) break;
+      size -= 4;
+    } while (size >= 40);
+    warning.textContent = copy.scrollHeight > frame.clientHeight
+      ? "This text may not fit. Try fewer lines or a shorter quote." : "";
+  }
+  function draw() {
+    const characters = Array.from(text.value);
+    const length = characters.length;
+    count.textContent = length.toLocaleString() + " / " + limit.toLocaleString();
+    const over = length > limit;
+    count.classList.toggle("over", over);
+    text.setAttribute("aria-invalid", String(over));
+    error.textContent = over ? "Shorten your writing by " + (length - limit) + " characters." : "";
+    const first = text.value.trim().split("\n", 1)[0].trim().replace(/[.,;:!?]+$/, "");
+    const content = single ? characters.slice(0, limit).join("") : title.value.trim() || Array.from(first).slice(0, 60).join("");
+    copy.textContent = content.trim() ? content : single ? "Your words here" : "Your title here";
+    const midnight = paper?.dataset.value === "midnight";
+    proof.classList.toggle("midnight", midnight);
+    style.textContent = (midnight ? "Midnight" : "Ivory") + " · 4:5";
+    fit();
+  }
+  function keep() {
+    sessionStorage.setItem(key, JSON.stringify({
+      text: text.value, title: title.value, template: paper?.dataset.value,
+      account: account.select.value || draft.account,
+    }));
+    submissionError.textContent = "";
+    draw();
+  }
+  title.addEventListener("input", keep);
+  text.addEventListener("input", keep);
+  paper?.addEventListener("click", keep);
+  account.select.addEventListener("change", keep);
+  draw();
+  const observer = new ResizeObserver(fit);
+  observer.observe(proof);
+  window.addEventListener("hashchange", () => observer.disconnect(), { once: true });
+  document.fonts.ready.then(fit);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (go.disabled) return;
+    if (!text.value.trim() || Array.from(text.value).length > limit) {
+      if (!text.value.trim()) error.textContent = single ? "Enter a quote first." : "Enter your poem first.";
+      text.setAttribute("aria-invalid", "true");
+      text.focus();
+      return;
+    }
+    const payload = { text: text.value, title: title.value, account: account.select.value || undefined };
+    if (single) Object.assign(payload, { content_type: "post.single", template: paper.dataset.value });
+    const snapshot = sessionStorage.getItem(key);
+    go.disabled = true;
+    submissionError.textContent = "";
+    try {
+      const job = await api("/api/jobs", { json: payload });
+      if (sessionStorage.getItem(key) === snapshot) {
+        sessionStorage.removeItem(key);
+        if (!single) sessionStorage.removeItem("ink-draft");
       }
-    },
-  },
-    el("label", { class: "field", for: "title", text: "Title" }, title),
-    el("label", { class: "field", for: "poem", text: "Poem" }, text),
-    account.field,
-    el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
-    go);
-  return [...header("Text carousel", "#/new"), form];
+      if (go.isConnected) location.hash = "#/job/" + enc(job.slug);
+    } catch (err) {
+      submissionError.textContent = err instanceof NotPaired ? "Pair this device again to continue. Your draft is still here." : err.message;
+      go.disabled = false;
+    }
+  }
+
+  const editor = el("div", { class: "writing" },
+    el("label", { class: "field", for: "title" }, single ? "Project title" : "Cover title", title),
+    single && el("p", { class: "muted", text: "The project title stays off the card." }),
+    el("div", { class: "row" },
+      el("label", { for: text.id, text: single ? "Your quote" : "Original writing" }), count),
+    text, error,
+    account.field);
+  const preview = el("section", { class: "writing-preview" },
+    el("div", { class: "row" }, el("strong", { text: single ? "Card preview" : "Cover preview" }), style),
+    proof, warning,
+    paper,
+    el("p", { class: "muted", text: single ? "Line breaks may shift during production." : "The studio divides your writing into slides during production." }));
+  const actions = el("div", { class: "writing-actions" }, submissionError,
+    el("p", { class: "muted", text: "Only spelling is corrected. You review every change." }), go);
+  return [
+    el("a", { class: "back", href: single ? "#/templates/single" : "#/new", text: single ? "← Templates" : "← Create" }),
+    el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
+    el("form", { class: "composition", onsubmit: submit }, editor, preview, actions),
+  ];
 }
 
-function cardDraft() {
-  try { return JSON.parse(sessionStorage.getItem(CARD_DRAFT)) || {}; } catch { return {}; }
+
+function readDraft(key) {
+  try { return JSON.parse(sessionStorage.getItem(key)) || {}; } catch { return {}; }
 }
 
 function charCount(text) {
@@ -419,51 +507,13 @@ function charCount(text) {
   return count;
 }
 
-function cardScreen() {
-  const draft = cardDraft();
-  const text = el("textarea", { class: "poem card-text", id: "words", maxlength: MAX_CARD, placeholder: "Type or paste a few lines. Line breaks are kept." });
-  text.value = draft.text || "";
-  const title = el("input", { class: "text", id: "title", maxlength: "60", autocomplete: "off", placeholder: "Taken from the first line if empty", value: draft.title });
-  const paper = choice("Paper", PAPERS, draft.template || "ivory");
-  const account = accountField();
-  const go = el("button", { class: "btn", type: "submit", text: "Make card" });
-  const keep = () => sessionStorage.setItem(CARD_DRAFT,
-    JSON.stringify({ text: text.value, title: title.value, template: paper.dataset.value }));
-  text.addEventListener("input", keep);
-  title.addEventListener("input", keep);
-  paper.addEventListener("click", keep);
-  const form = el("form", {
-    class: "types",
-    onsubmit: (e) => {
-      e.preventDefault();
-      if (!text.value.trim()) { toast("Write the words first"); return; }
-      act(go, async () => {
-        const job = await api("/api/jobs", { json: {
-          content_type: "post.single", text: text.value, title: title.value,
-          template: paper.dataset.value, account: account.select.value || undefined } });
-        sessionStorage.removeItem(CARD_DRAFT);
-        location.hash = `#/job/${enc(job.slug)}`;
-      });
-    },
-  },
-    el("label", { class: "field", for: "words", text: "Words" }, text),
-    charCount(text),
-    el("label", { class: "field", for: "title", text: "Title" }, title),
-    el("p", { class: "muted", text: "Used to name it, never on the card." }),
-    el("div", { class: "field" }, "Paper", paper),
-    account.field,
-    el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
-    go);
-  return [...header("Quote card", "#/templates/single"), form];
-}
-
 // Opens the card screen with the poem's quote already in it.
 function quoteCardLink(job) {
   if (isCard(job) || !job.quote) return null;
   return el("a", {
     class: "btn secondary", href: "#/card", text: "Make a quote card from this poem",
     onclick: (e) => {
-      const old = cardDraft().text;
+      const old = readDraft(CARD_DRAFT).text;
       if (old && old !== job.quote && !confirm("Replace the card you were writing?")) { e.preventDefault(); return; }
       sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ text: job.quote, title: job.title }));
     },
@@ -964,8 +1014,8 @@ async function render(keepScroll) {
     if (name === "new") nodes = [...formatChooser(), el("a", { class: "back", href: "#/templates", text: "Browse templates →" })];
     else if (name === "projects") nodes = await homeScreen(keepScroll, true);
     else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
-    else if (name === "compose") nodes = composeScreen();
-    else if (name === "card") nodes = cardScreen();
+    else if (name === "compose") nodes = compositionScreen(false);
+    else if (name === "card") nodes = compositionScreen(true);
     else if (name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
