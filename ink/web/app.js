@@ -186,7 +186,7 @@ function formatChooser() {
   return [
     el("h1", { class: "prompt" }, "What are you ", el("em", {}, "making?")),
     el("div", { class: "formats" }, ["Single image", "Carousel", "Photo dump", "Reel"].map(name => {
-      const href = name === "Carousel" ? "#/compose" : name === "Single image" ? "#/card" : null;
+      const href = name === "Carousel" ? "#/compose" : name === "Single image" ? "#/templates/single" : null;
       return el(href ? "a" : "div", {
         class: "format", href, "aria-disabled": href ? null : "true",
       }, el("div", { class: "art" }),
@@ -196,6 +196,91 @@ function formatChooser() {
     })),
   ];
 }
+
+// Samples are fictional posts exported by the same renderers as finished work.
+const TEMPLATES = [
+  ...PAPERS.map(([id, name]) => ({
+    id, name, format: "single", label: "Single image",
+    description: id === "ivory" ? "Dark type on warm, textured paper." : "Warm white type on charcoal paper.",
+    samples: [[id, "I left the window open for the sound of rain."]],
+  })),
+  {
+    id: "carousel", name: "Ivory", format: "carousel", label: "Carousel",
+    description: "A title page followed by numbered slides on warm ivory paper.",
+    samples: [
+      ["carousel-0", "The quiet hour"],
+      ["carousel-1", "Before the city wakes, the bakery lights up."],
+      ["carousel-2", "A little square of gold at the end of the street."],
+    ],
+  },
+];
+
+function sampleImage([file, text]) {
+  return el("img", { src: `/static/sample-${file}.jpg`, alt: text, width: 1080, height: 1350 });
+}
+
+function templatesScreen(filter, id) {
+  const filters = [["all", "All"], ["single", "Single image"], ["carousel", "Carousel"]];
+  if (!filters.some(([key]) => key === filter)) filter = "all";
+  const matches = TEMPLATES.filter(t => filter === "all" || t.format === filter);
+  const selected = matches.find(t => t.id === id);
+  if (selected) return templateDetail(selected, filter);
+  return [
+    el("h1", { class: "prompt" }, "Choose a ", el("em", {}, "template")),
+    el("nav", { class: "chips template-filters", "aria-label": "Filter by format" },
+      filters.map(([key, label]) => el("a", {
+        class: "chip", href: `#/templates/${key}`, text: label,
+        "aria-current": key === filter ? "true" : null,
+      }))),
+    el("div", { class: "template-grid" }, matches.map(t =>
+      el("a", { class: "template-tile", href: `#/templates/${filter}/${t.id}`,
+        "aria-label": `Preview ${t.name} · ${t.label}` },
+        el("div", { class: "paper-stage", "aria-hidden": "true" }, sampleImage(t.samples[0])),
+        el("div", { class: "row" }, el("strong", { text: t.name }), el("span", { text: "↗" })),
+        el("span", { class: "small", text: t.label })))),
+  ];
+}
+
+function templateDetail(template, filter) {
+  const { name, label, samples, format, id } = template;
+  const track = el("div", { class: "sample-track" }, samples.map(sampleImage));
+  const counter = el("span", { role: "status" });
+  const index = () => Math.round(track.scrollLeft / track.clientWidth) || 0;
+  const arrow = (step, text, title) => el("button", {
+    class: "icon-btn", type: "button", text, "aria-label": title,
+    onclick: () => { track.scrollLeft = (index() + step) * track.clientWidth; },
+  });
+  const prev = arrow(-1, "←", "Previous slide");
+  const next = arrow(1, "→", "Next slide");
+  function update() {
+    const i = index();
+    counter.textContent = `${i + 1} / ${samples.length}`;
+    prev.disabled = i === 0;
+    next.disabled = i === samples.length - 1;
+  }
+  track.addEventListener("scroll", update);
+  update();
+  const use = el("a", {
+    class: "btn use-template", text: "Use template →",
+    href: format === "single" ? "#/card" : "#/compose",
+    onclick: () => {
+      if (format === "single") {
+        sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ ...readDraft(CARD_DRAFT), template: id }));
+      }
+    },
+  });
+  return [
+    el("a", { class: "back", href: `#/templates/${filter}`, text: "← Templates" }),
+    el("section", { class: "template-detail" },
+      el("div", { class: "sample-stage" }, track,
+        samples.length > 1 && el("div", { class: "sample-controls" }, prev, counter, next)),
+      el("div", { class: "template-info" },
+        el("span", { class: "small", text: `${label} · 4:5` }),
+        el("h1", { class: "prompt", text: name }),
+        el("p", { text: template.description }), use)),
+  ];
+}
+
 
 function projectCard(project) {
   const saved = !!project.id;
@@ -274,53 +359,141 @@ function choice(label, options, value) {
 function platformName(id) { return (PLATFORMS.find(([p]) => p === id) || [id, id])[1]; }
 
 // Filled in after the screen is drawn, so writing never waits for the laptop.
-function accountField() {
+function accountField(saved) {
   const select = el("select", { class: "text", id: "account" });
   const field = el("label", { class: "field", for: "account", hidden: true }, "For", select);
   api("/api/profile").then((profile) => {
     if (profile.accounts.length < 2) return;
     select.append(...profile.accounts.map((a) => el("option", { value: a.id, text: `${a.name} · ${platformName(a.platform)}` })));
-    select.value = profile.default;
+    select.value = profile.accounts.some(a => a.id === saved) ? saved : profile.default;
     field.hidden = false;
   }).catch(() => { /* with no pick the laptop uses the default account */ });
   return { field, select };
 }
 
-function composeScreen() {
-  const title = el("input", { class: "text", id: "title", maxlength: "60", autocomplete: "off", placeholder: "Taken from the first line if empty" });
-  const text = el("textarea", { class: "poem", id: "poem", maxlength: "20000", placeholder: "Type or paste the poem. Line breaks are kept." });
-  const draft = sessionStorage.getItem("ink-draft");
-  if (draft) text.value = draft;
-  text.addEventListener("input", () => sessionStorage.setItem("ink-draft", text.value));
-  const account = accountField();
-  const go = el("button", { class: "btn", type: "submit", text: "Make slides" });
-  const form = el("form", {
-    class: "types",
-    onsubmit: async (e) => {
-      e.preventDefault();
-      if (!text.value.trim()) { toast("Write the poem first"); return; }
-      go.disabled = true;
-      try {
-        const job = await api("/api/jobs", { json: { text: text.value, title: title.value, account: account.select.value || undefined } });
-        sessionStorage.removeItem("ink-draft");
-        location.hash = `#/job/${enc(job.slug)}`;
-      } catch (err) {
-        if (err instanceof NotPaired) throw err;
-        toast(err.message);
-        go.disabled = false;
+function compositionScreen(single) {
+  const limit = single ? MAX_CARD : 20000;
+  const key = single ? CARD_DRAFT : "ink-carousel-draft";
+  const draft = readDraft(key);
+  if (!single && draft.text == null) draft.text = sessionStorage.getItem("ink-draft");
+  const title = el("input", { class: "text", id: "title", maxlength: 60, autocomplete: "off",
+    placeholder: "Use the first line", value: draft.title });
+  const text = el("textarea", {
+    class: "poem", id: single ? "words" : "poem", "aria-describedby": "writing-count writing-error",
+    placeholder: single ? "Type or paste a few lines…" : "Type or paste your poem here…",
+  });
+  text.value = draft.text || "";
+  const paper = single ? choice("Paper", PAPERS, draft.template || "ivory") : null;
+  const account = accountField(draft.account);
+  const count = el("span", { class: "small", id: "writing-count" });
+  const error = el("p", { id: "writing-error", role: "alert" });
+  const submissionError = el("p", { class: "submission-error", role: "alert" });
+  const warning = el("p", { class: "fit-note", role: "status" });
+  const go = el("button", { class: "btn", type: "submit", text: single ? "Make card →" : "Make slides →" });
+  const copy = el("div", { class: "proof-text" });
+  const frame = el("div", { class: "proof-frame" }, copy);
+  const proof = el("div", { class: single ? "proof" : "proof cover", "aria-hidden": "true" }, frame);
+  const style = el("span", { class: "small" });
+
+  // Fit the local draft to the renderer's proportions. Production determines final line breaks.
+  function fit() {
+    if (!proof.isConnected || !frame.clientHeight) return;
+    let size = single ? 84 : 120;
+    do {
+      copy.style.fontSize = size / 10.8 + "cqw";
+      const fits = copy.scrollHeight <= frame.clientHeight;
+      const wrapped = copy.scrollHeight > (copy.textContent.split("\n").length + 0.1) * parseFloat(getComputedStyle(copy).lineHeight);
+      if (fits && (!single || !wrapped || size <= 44)) break;
+      size -= 4;
+    } while (size >= 40);
+    warning.textContent = copy.scrollHeight > frame.clientHeight
+      ? "This text may not fit. Try fewer lines or a shorter quote." : "";
+  }
+  function draw() {
+    const characters = Array.from(text.value);
+    const length = characters.length;
+    count.textContent = length.toLocaleString() + " / " + limit.toLocaleString();
+    const over = length > limit;
+    count.classList.toggle("over", over);
+    text.setAttribute("aria-invalid", String(over));
+    error.textContent = over ? "Shorten your writing by " + (length - limit) + " characters." : "";
+    const first = text.value.trim().split("\n", 1)[0].trim().replace(/[.,;:!?]+$/, "");
+    const content = single ? characters.slice(0, limit).join("") : title.value.trim() || Array.from(first).slice(0, 60).join("");
+    copy.textContent = content.trim() ? content : single ? "Your words here" : "Your title here";
+    const midnight = paper?.dataset.value === "midnight";
+    proof.classList.toggle("midnight", midnight);
+    style.textContent = (midnight ? "Midnight" : "Ivory") + " · 4:5";
+    fit();
+  }
+  function keep() {
+    sessionStorage.setItem(key, JSON.stringify({
+      text: text.value, title: title.value, template: paper?.dataset.value,
+      account: account.select.value || draft.account,
+    }));
+    submissionError.textContent = "";
+    draw();
+  }
+  title.addEventListener("input", keep);
+  text.addEventListener("input", keep);
+  paper?.addEventListener("click", keep);
+  account.select.addEventListener("change", keep);
+  draw();
+  const observer = new ResizeObserver(fit);
+  observer.observe(proof);
+  window.addEventListener("hashchange", () => observer.disconnect(), { once: true });
+  document.fonts.ready.then(fit);
+
+  async function submit(event) {
+    event.preventDefault();
+    if (go.disabled) return;
+    if (!text.value.trim() || Array.from(text.value).length > limit) {
+      if (!text.value.trim()) error.textContent = single ? "Enter a quote first." : "Enter your poem first.";
+      text.setAttribute("aria-invalid", "true");
+      text.focus();
+      return;
+    }
+    const payload = { text: text.value, title: title.value, account: account.select.value || undefined };
+    if (single) Object.assign(payload, { content_type: "post.single", template: paper.dataset.value });
+    const snapshot = sessionStorage.getItem(key);
+    go.disabled = true;
+    submissionError.textContent = "";
+    try {
+      const job = await api("/api/jobs", { json: payload });
+      if (sessionStorage.getItem(key) === snapshot) {
+        sessionStorage.removeItem(key);
+        if (!single) sessionStorage.removeItem("ink-draft");
       }
-    },
-  },
-    el("label", { class: "field", for: "title", text: "Title" }, title),
-    el("label", { class: "field", for: "poem", text: "Poem" }, text),
-    account.field,
-    el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
-    go);
-  return [...header("Text carousel", "#/new"), form];
+      if (go.isConnected) location.hash = "#/job/" + enc(job.slug);
+    } catch (err) {
+      submissionError.textContent = err instanceof NotPaired ? "Pair this device again to continue. Your draft is still here." : err.message;
+      go.disabled = false;
+    }
+  }
+
+  const editor = el("div", { class: "writing" },
+    el("label", { class: "field", for: "title" }, single ? "Project title" : "Cover title", title),
+    single && el("p", { class: "muted", text: "The project title stays off the card." }),
+    el("div", { class: "row" },
+      el("label", { for: text.id, text: single ? "Your quote" : "Original writing" }), count),
+    text, error,
+    account.field);
+  const preview = el("section", { class: "writing-preview" },
+    el("div", { class: "row" }, el("strong", { text: single ? "Card preview" : "Cover preview" }), style),
+    proof, warning,
+    paper,
+    el("p", { class: "muted", text: single ? "Line breaks may shift during production." : "The studio divides your writing into slides during production." }));
+  const actions = el("div", { class: "writing-actions" }, submissionError,
+    el("p", { class: "muted", text: "Only spelling is corrected. You review every change." }), go);
+  return [
+    el("a", { class: "back", href: single ? "#/templates/single" : "#/new", text: single ? "← Templates" : "← Create" }),
+    el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
+    el("form", { class: "composition", onsubmit: submit }, editor, preview, actions),
+  ];
 }
 
-function cardDraft() {
-  try { return JSON.parse(sessionStorage.getItem(CARD_DRAFT)) || {}; } catch { return {}; }
+
+function readDraft(key) {
+  try { return JSON.parse(sessionStorage.getItem(key)) || {}; } catch { return {}; }
 }
 
 function charCount(text) {
@@ -334,51 +507,13 @@ function charCount(text) {
   return count;
 }
 
-function cardScreen() {
-  const draft = cardDraft();
-  const text = el("textarea", { class: "poem card-text", id: "words", maxlength: MAX_CARD, placeholder: "Type or paste a few lines. Line breaks are kept." });
-  text.value = draft.text || "";
-  const title = el("input", { class: "text", id: "title", maxlength: "60", autocomplete: "off", placeholder: "Taken from the first line if empty", value: draft.title });
-  const paper = choice("Paper", PAPERS, draft.template || "ivory");
-  const account = accountField();
-  const go = el("button", { class: "btn", type: "submit", text: "Make card" });
-  const keep = () => sessionStorage.setItem(CARD_DRAFT,
-    JSON.stringify({ text: text.value, title: title.value, template: paper.dataset.value }));
-  text.addEventListener("input", keep);
-  title.addEventListener("input", keep);
-  paper.addEventListener("click", keep);
-  const form = el("form", {
-    class: "types",
-    onsubmit: (e) => {
-      e.preventDefault();
-      if (!text.value.trim()) { toast("Write the words first"); return; }
-      act(go, async () => {
-        const job = await api("/api/jobs", { json: {
-          content_type: "post.single", text: text.value, title: title.value,
-          template: paper.dataset.value, account: account.select.value || undefined } });
-        sessionStorage.removeItem(CARD_DRAFT);
-        location.hash = `#/job/${enc(job.slug)}`;
-      });
-    },
-  },
-    el("label", { class: "field", for: "words", text: "Words" }, text),
-    charCount(text),
-    el("label", { class: "field", for: "title", text: "Title" }, title),
-    el("p", { class: "muted", text: "Used to name it, never on the card." }),
-    el("div", { class: "field" }, "Paper", paper),
-    account.field,
-    el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
-    go);
-  return [...header("Quote card", "#/new"), form];
-}
-
 // Opens the card screen with the poem's quote already in it.
 function quoteCardLink(job) {
   if (isCard(job) || !job.quote) return null;
   return el("a", {
     class: "btn secondary", href: "#/card", text: "Make a quote card from this poem",
     onclick: (e) => {
-      const old = cardDraft().text;
+      const old = readDraft(CARD_DRAFT).text;
       if (old && old !== job.quote && !confirm("Replace the card you were writing?")) { e.preventDefault(); return; }
       sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ text: job.quote, title: job.title }));
     },
@@ -869,22 +1004,18 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
+    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   let nodes;
   try {
     const id = arg ? decodeURIComponent(arg) : "";
-    if (name === "new") nodes = formatChooser();
+    if (name === "new") nodes = [...formatChooser(), el("a", { class: "back", href: "#/templates", text: "Browse templates →" })];
     else if (name === "projects") nodes = await homeScreen(keepScroll, true);
-    else if (name === "templates") nodes = [
-      ...header("Templates", "#/home"),
-      el("a", { class: "card", href: "#/compose" },
-        el("strong", { text: "Ivory" }), el("span", { text: "Create a text carousel →" })),
-    ];
-    else if (name === "compose") nodes = composeScreen();
-    else if (name === "card") nodes = cardScreen();
+    else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
+    else if (name === "compose") nodes = compositionScreen(false);
+    else if (name === "card") nodes = compositionScreen(true);
     else if (name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
@@ -903,7 +1034,7 @@ async function render(keepScroll) {
   }
   if (mine !== renderToken) return; // a newer render started while this one waited
   const y = window.scrollY;
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .template-detail")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   if (keepScroll) window.scrollTo(0, y);
   else { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
