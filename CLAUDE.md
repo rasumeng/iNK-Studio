@@ -47,6 +47,19 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 A job folder holds `original.txt`, `job.json`, `analysis.json`, `storyboard.json`, `slides/`,
 `caption.txt` and `songs.txt`. A stage reruns only when its inputs change.
 
+## Working with Codex
+
+Claude does the backend and orchestrates; Codex does UI and UX design in `ink/web/` (rules in `AGENTS.md`).
+Hand it one task at a time with `tools/codex_ui.py`, then review the diff, run the tests and look at screenshots
+before committing. Codex never commits.
+
+- Brief: the screen, the problem, what done looks like, and the API fields it may use. Attach a screenshot with `-i`
+  only when the look matters.
+- Model: `gpt-6-luna` for small CSS or copy fixes, the default `gpt-6.2-sol` for most work, `gpt-6.3-astra` for
+  designing a new screen.
+- Corrections go to the same session with `--resume`; a new task starts a new one.
+- Fix it yourself when the brief would be longer than the change.
+
 ## Commands
 
     .venv\Scripts\python -m pip install -e .[dev]
