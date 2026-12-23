@@ -186,7 +186,7 @@ function formatChooser() {
   return [
     el("h1", { class: "prompt" }, "What are you ", el("em", {}, "making?")),
     el("div", { class: "formats" }, ["Single image", "Carousel", "Photo dump", "Reel"].map(name => {
-      const href = name === "Carousel" ? "#/compose" : name === "Single image" ? "#/card" : null;
+      const href = name === "Carousel" ? "#/compose" : name === "Single image" ? "#/templates/single" : null;
       return el(href ? "a" : "div", {
         class: "format", href, "aria-disabled": href ? null : "true",
       }, el("div", { class: "art" }),
@@ -196,6 +196,91 @@ function formatChooser() {
     })),
   ];
 }
+
+// Samples are fictional posts exported by the same renderers as finished work.
+const TEMPLATES = [
+  ...PAPERS.map(([id, name]) => ({
+    id, name, format: "single", label: "Single image",
+    description: id === "ivory" ? "Dark type on warm, textured paper." : "Warm white type on charcoal paper.",
+    samples: [[id, "I left the window open for the sound of rain."]],
+  })),
+  {
+    id: "carousel", name: "Ivory", format: "carousel", label: "Carousel",
+    description: "A title page followed by numbered slides on warm ivory paper.",
+    samples: [
+      ["carousel-0", "The quiet hour"],
+      ["carousel-1", "Before the city wakes, the bakery lights up."],
+      ["carousel-2", "A little square of gold at the end of the street."],
+    ],
+  },
+];
+
+function sampleImage([file, text]) {
+  return el("img", { src: `/static/sample-${file}.jpg`, alt: text, width: 1080, height: 1350 });
+}
+
+function templatesScreen(filter, id) {
+  const filters = [["all", "All"], ["single", "Single image"], ["carousel", "Carousel"]];
+  if (!filters.some(([key]) => key === filter)) filter = "all";
+  const matches = TEMPLATES.filter(t => filter === "all" || t.format === filter);
+  const selected = matches.find(t => t.id === id);
+  if (selected) return templateDetail(selected, filter);
+  return [
+    el("h1", { class: "prompt" }, "Choose a ", el("em", {}, "template")),
+    el("nav", { class: "chips template-filters", "aria-label": "Filter by format" },
+      filters.map(([key, label]) => el("a", {
+        class: "chip", href: `#/templates/${key}`, text: label,
+        "aria-current": key === filter ? "true" : null,
+      }))),
+    el("div", { class: "template-grid" }, matches.map(t =>
+      el("a", { class: "template-tile", href: `#/templates/${filter}/${t.id}`,
+        "aria-label": `Preview ${t.name} · ${t.label}` },
+        el("div", { class: "paper-stage", "aria-hidden": "true" }, sampleImage(t.samples[0])),
+        el("div", { class: "row" }, el("strong", { text: t.name }), el("span", { text: "↗" })),
+        el("span", { class: "small", text: t.label })))),
+  ];
+}
+
+function templateDetail(template, filter) {
+  const { name, label, samples, format, id } = template;
+  const track = el("div", { class: "sample-track" }, samples.map(sampleImage));
+  const counter = el("span", { role: "status" });
+  const index = () => Math.round(track.scrollLeft / track.clientWidth) || 0;
+  const arrow = (step, text, title) => el("button", {
+    class: "icon-btn", type: "button", text, "aria-label": title,
+    onclick: () => { track.scrollLeft = (index() + step) * track.clientWidth; },
+  });
+  const prev = arrow(-1, "←", "Previous slide");
+  const next = arrow(1, "→", "Next slide");
+  function update() {
+    const i = index();
+    counter.textContent = `${i + 1} / ${samples.length}`;
+    prev.disabled = i === 0;
+    next.disabled = i === samples.length - 1;
+  }
+  track.addEventListener("scroll", update);
+  update();
+  const use = el("a", {
+    class: "btn use-template", text: "Use template →",
+    href: format === "single" ? "#/card" : "#/compose",
+    onclick: () => {
+      if (format === "single") {
+        sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ ...cardDraft(), template: id }));
+      }
+    },
+  });
+  return [
+    el("a", { class: "back", href: `#/templates/${filter}`, text: "← Templates" }),
+    el("section", { class: "template-detail" },
+      el("div", { class: "sample-stage" }, track,
+        samples.length > 1 && el("div", { class: "sample-controls" }, prev, counter, next)),
+      el("div", { class: "template-info" },
+        el("span", { class: "small", text: `${label} · 4:5` }),
+        el("h1", { class: "prompt", text: name }),
+        el("p", { text: template.description }), use)),
+  ];
+}
+
 
 function projectCard(project) {
   const saved = !!project.id;
@@ -369,7 +454,7 @@ function cardScreen() {
     account.field,
     el("p", { class: "muted", text: "Only spelling is ever changed, and you see every change before it is used." }),
     go);
-  return [...header("Quote card", "#/new"), form];
+  return [...header("Quote card", "#/templates/single"), form];
 }
 
 // Opens the card screen with the poem's quote already in it.
@@ -869,20 +954,16 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
+    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   let nodes;
   try {
     const id = arg ? decodeURIComponent(arg) : "";
-    if (name === "new") nodes = formatChooser();
+    if (name === "new") nodes = [...formatChooser(), el("a", { class: "back", href: "#/templates", text: "Browse templates →" })];
     else if (name === "projects") nodes = await homeScreen(keepScroll, true);
-    else if (name === "templates") nodes = [
-      ...header("Templates", "#/home"),
-      el("a", { class: "card", href: "#/compose" },
-        el("strong", { text: "Ivory" }), el("span", { text: "Create a text carousel →" })),
-    ];
+    else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
     else if (name === "compose") nodes = composeScreen();
     else if (name === "card") nodes = cardScreen();
     else if (name === "profile") nodes = await profileScreen();
@@ -903,7 +984,7 @@ async function render(keepScroll) {
   }
   if (mine !== renderToken) return; // a newer render started while this one waited
   const y = window.scrollY;
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .template-detail")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   if (keepScroll) window.scrollTo(0, y);
   else { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
