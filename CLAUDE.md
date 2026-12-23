@@ -51,7 +51,8 @@ A job folder holds `original.txt`, `job.json`, `analysis.json`, `storyboard.json
 
 Claude does the backend and orchestrates; Codex does UI and UX design in `ink/web/` (rules in `AGENTS.md`).
 Hand it one task at a time with `tools/codex_ui.py`, then review the diff, run the tests and look at screenshots
-before committing. Codex never commits.
+before committing. The script never commits. From the ChatGPT app, Codex may commit `ink/web/` files on a `codex/<topic>`
+branch; review it the same way (no poems, names or handles in images or sample text), then merge.
 
 - Brief: the screen, the problem, what done looks like, and the API fields it may use. Attach a screenshot with `-i`
   only when the look matters.
