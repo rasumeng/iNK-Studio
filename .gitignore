@@ -9,3 +9,7 @@ signature*.png
 __pycache__/
 *.egg-info/
 .pytest_cache/
+
+# Mockups and screenshots, which may show a poem
+design/
+ink/*.png
