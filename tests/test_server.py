@@ -162,6 +162,7 @@ def test_request_changes_reruns(client):
     settle(client)
     job = client.get(f"/api/jobs/{slug}").json()
     assert job["units"] and job["starts"][0] == 0 and job["splitter"] == "rules"
+    assert job["writing"].endswith("\n\nThe page is blank.")  # stanza gaps are kept
     r = client.post(f"/api/jobs/{slug}/changes", json={"breaks": [0, 1], "caption": "Mine."})
     assert r.status_code == 200
     settle(client)
