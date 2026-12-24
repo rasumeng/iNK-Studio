@@ -232,7 +232,9 @@ def find_cuts(heard, seconds, style):
             continue
         for n in (4, 3, 2, 1):
             again = plain[i:i + n]
-            ended = any(w[0][-1:] in ".!?" for w in words[i:i + n])  # a repeated sentence is meant
+            # A repeated sentence is meant, and so are "I know you, you know me" and "what it takes to be to be happy".
+            ended = (any(w[0][-1:] in ".!?" for w in words[i:i + n]) or words[i + n - 1][0][-1:] == ","
+                     or again == ["to", "be"])
             if (rules["fillers"] and len(plain) >= i + 2 * n and again == plain[i + n:i + 2 * n] and not ended
                     and (len(set(again)) > 1 or n == 1 and again[0] in STUTTERS)):
                 cut("repeat", starts[i], starts[i] - 0.04, starts[i + n] - 0.04, " ".join(w for w, _ in words[i:i + n]))

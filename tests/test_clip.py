@@ -26,6 +26,12 @@ def test_cuts_are_pauses_fillers_and_restarts_but_not_meant_repeats():
     assert {c["id"] for c in clip.find_cuts(HEARD, 12.0, "story")} <= {c["id"] for c in cuts}
 
 
+def test_a_word_said_twice_on_purpose_stays():
+    said = "I know you, you know me. How calm do you have to be to be happy? And and I went."
+    heard = {"words": [[w, i * 0.4] for i, w in enumerate(said.split())], "quiet": []}
+    assert [c["text"] for c in clip.find_cuts(heard, 9, "clean")] == ["And"]
+
+
 def test_captions_follow_the_edited_clock():
     film = clip.plan(HEARD, {"style": "clean"})
     shown = [w for line in film["captions"] for w in line["words"]]
