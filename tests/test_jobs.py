@@ -669,3 +669,12 @@ def test_a_file_being_read_does_not_fail_the_write(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs.os, "replace", busy)
     jobs._write(tmp_path / "job.json", "new")
     assert (tmp_path / "job.json").read_text(encoding="utf-8") == "new"
+
+
+def test_a_long_paragraph_in_a_mixed_poem_turns_off_the_wrapped_line_indent():
+    short = [{"text": "Morning comes in sideways,", "gap": False}, {"text": "a stripe across the tiles.", "gap": False}]
+    long = {"text": "The kettle hums before the street is up " * 3, "gap": True}
+    assert all(u["verse"] and "typed" not in u for u in jobs._group(short, [0], True)[0])
+    mixed = [u for slide in jobs._group([*short, long], [0, 2], True) for u in slide]
+    assert all(not u["verse"] and u["typed"] for u in mixed)
+    assert [u["gap"] for u in mixed] == [False, False, True]

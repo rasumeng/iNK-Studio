@@ -33,7 +33,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 4;
+const API_VERSION = 5;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -511,7 +511,7 @@ function charCount(text) {
 function quoteCardLink(job) {
   if (isCard(job) || !job.quote) return null;
   return el("a", {
-    class: "btn secondary", href: "#/card", text: "Make a quote card from this poem",
+    class: "btn secondary", href: "#/card", text: "Make a quote card",
     onclick: (e) => {
       const old = readDraft(CARD_DRAFT).text;
       if (old && old !== job.quote && !confirm("Replace the card you were writing?")) { e.preventDefault(); return; }
@@ -541,7 +541,9 @@ function songsList(songs) {
   if (!songs.length) return null;
   return [
     el("h2", { class: "label", text: "Songs to pick from" }),
-    el("div", { class: "card" }, songs.map(songRow)),
+    el("div", { class: "card" }, songs.slice(0, 3).map(songRow),
+      songs.length > 3 && el("details", { class: "more-songs" },
+        el("summary", { class: "small", text: `${songs.length - 3} more` }), songs.slice(3).map(songRow))),
     el("p", { class: "muted", text: "Play searches for the song in Spotify. The saved song list stays titles only." }),
   ];
 }
@@ -578,13 +580,77 @@ function slideStrip(kind, id, names, rev) {
     names.map((n, i) => el("img", { src: slideUrl(kind, id, n, rev), alt: names.length === 1 ? "The finished image" : `Slide ${i + 1} of ${names.length}`, decoding: "async" })));
 }
 
+// Keep the position even if a live update briefly replaces the preview with progress.
+let reviewPosition;
+
+function reviewPreview(job, position) {
+  const names = isCard(job) ? job.slides.slice(0, 1) : job.slides;
+  const urls = names.map(name => slideUrl("job", job.slug, name, job.slide_rev));
+  const track = el("div", { class: "sample-track" }, urls.map((src, i) =>
+    el("img", { src, alt: isCard(job) ? "Your quote card" : `Slide ${i + 1} of ${urls.length}` })));
+  const stage = el("section", { class: "sample-stage review-stage", "aria-label": "Post preview" }, track);
+  if (urls.length === 1) return stage;
+
+  track.tabIndex = 0;
+  track.setAttribute("role", "group");
+  track.setAttribute("aria-label", "Slides. Use left and right arrow keys to navigate.");
+  const counter = el("span", { role: "status" });
+  const arrow = (step, text, label) => el("button", {
+    class: "icon-btn", type: "button", text, "aria-label": label,
+    onclick: e => {
+      select(position.index + step);
+      if (e.currentTarget.disabled) track.focus({ preventScroll: true });
+    },
+  });
+  const prev = arrow(-1, "←", "Previous slide");
+  const next = arrow(1, "→", "Next slide");
+  const thumbs = urls.map((src, i) => el("button", {
+    type: "button", "aria-label": `Show slide ${i + 1}`, onclick: () => select(i),
+  }, el("img", { src, alt: "" })));
+  const strip = el("div", { class: "review-thumbs" }, thumbs);
+  stage.append(el("div", { class: "sample-controls" }, prev, counter, next), strip);
+
+  function mark(i) {
+    position.index = i;
+    counter.textContent = `${i + 1} / ${urls.length}`;
+    prev.disabled = i === 0;
+    next.disabled = i === urls.length - 1;
+    for (const thumb of thumbs) thumb.removeAttribute("aria-current");
+    thumbs[i].setAttribute("aria-current", "true");
+    strip.scrollLeft = thumbs[i].offsetLeft - (strip.clientWidth - thumbs[i].offsetWidth) / 2;
+  }
+  function select(i) {
+    if (i < 0 || i >= urls.length) return;
+    track.scrollLeft = i * track.getBoundingClientRect().width;
+    mark(i);
+  }
+  track.addEventListener("scroll", () => {
+    const i = Math.round(track.scrollLeft / track.clientWidth);
+    if (i !== position.index && thumbs[i]) mark(i);
+  });
+  stage.addEventListener("keydown", e => {
+    if (e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    e.preventDefault();
+    const i = position.index + (e.key === "ArrowLeft" ? -1 : 1);
+    select(i);
+    if (strip.contains(e.target)) thumbs[i]?.focus({ preventScroll: true });
+    else if (e.target.disabled) track.focus({ preventScroll: true });
+  });
+  // The track has a measurable width only after render() attaches it.
+  requestAnimationFrame(() => {
+    if (stage.isConnected) select(Math.min(position.index, urls.length - 1));
+  });
+  return stage;
+}
+
 async function jobScreen(slug, refresh) {
   const job = await api(`/api/jobs/${enc(slug)}`);
   changed(`job/${slug}`, job, refresh);
+  if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
   const out = header(job.title, "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
 
   if (job.state === "queued" || job.state === "running") {
-    out.push(el("div", { class: "card" },
+    out.push(el("div", { class: "card", role: "status" },
       el("span", { class: "title", text: busyLabel(job) }),
       el("div", { class: "bar" }, el("div", { style: `width:${percent(job)}%` })),
       el("span", { class: "small", text: "You can leave this screen. It keeps going on the laptop." })));
@@ -604,14 +670,15 @@ async function jobScreen(slug, refresh) {
     return out;
   }
 
+  const spelling = [];
   if (job.fixed.length) {
-    out.push(el("h2", { class: "label", text: "Spelling fixed" }),
+    spelling.push(el("h2", { class: "title", text: "Spelling fixed" }),
       el("div", { class: "card" }, job.fixed.map((f) =>
         el("span", { class: "fix" }, el("s", { text: f.from }), " → ", el("span", { text: f.to })))));
   }
 
   if (job.unsure.length) {
-    out.push(el("h2", { class: "label", text: "Check these words" }));
+    spelling.push(el("h2", { class: "title", text: "Check these words" }));
     for (const u of job.unsure) {
       const send = async (replacement) => {
         try {
@@ -619,25 +686,19 @@ async function jobScreen(slug, refresh) {
           render(true);
         } catch (err) { if (err instanceof NotPaired) throw err; toast(err.message); }
       };
-      out.push(el("div", { class: "card hl" },
+      spelling.push(el("div", { class: "card hl" },
         el("span", { class: "fix", text: u.word }),
         el("span", { class: "small", text: u.suggestion ? `Did you mean “${u.suggestion}”?` : "Not in the dictionary." }),
         el("div", { class: "btns" },
-          u.suggestion ? el("button", { class: "btn", type: "button", text: `Use “${u.suggestion}”`, onclick: () => send(u.suggestion) }) : null,
+          u.suggestion ? el("button", { class: "btn secondary", type: "button", text: `Use “${u.suggestion}”`, onclick: () => send(u.suggestion) }) : null,
           el("button", { class: "btn secondary", type: "button", text: "Keep as written", onclick: () => send(u.word) }))));
     }
   }
 
-  if (job.slides.length) {
-    out.push(el("h2", { class: "label", text: isCard(job) ? "Your card" : slideCount(job, job.slides.length) }),
-      slideStrip("job", slug, job.slides, job.slide_rev));
-  }
-  if (job.caption) out.push(el("h2", { class: "label", text: "Caption" }), el("pre", { class: "caption", text: job.caption }));
-  out.push(songsList(job.songs));
-
+  const actions = [];
   if (job.state === "ready") {
-    out.push(el("button", {
-      class: "btn", type: "button", text: isCard(job) ? "Approve card and save to vault" : "Approve and save to vault",
+    actions.push(el("button", {
+      class: "btn", type: "button", text: "Approve and save to vault",
       onclick: async (e) => {
         e.target.disabled = true;
         try {
@@ -647,14 +708,30 @@ async function jobScreen(slug, refresh) {
         } catch (err) { if (err instanceof NotPaired) throw err; toast(err.message); e.target.disabled = false; }
       },
     }));
-    out.push(el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }), quoteCardLink(job));
   } else if (job.state === "needs you") {
-    out.push(el("p", { class: "muted", text: `Answer the words above. The ${isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
+    spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
-    out.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }),
-      el("a", { class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes" }), quoteCardLink(job));
+    actions.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
   }
-  return out;
+  if (actions.length) actions.push(el("a", {
+    class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes",
+  }));
+
+  const writing = () => el("div", { class: "review-text", text: job.writing });
+  return [el("div", { class: "review" },
+    el("div", { class: "review-head" }, out),
+    el("div", { class: "review-source" },
+      spelling.length > 0 && el("section", { class: "review-spelling" }, spelling),
+      el("section", { class: "review-original" }, el("h2", { class: "title", text: "Your writing" }), writing())),
+    job.slides.length > 0 && reviewPreview(job, reviewPosition),
+    el("div", { class: "review-details" },
+      Boolean(job.caption) && el("section", { class: "review-caption" },
+        el("div", { class: "row" }, el("h2", { class: "title", text: "Caption" }), copyButton(job.caption)),
+        el("pre", { class: "caption", text: job.caption })),
+      job.songs.length > 0 && el("section", { class: "review-songs" }, songsList(job.songs)),
+      el("details", {}, el("summary", { class: "title", text: "Your writing" }), writing()),
+      actions.length > 0 && el("div", { class: "review-actions" }, actions),
+      actions.length > 0 && quoteCardLink(job)))];
 }
 
 function captionHint(job) {

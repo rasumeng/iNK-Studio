@@ -1,0 +1,91 @@
+"""Screenshot the web app with made-up content, to brief Codex and to show results.
+
+    python tools/shots.py "job/{poem}" review-before
+    python tools/shots.py home home --click "Expand"
+
+Saves design/<name>-<size>-<theme>.png. Uses a throwaway jobs folder, never the real one.
+"""
+
+import argparse
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+SIZES = {"phone": (390, 844), "desktop": (1440, 900)}
+TOKEN = "s" * 43
+POEM = """The kettle hums before the street is up and I am already counting the small sounds, the spoon, the tap, the radio two floors down that never quite finds its station.
+
+Morning comes in sideways,
+a stripe across the tiles.
+
+I leave the second cup out
+in case the day has company.
+Nobody rings. The steam climbs anyway,
+and I decide that this is allso a kind of visit.
+"""
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("route", help="the part after #/ in the address; {poem} and {card} become the sample jobs")
+    ap.add_argument("name")
+    ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
+    a = ap.parse_args()
+
+    import uvicorn
+    from playwright.sync_api import sync_playwright
+
+    from ink import jobs, server
+
+    out = REPO / "design"
+    out.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        os.environ["INK_JOBS_DIR"] = str(Path(tmp) / "jobs")
+        config = {**jobs.DEFAULTS, "vault_dir": str(Path(tmp) / "vault")}
+        root = jobs.jobs_dir(config)
+        poem = jobs.create_job(root, POEM, "The second cup", "", {})
+        card = jobs.create_job(root, "I leave the second cup out\nin case the day has company.", "Company", "", {},
+                               content_type=jobs.SINGLE)
+        for job in (poem, card):
+            jobs.run_job(job, config)
+
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        web = uvicorn.Server(uvicorn.Config(server.create_app(config, token=TOKEN), port=port, log_level="error"))
+        threading.Thread(target=web.run, daemon=True).start()
+        while not web.started:
+            time.sleep(0.05)
+        base = f"http://127.0.0.1:{port}"
+        route = a.route.format(poem=poem.name, card=card.name)
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for size, (w, h) in SIZES.items():
+                for theme in ("light", "dark"):
+                    ctx = browser.new_context(viewport={"width": w, "height": h}, color_scheme=theme,
+                                              has_touch=size == "phone")
+                    ctx.add_cookies([{"name": server.COOKIE, "value": TOKEN, "url": base}])
+                    page = ctx.new_page()
+                    page.on("pageerror", lambda e: print("PAGE ERROR", e))
+                    page.on("console", lambda m: m.type == "error" and print("CONSOLE", m.text))
+                    page.goto(f"{base}/#/{route}")
+                    page.wait_for_timeout(900)
+                    for label in a.click:
+                        page.get_by_role("button", name=label).or_(page.get_by_role("link", name=label)).first.click()
+                        page.wait_for_timeout(400)
+                    wide = page.evaluate("document.documentElement.scrollWidth - innerWidth")
+                    path = out / f"{a.name}-{size}-{theme}.png"
+                    page.screenshot(path=str(path), full_page=True)
+                    print(path.relative_to(REPO).as_posix(), f"SCROLLS SIDEWAYS {wide}px" if wide > 0 else "")
+                    ctx.close()
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -56,6 +56,8 @@ branch; review it the same way (no poems, names or handles in images or sample t
 
 - Brief: the screen, the problem, what done looks like, and the API fields it may use. Attach a screenshot with `-i`
   only when the look matters.
+- Screenshots: `tools/shots.py` captures any screen with made-up content, on phone and desktop in both themes.
+- Show the author the result before merging UI work; corrections come from them.
 - Model: `gpt-6-luna` for small CSS or copy fixes, the default `gpt-6.2-sol` for most work, `gpt-6.3-astra` for
   designing a new screen.
 - Corrections go to the same session with `--resume`; a new task starts a new one.

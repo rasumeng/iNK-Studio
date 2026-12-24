@@ -24,7 +24,7 @@ from ink import jobs, llm, poem, profile, vault
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 COOKIE = "ink_token"
-API_VERSION = 4  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 5  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -204,9 +204,10 @@ def job_view(job, config, worker):
 
 def _layout(job, data, config):
     """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
-    units, starts, splitter, texts = [], [], "", []
+    units, writing, starts, splitter, texts = [], "", [], "", []
     try:
-        units = [u["text"] for u in jobs._read_json(job, "analysis.json")["units"]]
+        found = jobs._read_json(job, "analysis.json")["units"]
+        units, writing = [u["text"] for u in found], jobs.units_text(found)
         board = jobs._read_json(job, "storyboard.json")
         splitter = board.get("splitter", "rules")
         n = 0
@@ -216,7 +217,7 @@ def _layout(job, data, config):
         texts = [jobs.units_text(s) for s in jobs.final_slides(board, data)]
     except (OSError, ValueError):
         pass
-    return {"units": units, "starts": starts, "splitter": splitter, "slide_texts": texts,
+    return {"units": units, "writing": writing, "starts": starts, "splitter": splitter, "slide_texts": texts,
             "edited_slides": sorted(int(k) for k in (data.get("slide_text") or {})),
             "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
             "has_model": bool(data.get("model"))}

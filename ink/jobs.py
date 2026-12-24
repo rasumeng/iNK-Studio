@@ -234,7 +234,11 @@ def _read_json(job, name):
 def _group(units, starts, verse):
     starts = sorted({0, *(s for s in starts if 0 <= s < len(units))}) if units else []
     ends = starts[1:] + [len(units)]
-    return [[{"text": u["text"], "gap": u["gap"], "verse": verse} for u in units[a:b]]
+    # Verse indents a wrapped line, which looks wrong once a line is a whole paragraph: draw the lines as typed instead.
+    style = {"verse": verse}
+    if verse and any(len(u["text"]) > poem.LONG_LINE for u in units):
+        style = {"verse": False, "typed": True}
+    return [[{"text": u["text"], "gap": u["gap"], **style} for u in units[a:b]]
             for a, b in zip(starts, ends)]
 
 
