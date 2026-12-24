@@ -1,6 +1,6 @@
 # iNK Studio
 
-A local-first studio that turns a poem into Instagram carousel slides, a caption and song picks.
+A local-first studio that turns your writing into Instagram carousel slides, quote cards or text reels, with a caption and song picks.
 Everything runs on your own machine. Your words stay as written: only spelling is fixed, and every fix is listed.
 
 ## Setup (Windows, Python 3.12+)
@@ -17,6 +17,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\ink new poem.txt                      # slide breaks by rules, no AI needed
 .venv\Scripts\ink new poem.txt --model qwen3.5:4b   # slide breaks by a local Ollama model
 .venv\Scripts\ink run my-poem                       # rerun what changed after you edit a file
+.venv\Scripts\ink new tips.txt --reel               # a silent vertical video, one line at a time
 .venv\Scripts\ink status
 .venv\Scripts\ink approve my-poem                   # marks it approved and copies it to the vault
 .venv\Scripts\ink vault                             # list what is in the vault
@@ -25,6 +26,14 @@ py -3.12 -m venv .venv
 
 The phone app also makes **quote cards**: one image from up to 400 characters, or from a line of a finished poem,
 on Ivory or Midnight paper. Its Profile page holds labels for the accounts you post to, with no sign-in.
+
+**Text reels** turn a quote, tips, a story or a poem into a silent 1080x1920 video on Ivory or Midnight paper.
+Each line or sentence gets its own screen, long enough to read, clear of Instagram's buttons. You can change the pace,
+add a pause, emphasise a line and pick the cover. Add the song in Instagram. Reels need ffmpeg:
+
+```powershell
+winget install Gyan.FFmpeg
+```
 
 With a model set, new posts get one short reflective line in the caption, written by the model and checked so it
 does not copy the poem. You can edit or empty it before approving. Without a model, a poem's caption quotes a line from it.

@@ -1,6 +1,7 @@
 # iNK Studio
 
-Local-first studio that turns a poem into carousel slides, a caption and song picks.
+Local-first studio that turns any writing (quotes, tips, stories, poems) into carousel slides, quote cards or text
+reels, with a caption and song picks. It is for general content, so word new features for any text, not only poems.
 Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwright).
 
 ## Rules
@@ -11,7 +12,7 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - **Never commit private content**: poems, the signature, account handles. They live in the jobs folder
   (default `~/ink-jobs`, outside the repo) and in gitignored `config.json`. Tests use text written for the tests.
 - **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
-- Songs are titles only. Never download or bundle audio. Spotify links are search links made on the phone;
+- Songs are titles only. Never download or bundle audio; reels have no sound track. Spotify links are search links made on the phone;
   `songs.txt` stays titles only.
 - Accounts on the Profile page are labels only: no sign-in. Handles live in `<jobs>/profile.json` and leave the
   laptop only through the `/api/profile` endpoints, never in a job, vault or export.
@@ -36,6 +37,7 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/llm.py`: slide breaks and the caption's reflective line from a local Ollama model; `ink serve` starts Ollama
 - `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
 - `ink/card.py`: quote cards (`post.single`), Ivory or Midnight
+- `ink/reel.py`, `ink/templates/reel.html`: text reels (`post.reel.text`), a silent MP4 made with ffmpeg; the cover is `01.png`
 - `ink/look.py`, `ink/templates/look.js`: the author's arrangement of a slide (move, resize, align, hide, paper).
   `look.js` also runs in the editor's live preview (`/template/slide.html`), so preview and PNG match. Only arranged
   posts are hashed with these files

@@ -18,21 +18,21 @@ STYLES = {**card.STYLES,
 ALIGN = ("left", "center", "right")
 FIELDS = {"text": {"x", "y", "size", "align"}, "rule": {"x", "y", "hide"},
           "signature": {"x", "y", "size", "hide"}, "number": {"x", "y", "size", "hide"}}
-LIMITS = {"x": (-WIDTH, WIDTH), "y": (-HEIGHT, HEIGHT), "size": (50, 200)}
+LIMITS = {"x": (-WIDTH, WIDTH), "y": (-1920, 1920), "size": (50, 200)}
 DEFAULTS = {"x": 0, "y": 0, "size": 100, "align": "left", "hide": False}
 
 
-def clean(elements):
+def clean(elements, allowed=FIELDS):
     """One slide's look, checked, without the values that change nothing."""
     if not isinstance(elements, dict):
         raise ValueError("the look of a slide has the wrong shape")
     out = {}
     for name, fields in elements.items():
-        if name not in FIELDS or not isinstance(fields, dict):
+        if name not in allowed or not isinstance(fields, dict):
             raise ValueError(f"'{name}' is not something on a slide")
         kept = {}
         for key, value in fields.items():
-            if key not in FIELDS[name]:
+            if key not in allowed[name]:
                 raise ValueError(f"the {name} has no '{key}' to change")
             if key == "align":
                 ok = value in ALIGN

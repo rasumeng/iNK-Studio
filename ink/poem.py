@@ -147,6 +147,8 @@ def fix_spelling(text: str, fixes: dict[str, str]) -> tuple[str, list[dict], lis
 
 
 def _is_abbreviation(before: str) -> bool:
+    if re.fullmatch(r"\d{1,2}", before):
+        return True  # the number of a list item stays with its text
     match = re.search(r"([^\W\d_]+)$", before)
     return bool(match) and (len(match.group(1)) == 1 or match.group(1) in ABBREVIATIONS)
 

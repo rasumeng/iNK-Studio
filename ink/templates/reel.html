@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>reel</title>
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond.ttf") format("truetype"); font-weight: 400 800; font-style: normal; }
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond-Italic.ttf") format("truetype"); font-weight: 400 800; font-style: italic; }
+
+  html, body { margin: 0; background: #F5F1E8; }
+  .reel {
+    position: relative; width: 1080px; height: 1920px; overflow: hidden;
+    background: radial-gradient(ellipse at 50% 45%, #F5F1E8 50%, #E9E0D0 100%); color: #211F1C; --em: #203CB0;
+    font-family: "EB Garamond", Garamond, serif; 
+  }
+
+  /* Paper grain. It also hides the bands video compression leaves in a smooth gradient. */
+  .grain { position: absolute; left: 0; top: 0; opacity: 0.3; will-change: transform; }
+
+  /* Instagram covers about the top 14% and bottom 35%, so all text stays between 270px and 1248px. */
+  .head { position: absolute; left: 130px; right: 130px; top: 290px; }
+  .title { width: fit-content; max-width: 100%; margin: 0; font-style: italic; font-weight: 400; font-size: 52px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rule { width: 90px; height: 2px; margin-top: 24px; background: currentColor; }
+  .frame { position: absolute; left: 130px; right: 130px; top: 430px; height: 810px; display: flex; flex-direction: column; justify-content: center; }
+  .text p { margin: 0; line-height: 1.18; white-space: pre-wrap; overflow-wrap: break-word; text-wrap: balance; }
+  .text .gap { margin-top: 0.6em; }
+  .text.em p { font-style: italic; color: var(--em); }
+  .text .sig { font-size: 40px; font-style: italic; margin-top: 48px; }
+  .text .sig-img { display: block; height: 100px; width: auto; max-width: 100%; margin-top: 48px; }
+</style>
+</head>
+<body>
+<div class="reel" id="slide">
+  <svg class="grain" width="1080" height="1920" aria-hidden="true">
+    <filter id="paper" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.35 0.6" numOctaves="4" seed="7"/>
+      <feColorMatrix values="0 0 0 0 0.45  0 0 0 0 0.34  0 0 0 0 0.2  1.8 0 0 0 -0.75"/>
+    </filter>
+    <rect width="1080" height="1920" filter="url(#paper)"/>
+  </svg>
+  <div class="head"><h1 class="title" id="title"></h1><div class="rule" id="rule"></div></div>
+  <div class="frame" id="frame"><div class="text" id="text"></div></div>
+</div>
+<script>
+  // Text is only ever set with textContent. A typed ' inside a word is drawn as a proper apostrophe.
+  const curly = (s) => s.replace(/(?<=\p{L})'(?=\p{L})/gu, "’");
+  const text = document.getElementById("text");
+
+  // Draws one screen of text at the largest size that fits. Returns false when even the smallest does not.
+  async function setSlide(d) {
+    document.getElementById("title").textContent = curly(d.title);
+    text.replaceChildren();
+    text.removeAttribute("style");
+    text.className = d.emphasis ? "text em" : "text";
+    for (const [i, u] of d.units.entries()) {
+      const p = document.createElement("p");
+      p.textContent = curly(u.text);
+      if (u.gap && i > 0) p.className = "gap";
+      text.append(p);
+    }
+    if (d.signatureImage) {
+      const img = document.createElement("img");
+      img.className = "sig-img";
+      img.src = d.signatureImage;
+      await img.decode();
+      text.append(img);
+    } else if (d.signature) {
+      const sig = document.createElement("p");
+      sig.className = "sig";
+      sig.textContent = "— " + d.signature;
+      text.append(sig);
+    }
+    const room = document.getElementById("frame").clientHeight;
+    for (let size = 104; size >= 48; size -= 4) {
+      text.style.fontSize = size + "px";
+      if (text.offsetHeight <= room && text.scrollWidth <= text.clientWidth) return true;
+    }
+    return false;
+  }
+
+  // Fades the frame, so the text can be moved by look.js on its own.
+  function setFade(opacity, shift) {
+    const frame = document.getElementById("frame");
+    frame.style.opacity = opacity;
+    frame.style.transform = `translateY(${shift}px)`;
+  }
+</script>
+</body>
+</html>
