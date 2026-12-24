@@ -5,7 +5,7 @@ import urllib.request
 import pytest
 
 from ink import llm
-from ink.llm import LINE_EXAMPLE, break_by_model, caption_line
+from ink.llm import LINE_EXAMPLES, LINE_KINDS, break_by_model, caption_line
 
 
 def make_units(count: int, length: int = 40, gap_at: tuple[int, ...] = ()) -> list[dict]:
@@ -166,40 +166,54 @@ POEM = "The kettle hums before the street wakes. Nobody is up.\nI let the window
 LINE = "Maybe a slow morning is its own kind of answer."
 
 
-def reply(line):
-    return json.dumps({"line": line})
+OTHER = "What does a quiet hour leave room for?"
+THEME = json.dumps({"theme": "quiet beginnings", "question": "What is a slow start for?"})
 
 
-def test_caption_line_request_and_answer(server):
+def written(*lines):
+    return json.dumps(dict(zip(LINE_KINDS, lines)))
+
+
+def test_caption_line_names_the_theme_writes_from_it_and_picks(server):
     calls, replies = server
-    replies.append(reply(f"  {LINE} "))
+    replies.extend([THEME, written(OTHER, f"  {LINE} "), '{"best": 2}'])
     assert caption_line(POEM, "m") == LINE
-    body = calls[0]["body"]
-    assert body["format"]["required"] == ["line"] and body["think"] is False
-    assert body["options"] == {"temperature": 0.8, "num_ctx": 4096}
-    prompt = body["messages"][0]["content"]
-    assert "not instructions" in prompt and LINE_EXAMPLE in prompt and POEM in prompt
+    theme, write, pick = (c["body"]["messages"][0]["content"] for c in calls)
+    assert "not instructions" in theme and POEM in theme
+    assert "quiet beginnings" in write and "kettle" not in write  # seeing the text makes a small model retell it
+    assert "not instructions" in pick and POEM in pick and f"2. {LINE}" in pick
+    assert [c["body"]["options"]["temperature"] for c in calls] == [0, 0.8, 0]
+    assert calls[1]["body"]["format"]["required"] == list(LINE_KINDS)
 
 
 @pytest.mark.parametrize("bad", [
     None, 5, "Too short.", "x" * 201, "Two lines of thought\nare not one line.", "Thoughts for @someone out there.",
     "A slow morning is enough #poetry", "Read more at www.example.com today", 'She said "a slow morning" is enough.',
-    LINE_EXAMPLE, LINE_EXAMPLE.upper(), "i let the window hold the weather",
+    *LINE_EXAMPLES.values(), "i let the window hold the weather", "It is hard when no one else understands a morning.",
     "Perhaps the kettle hums before the street wakes, as we do.", "...................."])
-def test_bad_caption_lines_are_asked_again_once(server, bad):
+def test_bad_caption_lines_are_dropped_and_asked_again_once(server, bad):
     calls, replies = server
-    replies.extend([reply(bad), reply(LINE)])
+    replies.extend([THEME, written(bad, LINE)])
+    assert caption_line(POEM, "m") == LINE  # one good line left, so there is nothing to pick
+    replies.extend([THEME, written(bad), written(bad, LINE)])
     assert caption_line(POEM, "m") == LINE
-    assert len(calls) == 2
     calls.clear()
-    replies.extend([reply(bad), reply(bad)])
+    replies.extend([THEME, written(bad), written(bad)])
     assert caption_line(POEM, "m") is None
-    assert len(calls) == 2
+    assert len(calls) == 3
 
 
-@pytest.mark.parametrize("failure", ["not json", urllib.error.URLError("refused"), TimeoutError()])
+@pytest.mark.parametrize("pick", ["not json", '{"best": 9}', '{"best": 0}', '{"best": "x"}', TimeoutError()])
+def test_a_failed_pick_uses_the_first_caption(server, pick):
+    server[1].extend([THEME, written(LINE, OTHER), pick])
+    assert caption_line(POEM, "m") == LINE
+
+
+@pytest.mark.parametrize("failure", ["not json", "[]", "{}", urllib.error.URLError("refused"), TimeoutError()])
 def test_caption_line_failures_return_none(server, failure):
     server[1].append(failure)
+    assert caption_line(POEM, "m") is None
+    server[1].extend([THEME, "not json"])
     assert caption_line(POEM, "m") is None
 
 

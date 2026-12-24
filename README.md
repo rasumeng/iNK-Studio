@@ -55,8 +55,8 @@ the words appear as they are said. Both run on your computer and need two packag
 
 Instagram asks for its AI label on realistic computer voices. Jean's licence is non-commercial.
 
-With a model set, new posts get one short reflective line in the caption, written by the model and checked so it
-does not copy the poem. You can edit or empty it before approving. Without a model, a poem's caption quotes a line from it.
+With a model set, new posts get one short reflective line in the caption, written by the model from the theme of your
+text and checked so it does not copy it. You can edit it before approving, or empty it to get a new one. Without a model, a poem's caption quotes a line from it.
 
 Nothing is ever posted for you. Approved posts are copied to `ink-vault` in your home folder, one dated
 folder each, with the slides as separate PNGs, the caption, the songs and a `post.json`.
