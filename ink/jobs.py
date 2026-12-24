@@ -1,5 +1,6 @@
 """Job folders: one poem or quote card per folder, each stage rerun only when its inputs change."""
 
+import base64
 import hashlib
 import json
 import os
@@ -8,7 +9,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, extras, llm, poem, render
+from ink import card, extras, llm, look, poem, render
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
@@ -23,11 +24,13 @@ OUTPUTS = {
 }
 DESIGN_FILES = [PKG / "render.py", PKG / "templates" / "ivory.html"]
 CARD_FILES = [PKG / "card.py"]  # only cards depend on it, so carousels keep their hashes
+LOOK_FILES = [PKG / "look.py", PKG / "templates" / "look.js"]  # only posts the author arranged depend on them
 SONGS = PKG / "data" / "songs.json"
 SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 CAROUSEL, SINGLE = "post.carousel.text", "post.single"
 TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight")}
+PAPERS = ("ivory", "midnight")  # what the author can switch any post to while editing
 MAX_CARD = 400
 
 
@@ -251,6 +254,11 @@ def _is_card(data):
     return data.get("content_type") == SINGLE
 
 
+def _arranged(data):
+    """True when the author changed the look, so ink/look.py draws the post instead of the standard page."""
+    return bool(data.get("look")) or (not _is_card(data) and data.get("template", "ivory") != "ivory")
+
+
 def _asks_line(data):
     """Jobs from before content types never get a model line, so approved ones stay current."""
     return bool(data["model"] and "content_type" in data and not data.get("caption"))
@@ -272,8 +280,10 @@ def _hashes(job, data, config):
             "slides": storyboard["slides"], "title": data["title"], "signature": sig,
             **_set(data, "slide_text"),
             "image": _file_sha(sig_img) if sig_img else None,
-            "design": [_file_sha(p) for p in DESIGN_FILES + (CARD_FILES if _is_card(data) else [])],
-            **(_set(data, "template") if _is_card(data) else {}),
+            "design": [_file_sha(p) for p in DESIGN_FILES + (CARD_FILES if _is_card(data) else [])
+                       + (CARD_FILES + LOOK_FILES if _arranged(data) else [])],
+            **(_set(data, "template") if _is_card(data) or _arranged(data) else {}),
+            **_set(data, "look"),
         }) if storyboard else None,
         "caption": _json_hash({"number": data["number"], "title": data["title"],
                                "quote": analysis["quote"], "signature": sig,
@@ -294,8 +304,8 @@ def _retry(job, data, stage):
     """True when the model failed last time and asking again cannot undo the author's own edits."""
     if not data["done"][stage].get("retry"):
         return False
-    if stage == "storyboard" and data.get("slide_text"):
-        return False  # new breaks would no longer line up with the retyped slides
+    if stage == "storyboard" and (data.get("slide_text") or set(data.get("look") or {}) - {"0"}):
+        return False  # new breaks would no longer line up with the slides the author retyped or arranged
     return _file_sha(Path(job) / OUTPUTS[stage]) == data["written"].get(OUTPUTS[stage])
 
 
@@ -388,7 +398,10 @@ def run_job(job, config, on_stage=None):
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
             slides = final_slides(storyboard, data)
-            if _is_card(data):
+            if _arranged(data):
+                look.render_look(_pages(data, slides, config), job / "slides", data.get("look"),
+                                 data.get("template", "ivory"), single=_is_card(data))
+            elif _is_card(data):
                 units = [u for slide in slides for u in slide]
                 card.render_card(units, job / "slides", data["template"], sig, sig_img)
             else:
@@ -456,24 +469,57 @@ def final_slides(storyboard, data):
             for i, slide in enumerate(storyboard["slides"])]
 
 
-def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-                    slide_text=None, template=None):
-    """Record the author's changes and return the request as logged in job.json.
+def _pages(data, slides, config):
+    image = _signature_image(config)
+    uri = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode() if image else ""
+    return look.pages(data["title"], slides, config.get("signature", ""), uri, single=_is_card(data))
+
+
+def preview(job, config, **changes):
+    """What the editor draws while the author is still editing: the same pages the renderer would get. Saves nothing."""
+    job = Path(job)
+    data = read_job(job)
+    if changes:
+        _apply(job, data, **changes)
+    storyboard = _read_json(job, "storyboard.json")
+    if "breaks" in changes:
+        analysis = _read_json(job, "analysis.json")
+        storyboard = {"slides": _group(analysis["units"], data["breaks"], analysis["verse"])}
+    slides = final_slides(storyboard, data)
+    return {"pages": _pages(data, slides, config), "single": _is_card(data),
+            "slide_texts": [units_text(s) for s in slides],
+            "template": data.get("template", "ivory"), "look": data.get("look") or {}, "styles": look.STYLES}
+
+
+def request_changes(job, **changes):
+    """Record the author's changes and return the request as logged in job.json."""
+    job = Path(job)
+    data = read_job(job)
+    request = _apply(job, data, **changes)
+    if not request:
+        raise ValueError("there is nothing to change")
+    data.setdefault("requests", []).append(request)
+    data["approved"] = False
+    _save(job, data)
+    return request
+
+
+def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
+           slide_text=None, template=None, look_changes=None):
+    """Check the author's changes and put them in data. Returns what changed.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
     that text is used exactly as typed and only redraws the slides. Everything the studio does on its
-    own still keeps the poem's words."""
-    job = Path(job)
-    data = read_job(job)
+    own still keeps the poem's words.
+
+    look_changes is {image index: look}, with 0 the cover (or the card); {} puts a slide back to the standard look."""
     single = _is_card(data)
     if single and (breaks is not None or reset_breaks or note is not None):
         raise ValueError("a card has no slide breaks to change")
     request = {}
     if template is not None:
-        if not single:
-            raise ValueError("only a card can change its paper")
-        if template not in TEMPLATES[SINGLE]:
-            raise ValueError(f"template must be one of: {', '.join(TEMPLATES[SINGLE])}")
+        if template not in PAPERS:
+            raise ValueError(f"template must be one of: {', '.join(PAPERS)}")
         data["template"] = request["template"] = template
     if title is not None:
         title = " ".join(title.split())
@@ -504,6 +550,9 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
     if moved and data.get("slide_text"):
         data.pop("slide_text")  # slides were regrouped, so the hand-typed ones no longer line up
         request["slide_text"] = "cleared because the breaks moved"
+    if moved and set(data.get("look") or {}) - {"0"}:
+        data["look"] = {k: v for k, v in data["look"].items() if k == "0"}  # the cover does not move
+        request["look"] = "cleared after the cover because the breaks moved"
     if slide_text:
         if moved:
             raise ValueError("move the breaks and retype slides in two separate requests")
@@ -525,11 +574,19 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
         request["slide_text"] = {str(int(k)): v for k, v in slide_text.items()}
         if not edits:
             data.pop("slide_text")
-    if not request:
-        raise ValueError("there is nothing to change")
-    data.setdefault("requests", []).append(request)
-    data["approved"] = False
-    _save(job, data)
+    if look_changes:
+        if moved and set(map(str, look_changes)) - {"0"}:
+            raise ValueError("move the breaks and arrange slides in two separate requests")
+        count = 1 if single else len(_read_json(job, "storyboard.json")["slides"]) + 1
+        looks = dict(data.get("look") or {})
+        for key, elements in look_changes.items():
+            if not (str(key).isdigit() and int(key) < count):
+                raise ValueError(f"there is no slide {key}")
+            looks[str(int(key))] = look.clean(elements)
+        data["look"] = {k: v for k, v in looks.items() if v}
+        request["look"] = {str(int(k)): looks[str(int(k))] for k in look_changes}
+    if not data.get("look"):
+        data.pop("look", None)
     return request
 
 

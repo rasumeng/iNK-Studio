@@ -23,8 +23,9 @@ from ink import jobs, llm, poem, profile, vault
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
+DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 5  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 6  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -203,7 +204,7 @@ def job_view(job, config, worker):
 
 
 def _layout(job, data, config):
-    """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
+    """What the editor on the review screen needs: the lines, where slides start now, and the author's edits."""
     units, writing, starts, splitter, texts = [], "", [], "", []
     try:
         found = jobs._read_json(job, "analysis.json")["units"]
@@ -219,6 +220,7 @@ def _layout(job, data, config):
         pass
     return {"units": units, "writing": writing, "starts": starts, "splitter": splitter, "slide_texts": texts,
             "edited_slides": sorted(int(k) for k in (data.get("slide_text") or {})),
+            "look": data.get("look") or {},
             "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
             "has_model": bool(data.get("model"))}
 
@@ -385,18 +387,37 @@ def create_app(config=None, run=None, token=None, pairing=None):
         worker.submit(job)
         return job_view(job, config, worker)
 
+    def _changes(payload, **kinds):
+        """The fields of an edit that were sent, with their types checked."""
+        fields = {}
+        for key, kind in kinds.items():
+            if payload.get(key) is not None:
+                if not isinstance(payload[key], kind):
+                    raise HTTPException(400, f"{key} has the wrong type")
+                fields["look_changes" if key == "look" else key] = payload[key]
+        return fields
+
+    @app.post("/api/jobs/{slug}/preview")
+    def preview(slug: str, payload: dict = Body(default={})):
+        """The pages as they would be drawn with these edits. Nothing is saved."""
+        job = _job(slug)
+        if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
+            raise HTTPException(409, "still working on it")
+        fields = _changes(payload, title=str, breaks=list, slide_text=dict, template=str, look=dict)
+        try:
+            return jobs.preview(job, config, **fields)
+        except FileNotFoundError:
+            raise HTTPException(409, "this post has not finished running yet") from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
     @app.post("/api/jobs/{slug}/changes")
     def request_changes(slug: str, payload: dict = Body(...)):
         job = _job(slug)
         if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
             raise HTTPException(409, "still working on it")
-        fields = {}
-        for key, kind in (("title", str), ("caption", str), ("note", str), ("breaks", list),
-                          ("slide_text", dict), ("template", str)):
-            if key in payload and payload[key] is not None:
-                if not isinstance(payload[key], kind):
-                    raise HTTPException(400, f"{key} has the wrong type")
-                fields[key] = payload[key]
+        fields = _changes(payload, title=str, caption=str, note=str, breaks=list, slide_text=dict, template=str,
+                          look=dict)
         try:
             jobs.request_changes(job, reset_breaks=payload.get("reset_breaks") is True, **fields)
         except ValueError as e:
@@ -480,6 +501,13 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.get("/")
     def index():
         return FileResponse(WEB / "index.html", media_type="text/html")
+
+    @app.get("/template/slide.html")
+    def slide_page():
+        """The slide page the renderer uses plus look.js, for the editor's live preview (an iframe)."""
+        html = (DESIGN / "ivory.html").read_text(encoding="utf-8")
+        script = (DESIGN / "look.js").read_text(encoding="utf-8")
+        return HTMLResponse(html.replace("</body>", f"<script>\n{script}</script>\n</body>"))
 
     app.mount("/fonts", StaticFiles(directory=FONTS), name="fonts")
     app.mount("/static", StaticFiles(directory=WEB), name="static")

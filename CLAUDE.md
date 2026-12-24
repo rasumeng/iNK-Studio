@@ -15,8 +15,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   `songs.txt` stays titles only.
 - Accounts on the Profile page are labels only: no sign-in. Handles live in `<jobs>/profile.json` and leave the
   laptop only through the `/api/profile` endpoints, never in a job, vault or export.
-- A change request (phone "Request changes", `jobs.request_changes`) may set the title, the caption,
-  where slides break, or a note the model reads for breaks. The author may also retype a slide
+- An edit (`jobs.request_changes`) may set the title, the caption, where slides break, the paper, how a slide is
+  arranged (`look`), or a note the model reads for breaks. The author may also retype a slide
   (`slide_text`): that text is used exactly as typed and only redraws the slides. Nothing automatic
   ever changes the poem's words.
 - Nothing posts on its own. `ink approve` only marks a job as approved.
@@ -36,6 +36,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/llm.py`: slide breaks and the caption's reflective line from a local Ollama model; `ink serve` starts Ollama
 - `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
 - `ink/card.py`: quote cards (`post.single`), Ivory or Midnight
+- `ink/look.py`, `ink/templates/look.js`: the author's arrangement of a slide (move, resize, align, hide, paper).
+  `look.js` also runs in the editor's live preview (`/template/slide.html`), so preview and PNG match. Only arranged
+  posts are hashed with these files
 - `ink/profile.py`: account labels
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
@@ -57,11 +60,17 @@ branch; review it the same way (no poems, names or handles in images or sample t
 - Brief: the screen, the problem, what done looks like, and the API fields it may use. Attach a screenshot with `-i`
   only when the look matters.
 - Screenshots: `tools/shots.py` captures any screen with made-up content, on phone and desktop in both themes.
-- Show the author the result before merging UI work; corrections come from them.
+- Show the author screenshots when UI work is merged; corrections come from them and go in a new pull request.
 - Model: `gpt-6-luna` for small CSS or copy fixes, the default `gpt-6.2-sol` for most work, `gpt-6.3-astra` for
   designing a new screen.
 - Corrections go to the same session with `--resume`; a new task starts a new one.
 - Fix it yourself when the brief would be longer than the change.
+
+## Merging
+
+Merge your own finished pull requests into `main` for the author, so they can test right away; don't wait to be asked.
+First: the tests pass, you have reviewed the diff, and there are no conflicts. Then say what merged and whether
+`ink serve` needs a restart. Ask first only when it could lose their work or un-approve finished posts, or when they said to hold it.
 
 ## Commands
 
