@@ -44,8 +44,8 @@ def _has_ffmpeg():
 @pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg is not installed")
 def test_a_real_reel_is_a_clean_vertical_video(tmp_path):
     out = tmp_path / "slides"
-    files = reel.render_reel("On beginning", _beats("Start small.", "Then go on."), out, "midnight",
-                             pace="quick", emphasis=1, cover=1)
+    files = reel.render_reel(reel.pages("On beginning", _beats("Start small.", "Then go on."), "x.y.", emphasis=1), out,
+                             "midnight", {"text": {"align": "center"}, "title": {"y": 60}}, pace="quick", cover=1)
     assert files == [out / "01.png", out / "reel.mp4"] == sorted(out.iterdir())
     probe = Path(reel.find_ffmpeg()).with_name("ffprobe.exe" if reel.find_ffmpeg().lower().endswith("exe")
                                                else "ffprobe")
@@ -61,7 +61,9 @@ def test_a_real_reel_is_a_clean_vertical_video(tmp_path):
 
     before = data
     with pytest.raises(ValueError, match="screen 2"):
-        reel.render_reel("T", _beats("Fine.", "word " * 300), out)
+        reel.render_reel(reel.pages("T", _beats("Fine.", "word " * 300)), out)
+    with pytest.raises(ValueError, match="the title runs off the edge of screen 1"):
+        reel.render_reel(reel.pages("T", _beats("Fine.")), out, look={"title": {"y": -280}})
     assert files[1].read_bytes() == before and sorted(out.iterdir()) == files
 
 
@@ -69,8 +71,10 @@ def test_a_real_reel_is_a_clean_vertical_video(tmp_path):
 def drawn(fakes, monkeypatch):
     calls = []
 
-    def render_reel(title, beats, out_dir, template="ivory", signature="", signature_image=None, **options):
-        calls.append({"beats": [[u["text"] for u in b] for b in beats], "template": template, **options})
+    def render_reel(screens, out_dir, template="ivory", look=None, **options):
+        big = [i for i, s in enumerate(screens) if s["emphasis"]]
+        calls.append({"beats": [[u["text"] for u in s["units"]] for s in screens], "template": template,
+                      **({"look": look} if look else {}), **({"emphasis": big[0]} if big else {}), **options})
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "01.png").write_bytes(b"cover")
         (out_dir / "reel.mp4").write_bytes(b"0123456789")
@@ -139,6 +143,24 @@ def test_reels_over_the_api_and_into_the_vault(drawn, root):
         item = c.post("/api/jobs/any-text-reel/approve").json()
         assert item["video"] == "reel.mp4" and item["content_type"] == "post.reel.text"
         assert c.get(f"/api/vault/{item['id']}/video").content == b"0123456789"
+
+
+def test_a_reel_is_arranged_as_a_whole_and_previewed_unsaved(drawn, root):
+    job = _make(root)
+    jobs.run_job(job, cfg())
+    before = (job / "job.json").read_bytes()
+    seen = jobs.preview(job, cfg(signature="x.y."), title="New", look_changes={"0": {"title": {"hide": True}}},
+                        reel_options={"emphasis": 1}, slide_text={"0": "Mine"})
+    assert [p["emphasis"] for p in seen["pages"]] == [False, True, False]
+    assert seen["pages"][0]["title"] == "New" and seen["slide_texts"] == ["Mine", "line two", "line three"]
+    assert ["signature" in p for p in seen["pages"]] == [False, False, True]
+    assert (job / "job.json").read_bytes() == before
+
+    jobs.request_changes(job, look_changes={"0": {"title": {"hide": True}}})
+    assert jobs.run_job(job, cfg())["ran"] == ["slides"] and drawn[-1]["look"] == {"title": {"hide": True}}
+    for bad in ({"1": {}}, {"0": {"number": {"hide": True}}}):
+        with pytest.raises(ValueError):
+            jobs.request_changes(job, look_changes=bad)
 
 
 def test_only_a_reel_takes_reel_settings(fakes, root):

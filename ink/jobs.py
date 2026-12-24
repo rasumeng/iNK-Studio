@@ -1,5 +1,6 @@
 """Job folders: one poem or quote card per folder, each stage rerun only when its inputs change."""
 
+import base64
 import hashlib
 import json
 import os
@@ -8,7 +9,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, extras, llm, poem, reel, render
+from ink import card, extras, llm, look, poem, reel, render
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
@@ -24,11 +25,13 @@ OUTPUTS = {
 DESIGN_FILES = [PKG / "render.py", PKG / "templates" / "ivory.html"]
 CARD_FILES = [PKG / "card.py"]  # only cards depend on it, so carousels keep their hashes
 REEL_FILES = [PKG / "reel.py", PKG / "templates" / "reel.html"]
+LOOK_FILES = [PKG / "look.py", PKG / "templates" / "look.js"]  # only posts the author arranged depend on them
 SONGS = PKG / "data" / "songs.json"
 SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 CAROUSEL, SINGLE, REEL = "post.carousel.text", "post.single", "post.reel.text"
 TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight"), REEL: ("ivory", "midnight")}
+PAPERS = ("ivory", "midnight")  # what the author can switch any post to while editing
 MAX_CARD = 400
 
 
@@ -266,7 +269,14 @@ def is_reel(job):
 def _design_files(data):
     if _is_reel(data):
         return REEL_FILES
-    return DESIGN_FILES + (CARD_FILES if _is_card(data) else [])
+    return DESIGN_FILES + (CARD_FILES if _is_card(data) else []) + (CARD_FILES + LOOK_FILES if _arranged(data) else [])
+
+
+def _arranged(data):
+    """True when the author changed the look, so ink/look.py draws the post instead of the standard page."""
+    if _is_reel(data):
+        return False  # ink/reel.py draws every reel, arranged or not
+    return bool(data.get("look")) or (not _is_card(data) and data.get("template", "ivory") != "ivory")
 
 
 def _asks_line(data):
@@ -291,8 +301,8 @@ def _hashes(job, data, config):
             **_set(data, "slide_text"),
             "image": _file_sha(sig_img) if sig_img else None,
             "design": [_file_sha(p) for p in _design_files(data)],
-            **(_set(data, "template") if _is_card(data) else {}),
-            **(_set(data, "template", "reel") if _is_reel(data) else {}),
+            **(_set(data, "template") if _is_card(data) or _is_reel(data) or _arranged(data) else {}),
+            **_set(data, "look", "reel"),
         }) if storyboard else None,
         "caption": _json_hash({"number": data["number"], "title": data["title"],
                                "quote": analysis["quote"], "signature": sig,
@@ -315,8 +325,8 @@ def _retry(job, data, stage):
     """True when the model failed last time and asking again cannot undo the author's own edits."""
     if not data["done"][stage].get("retry"):
         return False
-    if stage == "storyboard" and data.get("slide_text"):
-        return False  # new breaks would no longer line up with the retyped slides
+    if stage == "storyboard" and (data.get("slide_text") or set(data.get("look") or {}) - {"0"}):
+        return False  # new breaks would no longer line up with the slides the author retyped or arranged
     return _file_sha(Path(job) / OUTPUTS[stage]) == data["written"].get(OUTPUTS[stage])
 
 
@@ -411,12 +421,16 @@ def run_job(job, config, on_stage=None):
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
             slides = final_slides(storyboard, data)
-            if _is_card(data):
+            if _arranged(data):
+                look.render_look(_pages(data, slides, config), job / "slides", data.get("look"),
+                                 data.get("template", "ivory"), single=_is_card(data))
+            elif _is_card(data):
                 units = [u for slide in slides for u in slide]
                 card.render_card(units, job / "slides", data["template"], sig, sig_img)
             elif _is_reel(data):
-                reel.render_reel(data["title"], slides, job / "slides", data["template"], sig, sig_img,
-                                 **data.get("reel", {}))
+                options = {k: v for k, v in data.get("reel", {}).items() if k != "emphasis"}  # it is in the pages
+                reel.render_reel(_pages(data, slides, config), job / "slides", data["template"],
+                                 (data.get("look") or {}).get("0"), **options)
             else:
                 render.render_slides(data["title"], slides, job / "slides",
                                      signature=sig, signature_image=sig_img)
@@ -502,17 +516,58 @@ def _reel_options(options, count):
     return {**options, **({"pauses": sorted(set(pauses))} if "pauses" in options else {})}
 
 
-def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-                    slide_text=None, template=None, reel_options=None):
-    """Record the author's changes and return the request as logged in job.json.
+def _pages(data, slides, config):
+    """What the page templates draw, one entry per image or per screen of a reel."""
+    image = _signature_image(config)
+    uri = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode() if image else ""
+    signature = config.get("signature", "")
+    if _is_reel(data):
+        return reel.pages(data["title"], slides, signature, uri, data.get("reel", {}).get("emphasis"))
+    return look.pages(data["title"], slides, signature, uri, single=_is_card(data))
+
+
+def preview(job, config, **changes):
+    """What the editor draws while the author is still editing: the same pages the renderer would get. Saves nothing."""
+    job = Path(job)
+    data = read_job(job)
+    if changes:
+        _apply(job, data, **changes)
+    storyboard = _read_json(job, "storyboard.json")
+    if "breaks" in changes:
+        analysis = _read_json(job, "analysis.json")
+        storyboard = {"slides": _group(analysis["units"], data["breaks"], analysis["verse"])}
+    slides = final_slides(storyboard, data)
+    return {"pages": _pages(data, slides, config), "single": _is_card(data),
+            "slide_texts": [units_text(s) for s in slides],
+            "template": data.get("template", "ivory"), "look": data.get("look") or {},
+            "styles": reel.STYLES if _is_reel(data) else look.STYLES}
+
+
+def request_changes(job, **changes):
+    """Record the author's changes and return the request as logged in job.json."""
+    job = Path(job)
+    data = read_job(job)
+    request = _apply(job, data, **changes)
+    if not request:
+        raise ValueError("there is nothing to change")
+    data.setdefault("requests", []).append(request)
+    data["approved"] = False
+    _save(job, data)
+    return request
+
+
+def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
+           slide_text=None, template=None, look_changes=None, reel_options=None):
+    """Check the author's changes and put them in data. Returns what changed.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
     that text is used exactly as typed and only redraws the slides. Everything the studio does on its
     own still keeps the poem's words.
 
+    look_changes is {image index: look}, with 0 the cover (or the card); {} puts a slide back to the standard look.
+    A reel has one look, 0, for all its screens.
+
     reel_options may set a reel's pace, and by screen number (from 0) its pauses, emphasis and cover."""
-    job = Path(job)
-    data = read_job(job)
     single = _is_card(data)
     if single and (breaks is not None or reset_breaks or note is not None):
         raise ValueError("a card has no slide breaks to change")
@@ -523,10 +578,8 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
         raise ValueError("only a reel has a pace, pauses, emphasis and a cover")
     request = {}
     if template is not None:
-        if not single and not a_reel:
-            raise ValueError("only a card or a reel can change its paper")
-        if template not in TEMPLATES[SINGLE]:
-            raise ValueError(f"template must be one of: {', '.join(TEMPLATES[SINGLE])}")
+        if template not in PAPERS:
+            raise ValueError(f"template must be one of: {', '.join(PAPERS)}")
         data["template"] = request["template"] = template
     if title is not None:
         title = " ".join(title.split())
@@ -560,6 +613,9 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
     if moved and data.get("reel"):
         data["reel"] = _set(data["reel"], "pace")  # the rest names screens by number, and those just moved
         request["reel"] = "pauses, emphasis and cover cleared because the breaks moved"
+    if moved and set(data.get("look") or {}) - {"0"}:
+        data["look"] = {k: v for k, v in data["look"].items() if k == "0"}  # the cover does not move
+        request["look"] = "cleared after the cover because the breaks moved"
     if reel_options:
         if moved:
             raise ValueError("move the breaks and change the reel in two separate requests")
@@ -587,11 +643,19 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
         request["slide_text"] = {str(int(k)): v for k, v in slide_text.items()}
         if not edits:
             data.pop("slide_text")
-    if not request:
-        raise ValueError("there is nothing to change")
-    data.setdefault("requests", []).append(request)
-    data["approved"] = False
-    _save(job, data)
+    if look_changes:
+        if moved and set(map(str, look_changes)) - {"0"}:
+            raise ValueError("move the breaks and arrange slides in two separate requests")
+        count = 1 if single or a_reel else len(_read_json(job, "storyboard.json")["slides"]) + 1
+        looks = dict(data.get("look") or {})
+        for key, elements in look_changes.items():
+            if not (str(key).isdigit() and int(key) < count):
+                raise ValueError(f"there is no slide {key}")
+            looks[str(int(key))] = look.clean(elements, reel.LOOK_FIELDS if a_reel else look.FIELDS)
+        data["look"] = {k: v for k, v in looks.items() if v}
+        request["look"] = {str(int(k)): looks[str(int(k))] for k in look_changes}
+    if not data.get("look"):
+        data.pop("look", None)
     return request
 
 

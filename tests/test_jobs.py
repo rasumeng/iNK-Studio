@@ -628,8 +628,6 @@ def test_card_changes(fakes, root):
             jobs.request_changes(job, **bad)
     with pytest.raises(ValueError, match="the card is longer than 400"):
         jobs.request_changes(job, slide_text={"0": "x" * 401})
-    with pytest.raises(ValueError, match="only a card"):
-        jobs.request_changes(make(root), template="ivory")
 
 
 @pytest.mark.parametrize("kw", [{"content_type": "post.reel"}, {"template": "midnight"},

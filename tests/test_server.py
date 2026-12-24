@@ -307,3 +307,26 @@ def test_make_a_card(client, monkeypatch):
                 {"template": "neon"}):
         r = client.post("/api/jobs", json={"text": "A line.\n", "title": "Bad", **single, **bad})
         assert r.status_code == 400
+
+
+def test_preview_and_arrange(client, monkeypatch):
+    from ink import look
+
+    def render_look(pages, out_dir, look=None, template="ivory", single=False):
+        (out_dir / "01.png").write_bytes(b"arranged")
+
+    monkeypatch.setattr(look, "render_look", render_look)
+    slug = finished(client, text="The quiet mirror keeps what I forgot.\nTwo lines.\n", title="Plain")["slug"]
+    url = f"/api/jobs/{slug}"
+    out = client.post(f"{url}/preview", json={"title": "Fresh", "look": {"0": {"text": {"y": 30}}}}).json()
+    assert out["pages"][0]["title"] == "Fresh" and out["look"] == {"0": {"text": {"y": 30}}}
+    assert client.get(url).json()["title"] == "Plain" and client.get(url).json()["look"] == {}
+    for bad in ({"look": []}, {"look": {"0": {"text": {"size": 9}}}}, {"title": ""}):
+        assert client.post(f"{url}/preview", json=bad).status_code == 400
+        assert client.post(f"{url}/changes", json=bad).status_code == 400
+    assert client.post(f"{url}/changes", json={"look": {"0": {"text": {"y": 30}}}}).status_code == 200
+    settle(client)
+    job = client.get(url).json()
+    assert job["look"] == {"0": {"text": {"y": 30}}} and job["state"] == "ready"
+    page = client.get("/template/slide.html")
+    assert "function drawSlide" in page.text and "function setSlide" in page.text

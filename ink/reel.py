@@ -3,7 +3,6 @@
 Chromium draws the frames and ffmpeg packs them. Only the frames of a fade are drawn; a still screen repeats one image.
 """
 
-import base64
 import os
 import shutil
 import subprocess
@@ -12,6 +11,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+from ink.look import FIELDS, SCRIPT
 from ink.render import FONTS_JS, strip_png
 
 TEMPLATE = Path(__file__).parent / "templates" / "reel.html"
@@ -23,6 +23,14 @@ LONGER_PAUSE = 1.5
 LAST_HOLD = 1.5
 MAX_SECONDS = 180
 FADE_IN, FADE_OUT = 15, 9  # frames
+STYLES = {"ivory": "", "midnight": """
+  html, body { background: #131315; }
+  .reel { background: radial-gradient(ellipse at 50% 45%, #1B1B1E 0%, #131315 75%); color: #ECE8DF; --em: #F0DFA8; }
+  .grain { opacity: 0.12; }
+  .text .sig-img { filter: invert(1); }
+"""}
+# One arrangement for the whole reel, so nothing jumps between screens.
+LOOK_FIELDS = {"title": {"x", "y", "size", "hide"}, **{k: FIELDS[k] for k in ("rule", "text", "signature")}}
 WINGET_EXE = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe"
 
 
@@ -60,16 +68,22 @@ def _encoder(path):
             "-bsf:v", "filter_units=remove_types=6", "-movflags", "+faststart", str(path)]
 
 
-def _frames(page, beats, counts, emphasis, sign):
+def pages(title, beats, signature="", sig_uri="", emphasis=None):
+    """What setSlide in reel.html draws, one entry per screen. Only the last one is signed."""
+    sign = {"signature": signature, "signatureImage": sig_uri}
+    return [{"kind": "reel", "title": title, "units": units, "emphasis": i == emphasis,
+             **(sign if i == len(beats) - 1 else {})} for i, units in enumerate(beats)]
+
+
+def _frames(page, screens, counts, look):
     """Yields (jpeg, repeats) in order."""
     def shot():
         return page.screenshot(type="jpeg", quality=95)
 
-    for i, (units, count) in enumerate(zip(beats, counts)):
-        last = i == len(beats) - 1
-        _show(page, i, units, emphasis, sign if last else {})
+    for i, (screen, count) in enumerate(zip(screens, counts)):
+        _show(page, i, screen, look)
         # The first screen is there from the first frame, and the last one stays until the end.
-        fade_in, fade_out = 0 if i == 0 else FADE_IN, 0 if last else FADE_OUT
+        fade_in, fade_out = 0 if i == 0 else FADE_IN, 0 if i == len(screens) - 1 else FADE_OUT
         for n in range(1, fade_in + 1):
             left = (1 - n / (fade_in + 1)) ** 2
             page.evaluate("([o, y]) => setFade(o, y)", [1 - left, 24 * left])
@@ -81,20 +95,19 @@ def _frames(page, beats, counts, emphasis, sign):
             yield shot(), 1
 
 
-def _show(page, i, units, emphasis, sign):
-    if not page.evaluate("d => setBeat(d)", {"units": units, "emphasis": i == emphasis, **sign}):
+def _show(page, i, screen, look):
+    page.evaluate("setFade(1, 0)")
+    if not page.evaluate("d => setSlide(d)", screen):
         raise ValueError(f"screen {i + 1} of the reel has too much text: split it or shorten it")
+    off = page.evaluate("([d, look]) => drawSlide(d, 0, look)", [screen, look])
+    if off:
+        raise ValueError(f"the {off[0]} runs off the edge of screen {i + 1}: move it or make it smaller")
 
 
-def render_reel(title: str, beats: list[list[dict]], out_dir: Path, template: str = "ivory", signature: str = "",
-                signature_image: Path | None = None, pace: str = "natural", pauses=(), emphasis: int | None = None,
-                cover: int = 0) -> list[Path]:
+def render_reel(screens: list[dict], out_dir: Path, template: str = "ivory", look: dict | None = None,
+                pace: str = "natural", pauses=(), cover: int = 0) -> list[Path]:
     """Writes 01.png (the cover) and reel.mp4. A failure leaves the old files as they were."""
-    counts = frame_counts(beats, pace, pauses)
-    sign = {"signature": signature}
-    if signature_image is not None:
-        sign["signatureImage"] = ("data:image/png;base64,"
-                                  + base64.b64encode(Path(signature_image).read_bytes()).decode())
+    counts = frame_counts([s["units"] for s in screens], pace, pauses)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
@@ -103,17 +116,19 @@ def render_reel(title: str, beats: list[list[dict]], out_dir: Path, template: st
         try:
             page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
             page.goto(TEMPLATE.resolve().as_uri())
-            page.evaluate("d => setReel(d)", {"title": title, "template": template})
+            page.add_script_tag(path=str(SCRIPT))
+            if STYLES[template]:
+                page.add_style_tag(content=STYLES[template])
             missing = [f for f in page.evaluate(FONTS_JS) if "EB Garamond" in f]
             if missing:
                 raise RuntimeError(f"fonts did not load: {missing}")
-            cover = cover if cover < len(beats) else 0  # the text got shorter since the cover was chosen
-            _show(page, cover, beats[cover], emphasis, sign if cover == len(beats) - 1 else {})
+            cover = cover if cover < len(screens) else 0  # the text got shorter since the cover was chosen
+            _show(page, cover, screens[cover], look)
             image = strip_png(page.screenshot(type="png"))
             with log.open("wb") as err:
                 encoder = subprocess.Popen(_encoder(video), stdin=subprocess.PIPE, stderr=err)
                 try:
-                    for jpeg, repeats in _frames(page, beats, counts, emphasis, sign):
+                    for jpeg, repeats in _frames(page, screens, counts, look):
                         for _ in range(repeats):
                             encoder.stdin.write(jpeg)
                     encoder.stdin.close()
