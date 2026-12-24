@@ -23,6 +23,7 @@
   .picture .back { inset: -60px; width: 1200px; height: 2040px; object-fit: cover; filter: blur(40px) brightness(0.7); }
   .picture .front { left: 0; top: 280px; width: 1080px; height: 700px; object-fit: contain; }
   .picture .front.tall { top: 0; height: 1920px; object-fit: cover; }
+  .moving { width: 1080px; height: 1920px; object-fit: cover; background: #111; }
   .card { background: #F7F3EA; color: #1C1A17; text-align: center; font: 500 112px/1.12 "EB Garamond", serif; }
   .card div { position: absolute; left: 110px; right: 110px; top: 270px; height: 978px; display: flex;
     flex-direction: column; justify-content: center; }
@@ -36,6 +37,7 @@
 <body>
 <div class="frame">
   <div class="show picture" id="picture" hidden><img class="back" alt=""><img class="front" alt=""></div>
+  <video class="show moving" id="moving" muted playsinline hidden></video>
   <p class="caption" id="caption"></p>
   <div class="show card" id="card" hidden><div><b></b><span></span></div></div>
 </div>
@@ -56,6 +58,10 @@
     const picture = document.getElementById("picture"), card = document.getElementById("card");
     picture.hidden = show?.kind !== "picture";
     card.hidden = show?.kind !== "card";
+    const moving = document.getElementById("moving");
+    moving.hidden = show?.kind !== "clip";
+    if (moving.hidden) moving.pause();
+    else if (moving.getAttribute("src") !== url) moving.src = url;
     if (!card.hidden) {
       card.classList.toggle("dark", style === "punchy");
       card.querySelector("b").textContent = show.mark;
@@ -68,6 +74,14 @@
     try { await Promise.all([back.decode(), front.decode()]); } catch { return false; }
     front.classList.toggle("tall", front.naturalHeight > front.naturalWidth * 1.2);
     return true;
+  }
+  // The preview only: put the clip on screen at this many seconds from its start, moving or still.
+  function playClip(at, playing) {
+    const moving = document.getElementById("moving");
+    if (moving.hidden) return;
+    if (Math.abs(moving.currentTime - at) > 0.3) moving.currentTime = at;
+    if (!playing) moving.pause();
+    else if (moving.paused && !moving.ended) moving.play().catch(() => {});
   }
 </script>
 </body>

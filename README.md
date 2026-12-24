@@ -40,6 +40,8 @@ winget install Gyan.FFmpeg
 (this needs the `[voice]` install), works out what kind of video it is, and suggests a style and cuts. You can switch
 off any cut, correct the captions and try another style before it makes the reel. Your original is never changed. You can also show a card or your own picture for a few
 seconds at any word; when you say a list ("First, … Second, …"), it suggests a card for each point.
+To search free pictures and clips too, make a free [Pixabay](https://pixabay.com/api/docs/) account and run `ink pixabay`
+once. It asks for your key and saves it in `config.json`. Only your search words go to Pixabay.
 
 **Generated reels** put your words over moving pictures drawn by code: rain, stars, a sunrise, bright type, a paper map or
 a soft drift. Say what it should feel like, and the model (or simple rules) plans a picture and a movement for each line.
@@ -105,7 +107,7 @@ Optional, in `config.json` next to this file (gitignored):
 
 ```json
 {"signature": "", "signature_image": "signature.png", "model": "qwen3.5:4b", "jobs_dir": "C:/somewhere/else",
- "vault_dir": "C:/somewhere/ink-vault"}
+ "vault_dir": "C:/somewhere/ink-vault", "pixabay_key": ""}
 ```
 
 ## Fonts

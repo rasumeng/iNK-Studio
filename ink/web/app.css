@@ -717,7 +717,20 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 .clip-show-row > :first-child:not(b), .clip-show-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .clip-show-row b { color: var(--accent); font: 28px var(--serif); min-width: 1em; }
 .clip-jump { min-height: 44px; text-align: left; background: transparent; border: none; padding: 0; cursor: pointer; }
-.clip-jump img { width: 44px; height: 56px; object-fit: cover; border-radius: 5px; }
+.stock-open { width: min(98vw, 540px); padding: 12px; max-height: 98dvh; }
+.stock-open .scene-stack, .stock-panel { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; }
+.stock-open .scene-stack { display: flex; flex-direction: column; align-items: stretch; max-height: calc(98dvh - 24px); }
+.stock-open .scene-stack > :not(.stock-panel) { flex: none; }
+.stock-open .stock-panel { flex: 0 1 auto; min-height: 0; grid-template-rows: auto auto auto minmax(0,1fr); }
+.stock-panel[hidden], .clip-shows [hidden] { display: none; }
+.stock-panel select { min-width: 0; min-height: 44px; }
+.stock-scroll { overflow: auto; padding: 6px; }
+.stock-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.stock-grid button.chip { position: relative; padding: 0; border-radius: 6px; }
+.stock-grid img { display: block; width: 100%; aspect-ratio: 1.3; object-fit: cover; border-radius: inherit; }
+.stock-grid small { position: absolute; bottom: 2px; right: 2px; background: #111; color: white; padding: 3px; }
+.stock-grid [aria-pressed=true] { box-shadow: 0 0 0 3px var(--accent); }
+.clip-jump video, .clip-jump img { width: 44px; height: 56px; object-fit: cover; border-radius: 5px; }
 .clip-jump small { display: block; color: var(--muted); font: 13px var(--sans); }
 .clip-actions { display: flex; flex-wrap: wrap; order: 1; }
 .clip-actions:has(> p:empty + [hidden]:last-child) { display: none; }

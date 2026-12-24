@@ -91,6 +91,7 @@ function clipPlayer(base, fps, onTime) {
     }
     const label = clipTime(time) + " / " + clipTime(total);
     if (clock.textContent !== label) clock.textContent = label;
+    if (show?.kind === "clip") frame.contentWindow?.playClip?.(time - show.start, !video.paused);
     const line = film.captions.find(c => c.times[0] <= time && time < c.end);
     const now = line && film.style === "punchy" ? line.times.findLastIndex(t => t <= time) : -1;
     if (line === lastLine && now === lastWord) return;
@@ -111,6 +112,7 @@ function clipPlayer(base, fps, onTime) {
   function pause() {
     cancelAnimationFrame(raf);
     video.pause();
+    if (lastShow?.kind === "clip") frame.contentWindow?.playClip?.(+bar.value - lastShow.start, false);
     play.textContent = "Play";
   }
   function tick() {
@@ -193,7 +195,9 @@ function clipShows(clip, changes, preview, player, base, signal) {
     el("p", { class: "muted", text: "Show a full-screen card or picture for a few seconds while your voice goes on." }),
     ideas, where, el("div", { class: "btns" }, card, picture), list, dialog);
   let film, upload;
+  let search;
   function cancel() {
+    search?.abort();
     upload?.abort();
     dialog.close();
   }
@@ -217,17 +221,90 @@ function clipShows(clip, changes, preview, player, base, signal) {
       required: true, value: item?.seconds ?? 3 });
     const status = el("p", { role: "alert" });
     const apply = el("button", { class: "btn", text: item ? "Apply" : "Add" });
+    let selected, query;
+    const own = el("label", { class: "field" }, item ? "Choose another picture" : "Choose a picture", file);
+    const words = el("input", { class: "text", maxlength: 100, "aria-label": "Search words", placeholder: "Search words" });
+    const type = el("select", { "aria-label": "Look for" }, el("option", { value: "picture", text: "Pictures" }),
+      el("option", { value: "clip", text: "Clips" }));
+    const grid = el("div", { class: "stock-grid" });
+    const more = sceneButton("More", () => find(query.page + 1));
+    more.hidden = true;
+    const go = sceneButton("Search", () => find(1));
+    words.onkeydown = event => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        go.click();
+      }
+    };
+    const panel = el("div", { class: "stock-panel", hidden: true }, clip.stock ? [
+      words, el("div", { class: "btns" }, type, go),
+      el("p", { class: "muted" }, "Free from ", el("a", { href: "https://pixabay.com", target: "_blank", rel: "noopener", text: "Pixabay" }),
+        ". Your search words go to Pixabay. Nothing else does."),
+      el("div", { class: "stock-scroll" }, grid, more)
+    ] : "To search free pictures, run “ink pixabay” on your laptop once, then restart “ink serve”.");
+    function mode(stock) {
+      if (upload && !upload.signal.aborted) return;
+      search?.abort();
+      own.hidden = file.disabled = stock;
+      panel.hidden = !stock;
+      dialog.classList.toggle("stock-open", stock);
+      status.textContent = "";
+      apply.disabled = stock && !selected;
+      if (stock && clip.stock) words.focus();
+    }
+    async function find(page) {
+      if (!words.value.trim()) {
+        status.textContent = "Enter some search words.";
+        return words.focus();
+      }
+      if (page === 1) {
+        query = { kind: type.value, words: words.value.trim() };
+        selected = null;
+        grid.replaceChildren();
+        more.hidden = true;
+      }
+      const request = search = new AbortController();
+      go.disabled = more.disabled = apply.disabled = true;
+      status.textContent = "Searching...";
+      try {
+        const result = await api("/api/stock/search", { json: { ...query, page }, signal: request.signal });
+        if (request.signal.aborted) return;
+        query.page = page;
+        status.textContent = result.hits.length ? "" : "No matches. Try other words.";
+        for (const hit of result.hits) {
+          const button = sceneButton("", () => {
+            selected = hit;
+            for (const child of grid.children) child.setAttribute("aria-pressed", String(child === button));
+            seconds.value = hit.kind === "clip" ? Math.min(3, hit.seconds) : 3;
+            apply.disabled = go.disabled;
+          });
+          button.setAttribute("aria-pressed", "false");
+          button.append(el("img", { src: hit.preview, alt: hit.alt, loading: "lazy", referrerpolicy: "no-referrer" }));
+          if (hit.kind === "clip") button.append(el("small", { text: hit.seconds + " s" }));
+          grid.append(button);
+        }
+        more.hidden = !result.more;
+      } catch (err) {
+        if (!request.signal.aborted) status.textContent = err.message;
+      } finally {
+        go.disabled = more.disabled = false;
+        apply.disabled = !panel.hidden && !selected;
+      }
+    }
+    dialog.classList.remove("stock-open");
     dialog.replaceChildren(el("form", { class: "scene-stack", onsubmit: submit },
       el("h2", { class: "title", id: "show-title", text: title }),
       kind === "card" ? [el("label", { class: "field" }, "Card text", text),
         el("label", { class: "field" }, "Number (optional)", mark)] :
-        el("label", { class: "field" }, item ? "Choose another picture" : "Choose a picture", file),
+        [el("div", { class: "btns" }, sceneButton("Your own", () => mode(false)),
+          sceneButton("Search free ones", () => mode(true))), own, panel],
       el("label", { class: "field" }, "Seconds (1 to 8)", seconds), status,
       el("div", { class: "btns" }, sceneButton("Cancel", cancel), apply)));
     dialog.showModal();
 
     async function submit(event) {
       event.preventDefault();
+      if (apply.disabled) return;
       const show = { kind, at, seconds: +seconds.value };
       if (kind === "card") {
         if (!text.value.trim()) {
@@ -236,7 +313,28 @@ function clipShows(clip, changes, preview, player, base, signal) {
         }
         show.text = text.value.trim().replace(/\s+/g, " ");
         show.mark = mark.value.trim();
+      } else if (!panel.hidden) {
+        if (!selected || apply.disabled) return;
+        const request = upload = new AbortController();
+        const form = apply.form;
+        const controls = [...form.querySelectorAll("input, select, button")].filter(c => c.textContent !== "Cancel" && !c.disabled);
+        controls.forEach(c => c.disabled = true);
+        status.textContent = "Downloading...";
+        try {
+          const { kind, id } = selected;
+          const result = await api(base + "/stock", { json: { kind, id }, signal: request.signal });
+          if (request.signal.aborted) return;
+          show.kind = kind;
+          show.picture = result.picture;
+        } catch (err) {
+          if (!request.signal.aborted) status.textContent = err.message;
+          return;
+        } finally {
+          controls.forEach(c => c.disabled = false);
+          if (upload === request) upload = null;
+        }
       } else if (file.files.length) {
+        show.kind = "picture";
         const image = file.files[0];
         if (image.size > 20000000 || !file.accept.split(",").includes(image.type)) {
           status.textContent = "Choose a JPEG, PNG or WebP up to 20 MB.";
@@ -298,7 +396,7 @@ function clipShows(clip, changes, preview, player, base, signal) {
       const jump = sceneButton("", () => player.jump(show.start));
       jump.className = "clip-jump";
       jump.disabled = !show;
-      jump.append(item.picture ? el("img", { src: pictures + "/" + enc(item.picture), alt: "Picture" }) :
+      jump.append(item.picture ? el(item.kind === "clip" ? "video" : "img", { muted: true, preload: "metadata", playsinline: true, src: pictures + "/" + enc(item.picture), alt: "Picture" }) :
         el("span", { text: [item.mark, item.text].filter(Boolean).join(" ") }), el("small", { text: timing }));
       list.prepend(el("div", { class: "clip-show-row" }, jump,
         sceneButton("Edit", () => open(item.kind, item.at, item)),

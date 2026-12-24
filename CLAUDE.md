@@ -48,6 +48,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   stops there until the author presses Make. `shows` are the cards and pictures the author put over it (in `pictures/`);
   only suggested from a spoken list, never added on their own. `source.video` and `base.mp4` stay in the job folder; the vault gets only the
   finished reel. Editing these two files un-approves finished edited reels
+- `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches. Only the search words leave the
+  laptop, the key stays in `config.json` (never in a log, error or answer), and the page each came from is saved with the post
 - `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)
 - `ink/speak.py`: computer voices that read a generated reel (Pocket TTS, same install). Check a voice's own licence before
   adding it: some are non-commercial (`paid: False`)

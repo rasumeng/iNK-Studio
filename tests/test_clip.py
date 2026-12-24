@@ -7,7 +7,7 @@ from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
 from test_reel import _has_ffmpeg
 from test_server import client, settle  # noqa: F401  (fixture)
 
-from ink import clip, jobs, llm, reel, vault, voice
+from ink import cli, clip, jobs, llm, reel, stock, vault, voice
 
 SAID = "So um, here is is my tip. Plant them deep. I went I went home. Very very happy."
 # One word every 0.4 seconds, with a 2-second silence before "Plant" (word 7).
@@ -24,6 +24,12 @@ def test_cuts_are_pauses_fillers_and_restarts_but_not_meant_repeats():
     assert clip.find_cuts(HEARD, 12.0, "scenes") == []
     # the same moment has the same id in every style, so a cut the author refused stays refused
     assert {c["id"] for c in clip.find_cuts(HEARD, 12.0, "story")} <= {c["id"] for c in cuts}
+
+
+def test_a_word_said_twice_on_purpose_stays():
+    said = "I know you, you know me. How calm do you have to be to be happy? And and I went."
+    heard = {"words": [[w, i * 0.4] for i, w in enumerate(said.split())], "quiet": []}
+    assert [c["text"] for c in clip.find_cuts(heard, 9, "clean")] == ["And"]
 
 
 def test_captions_follow_the_edited_clock():
@@ -209,8 +215,11 @@ def test_a_real_edit_is_cut_to_the_frame_and_carries_no_metadata(tmp_path, monke
              "seconds": info["seconds"]}
     (tmp_path / "pictures").mkdir()
     clip._ffmpeg("-f", "lavfi", "-i", "color=red:size=200x400", "-frames:v", 1, tmp_path / "pictures" / "red.png")
+    clip._ffmpeg("-f", "lavfi", "-i", "color=lime:size=320x240:duration=2:rate=25", tmp_path / "film.mp4")
+    clip.make_insert(tmp_path / "film.mp4", tmp_path / "pictures" / "green.mp4")
     film = clip.plan(heard, {"shows": [
         {"kind": "picture", "at": 0.5, "seconds": 0.8, "picture": "red.png"},
+        {"kind": "clip", "at": 0.9, "seconds": 0.5, "picture": "green.mp4"},
         {"kind": "card", "at": 3.0, "seconds": 1, "text": "Bye", "mark": ""}]})
     clip.render(base, film, True, tmp_path / "slides")
     video = tmp_path / "slides" / "reel.mp4"
@@ -228,13 +237,80 @@ def test_a_real_edit_is_cut_to_the_frame_and_carries_no_metadata(tmp_path, monke
     def corner(at):  # the average colour of the top left, where no caption is
         return tuple(clip._ffmpeg("-ss", at, "-i", video, "-frames:v", 1, "-vf", "crop=100:100:0:0,scale=1:1",
                                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-"))
-    picture, card = film["shows"]
-    red, paper = corner(picture["start"] + 0.3), corner(card["start"] + 0.2)
+    picture, moving, card = film["shows"]
+    red, green, paper = (corner(s["start"] + 0.2) for s in (picture, moving, card))
+    assert green[1] > 200 and green[0] < 60
     assert red[0] > 200 and red[1] < 60 and max(paper) < 60  # punchy cards are dark
     (tmp_path / "pictures" / "red.png").write_bytes(b"broken")
     with pytest.raises(RuntimeError, match="could not be opened"):
         clip.render(base, film, True, tmp_path / "slides")
     assert video.is_file()
+
+
+CDN = "https://cdn.pixabay.com/"
+FOUND = {"totalHits": 30, "hits": [
+    {"id": 7, "pageURL": "https://pixabay.com/photos/x-7/", "tags": "rain", "largeImageURL": CDN + "7.png",
+     "webformatURL": CDN + "7_640.png"},
+    {"id": 8, "pageURL": "p", "tags": "", "largeImageURL": "https://elsewhere.test/8.png", "webformatURL": CDN + "8.png"}]}
+
+
+@pytest.fixture
+def pixabay(monkeypatch):
+    asked = []
+
+    def get(url, limit):
+        asked.append(url)
+        return json.dumps(FOUND).encode() if url.startswith("https://pixabay.com/api/") else b"\x89PNG\r\n\x1a\n free"
+    monkeypatch.setattr(stock, "_get", get)
+    monkeypatch.setattr(stock, "_answers", {})
+    monkeypatch.setattr(stock, "_hits", {})
+    return asked
+
+
+def test_a_free_picture_is_searched_picked_and_its_page_saved(studio, root, pixabay):
+    from fastapi.testclient import TestClient
+
+    from ink.server import create_app
+    token = "t" * 43
+    app = create_app(cfg(pixabay_key="k3y"), token=token)
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
+        client.worker = app.state.worker
+        slug = client.post("/api/clips?title=Rain", content=b"a video").json()["slug"]
+        settle(client)
+        url = f"/api/jobs/{slug}"
+        assert client.post(f"{url}/stock", json={"kind": "picture", "id": 7}).status_code == 400  # nothing searched yet
+        ask = {"kind": "picture", "words": "soft rain"}
+        found = client.post("/api/stock/search", json=ask).json()
+        assert [h["id"] for h in found["hits"]] == [7] and found["more"]  # only files Pixabay itself serves
+        assert "k3y" not in json.dumps(found) and "safesearch=true" in pixabay[0]
+        client.post("/api/stock/search", json=ask)
+        assert len(pixabay) == 1  # the same search is not sent twice
+        name = client.post(f"{url}/stock", json={"kind": "picture", "id": 7}).json()["picture"]
+        show = {"kind": "picture", "at": 2, "seconds": 3, "picture": name}
+        client.post(f"{url}/changes", json={"clip": {"shows": [show]}})
+        settle(client)
+        client.post(f"{url}/make")
+        settle(client)
+        item = client.post(f"{url}/approve").json()
+        assert item["sources"] == ["https://pixabay.com/photos/x-7/"]
+
+
+def test_a_refused_key_is_not_saved_or_shown(pixabay, monkeypatch, tmp_path, capsys):
+    import io
+    import urllib.error
+    monkeypatch.setattr(jobs, "ROOT", tmp_path)
+    monkeypatch.setattr("getpass.getpass", lambda prompt: "s3cret")
+    (tmp_path / "config.json").write_text('{"signature": "x"}')
+    works = stock._get
+
+    def refuse(url, limit):
+        raise urllib.error.HTTPError(url, 400, "no", {}, io.BytesIO())
+    monkeypatch.setattr(stock, "_get", refuse)
+    assert cli.main(["pixabay"]) == 1
+    assert "s3cret" not in "".join(capsys.readouterr()) and "s3cret" not in (tmp_path / "config.json").read_text()
+    monkeypatch.setattr(stock, "_get", works)
+    assert cli.main(["pixabay"]) == 0
+    assert json.loads((tmp_path / "config.json").read_text()) == {"signature": "x", "pixabay_key": "s3cret"}
 
 
 def test_only_real_videos_are_opened(tmp_path):

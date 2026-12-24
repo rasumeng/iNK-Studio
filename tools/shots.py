@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
@@ -60,6 +61,25 @@ def sample_clip(root, folder):
     return jobs.create_clip(root, video, "Tomato tips", "")
 
 
+def sample_stock(folder):
+    """Made-up search results, so no key and no internet are needed. The word "nothing" finds nothing."""
+    from ink import clip, stock
+
+    picture, film = Path(folder) / "stock.png", Path(folder) / "stock.mp4"
+    clip._ffmpeg("-f", "lavfi", "-i", "gradients=s=720x1280:c0=0x31506b:c1=0xc7d3d9", "-frames:v", 1, picture)
+    clip._ffmpeg("-f", "lavfi", "-i", "gradients=s=640x360:c0=0x7a3b2e:c1=0xe8c07d:duration=5:speed=0.05:rate=30", film)
+
+    def preview(n):
+        svg = f"<svg xmlns='http://www.w3.org/2000/svg' width='360' height='{640 if n % 3 else 480}'><rect width='100%' " \
+              f"height='100%' fill='hsl({n * 37 % 360} 35% 55%)'/></svg>"
+        return "data:image/svg+xml," + quote(svg)
+
+    stock.search = lambda key, kind, words, page=1: {"more": page < 2 and words != "nothing", "hits": [] if words == "nothing" else [
+        {"id": n + page * 100, "kind": kind, "preview": preview(n + page), "alt": "a made-up result",
+         "seconds": 5 if kind == "clip" else None} for n in range(24)]}
+    stock.fetch = lambda kind, hit: ((film if kind == "clip" else picture).read_bytes(), "https://pixabay.com/")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel} and {clip} become the sample jobs")
@@ -83,6 +103,9 @@ def main():
                                content_type=jobs.SINGLE)
         reel = jobs.create_job(root, TIPS, "Three small habits", "", {}, content_type=jobs.REEL)
         clip = sample_clip(root, tmp) if "{clip}" in a.route else None
+        if clip:
+            sample_stock(tmp)
+            config["pixabay_key"] = "made-up"
         for job in filter(None, (poem, card, reel, clip)):
             jobs.run_job(job, config)
 
