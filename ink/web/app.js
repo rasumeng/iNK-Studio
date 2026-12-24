@@ -993,7 +993,9 @@ function saveReel(id, voiced, recorded) {
     download.click();
   } });
   return el("div", { class: "types" },
-    el("p", { class: "muted", text: recorded ? "Save your edited video to your device." : voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
+    el("p", { class: "muted", text: recorded ? "Save your edited video to your device."
+      : voiced === "computer" ? "A computer voice is in the video, so turn on Instagram’s AI label when you post. You can add a quiet song under it."
+      : voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
     navigator.canShare && navigator.share ? save : download);
 }
 

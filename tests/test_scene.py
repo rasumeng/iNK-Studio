@@ -237,6 +237,50 @@ def test_generated_reels_over_the_api_and_into_the_vault(made, root):
         assert c.get(url + "/voice").status_code == 404
 
 
+def test_a_computer_voice_reads_the_text_and_reads_again_when_it_changes(made, root, monkeypatch):
+    read = []
+
+    def speaks(texts, who, path):
+        read.append((who, texts))
+        path.write_bytes(b"x" * 44 + b"\0" * 96000 * 8)
+
+    monkeypatch.setattr(jobs.speak, "read", speaks)
+    monkeypatch.setattr(jobs.speak, "installed", lambda: True)
+    with TestClient(server.create_app(cfg(), token=TOKEN)) as c:
+        c.headers["Authorization"] = f"Bearer {TOKEN}"
+        c.worker = c.app.state.worker
+        c.post("/api/jobs", json={"text": TEXT, "title": "Any Text", "content_type": jobs.SCENE})
+        settle(c)
+        url = "/api/jobs/any-text-scene"
+        assert [v["id"] for v in c.get("/api/scenes").json()["voices"]] == list(jobs.speak.VOICES)
+        assert c.post(url + "/speak", json={"voice": "../nobody"}).status_code == 400
+        made["heard"] = [(w, i / 2) for i, w in enumerate(TEXT.split())]
+        assert c.post(url + "/speak", json={"voice": "eponine"}).status_code == 200
+        settle(c)
+        assert read == [("eponine", LINES)]
+        assert c.get(url).json()["scene"]["voice"]["seconds"] == 8.0 and c.get(url).json()["scene"]["speaker"] == "eponine"
+
+        c.post(url + "/changes", json={"scene": {"lines": {"0": {"move": "closer"}}}})  # the reading still fits
+        settle(c)
+        assert len(read) == 1
+        c.post(url + "/changes", json={"slides": ["New words here.", *LINES[1:]]})
+        settle(c)
+        assert read[1:] == [("eponine", ["New words here.", *LINES[1:]])]
+        c.post(url + "/make")
+        settle(c)
+        assert made["films"][-1]["sound"] and c.post(url + "/approve").json()["voice"] == "computer"
+        assert len(read) == 2
+
+        monkeypatch.setattr(jobs.speak, "read", lambda *a: 1 / 0)  # it breaks: the reel goes on without a voice
+        c.post(url + "/speak", json={"voice": "azelma"})
+        settle(c)
+        view = c.get(url).json()
+        assert (view["state"], view["scene"]["voice"], view["scene"]["speaker"]) == ("planned", None, "azelma")
+        assert c.post(url + "/voice", content=b"\0" * 96000 * 8).status_code == 200  # the author's own takes over
+        settle(c)
+        assert c.get(url).json()["scene"]["speaker"] is None and c.get(url).json()["scene"]["voice"]
+
+
 def test_ink_new_scene(made, root, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_config", cfg)
     source = tmp_path / "words.txt"

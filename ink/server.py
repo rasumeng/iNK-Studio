@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, llm, poem, profile, reel, scene, vault, voice
+from ink import clip, jobs, llm, poem, profile, reel, scene, speak, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -36,7 +36,7 @@ STAGE_LABELS = {
     "analysis": "Checking spelling",
     "storyboard": "Choosing slide breaks",
     "plan": "Planning the scenes",
-    "voice": "Timing the words to your voice",
+    "voice": "Timing the words to the voice",
     "slides": "Rendering slides",
     "caption": "Writing the caption",
     "songs": "Picking songs",
@@ -236,6 +236,7 @@ def _scene_view(job, data, config):
             "lines": [{**line, "kept": str(i) in wanted.get("lines", {}), "at": film["lines"][i]["at"],
                        "seconds": round(ends[i] - film["lines"][i]["at"], 1)} for i, line in enumerate(lines)],
             "seconds": film["total"],
+            "speaker": data.get("speaker"),  # with no voice, the computer voice could not read it
             "voice": {"seconds": heard["seconds"], "matched": heard["matched"],
                       "poor": heard["matched"] is not None and heard["matched"] < voice.GOOD_MATCH} if heard else None}
 
@@ -488,7 +489,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def scenes():
         """The menu a generated reel is planned from."""
         return {"scenes": [{"id": k, "name": v[0], "fits": v[1]} for k, v in scene.SCENES.items()],
-                "moves": [{"id": k, "name": v[0]} for k, v in scene.MOVES.items()], "paces": list(scene.PACES)}
+                "moves": [{"id": k, "name": v[0]} for k, v in scene.MOVES.items()], "paces": list(scene.PACES),
+                "voices": [{"id": k, **v} for k, v in speak.VOICES.items()] if speak.installed() else []}
 
     @app.get("/api/clip-styles")
     def clip_styles():
@@ -550,6 +552,13 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def remove_voice(slug: str):
         return _recording(_idle(slug), None)
 
+    @app.post("/api/jobs/{slug}/speak")
+    def read_aloud(slug: str, payload: dict = Body(...)):
+        """A computer voice reads the text."""
+        if not isinstance(payload.get("voice"), str) or not speak.installed():
+            raise HTTPException(400, "that voice is not installed on the laptop")
+        return _recording(_idle(slug), None, payload["voice"])
+
     @app.get("/api/jobs/{slug}/voice")
     def get_voice(slug: str):
         path = _job(slug) / jobs.RECORDING
@@ -557,9 +566,9 @@ def create_app(config=None, run=None, token=None, pairing=None):
             raise HTTPException(404, "no recording")
         return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "private, no-cache"})
 
-    def _recording(job, sound):
+    def _recording(job, sound, speaker=None):
         try:
-            jobs.set_recording(job, sound)
+            jobs.set_recording(job, sound, speaker)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         worker.submit(job)

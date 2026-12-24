@@ -81,7 +81,8 @@ def add(job, config, today=None):
         "content_type": data.get("content_type", jobs.CAROUSEL),
         "template": data.get("template", "ivory"),
         **({"account": data["account"]} if data.get("account") else {}),
-        **({"voice": True} if (job / jobs.RECORDING).is_file() else {}),  # the video carries a reading
+        # The video carries a reading: the author's own, or a computer voice, which Instagram wants labelled as AI.
+        **({"voice": "computer" if data.get("speaker") else True} if (job / jobs.RECORDING).is_file() else {}),
         "slides": len(slides),
         "source_job": job.name,
         "fixes_applied": analysis.get("fixed", []),

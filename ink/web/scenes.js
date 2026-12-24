@@ -130,7 +130,7 @@ function scenePlayer(base) {
   } };
 }
 
-function sceneVoice(scene, send, player, report, mark) {
+function sceneVoice(scene, voices, send, speak, player, report, mark) {
   const controls = el("div", { class: "scene-stack" });
   const timer = el("output"), read = el("div", { class: "reading" });
   let stream, interval, disposed = false;
@@ -170,10 +170,26 @@ function sceneVoice(scene, send, player, report, mark) {
     file.value = "";
   } });
   controls.append(sceneButton("Record my voice", record));
+  const speaker = voices.find(v => v.id === scene.speaker);
+  const computer = voices.length ? el("div", { class: "scene-stack", role: "group", "aria-label": "Computer voice" },
+    el("p", { class: "muted", text: "Or let a computer voice read it. Instagram asks for its AI label on these." }),
+    el("div", { class: "btns" }, voices.map(v => {
+      const button = sceneButton(v.name, () => speak(v.id));
+      if (v === speaker) button.classList.add("on");
+      button.setAttribute("aria-pressed", String(v === speaker));
+      return button;
+    })),
+    voices.filter(v => !v.paid).map(v => el("p", { class: "muted",
+      text: v.name + "’s licence is non-commercial: don’t use it on posts that earn money." }))) : null;
   const node = el("section", { class: "card" }, el("h2", { class: "title", text: "Voice" }),
-    scene.voice && el("div", { class: "row" }, scene.voice.seconds + "s recorded", sceneButton("Remove recording", () => send(null))),
-    scene.voice?.poor && "This recording doesn’t seem to match your text.", controls,
-    el("label", { class: "field" }, "Choose a recording", file));
+    scene.voice && el("div", { class: "row" }, scene.voice.seconds.toFixed(1) + (speaker ? "s read by " + speaker.name : "s recorded"),
+      sceneButton(speaker ? "Remove voice" : "Remove recording", () => send(null))),
+    scene.voice?.poor && (speaker ? "Some words may not have been read clearly. Pick the voice again for a new reading."
+      : "This recording doesn’t seem to match your text."),
+    scene.speaker && !scene.voice && "The computer voice could not read this. Pick it again to retry, or shorten a long text.",
+    speaker && scene.voice && el("p", { class: "muted", text: "Pick " + speaker.name + " again for a new reading." }),
+    controls,
+    el("label", { class: "field" }, "Choose a recording", file), computer);
   return { node, dispose() { disposed = true; release(); } };
 }
 
@@ -295,7 +311,8 @@ async function sceneScreen(job, out, spelling, actions, title, caption, editing)
     pace.onclick = event => {
       if (event.target.closest("button")) { changes.pace = pace.dataset.value; update(); }
     };
-    const voice = sceneVoice(scene, body => submit(() => api(base + "/voice", body ? { method: "POST", body } : { method: "DELETE" })),
+    const voice = sceneVoice(scene, menu.voices, body => submit(() => api(base + "/voice", body ? { method: "POST", body } : { method: "DELETE" })),
+      id => submit(() => api(base + "/speak", { json: { voice: id } })),
       player, report, mark);
     root.dispose = () => { player.dispose(); voice.dispose(); };
     root.append(player.node);
@@ -306,7 +323,7 @@ async function sceneScreen(job, out, spelling, actions, title, caption, editing)
         row.picture.value = rows[0].picture.value;
         row.keep();
       })), ...rows.map(row => row.node), el("h2", { class: "title", text: "Pace" }),
-      pace, scene.voice && "Your voice sets the timing.", voice.node,
+      pace, scene.voice && "The voice sets the timing.", voice.node,
       el("p", { class: "muted", text: "Allow about 1½ seconds for each second of video." }),
       sceneButton("Make the reel", () => submit(() => api(base + "/make", { method: "POST" })), true),
       editing ? el("a", { href: link, text: "Back to the video" }) : null);

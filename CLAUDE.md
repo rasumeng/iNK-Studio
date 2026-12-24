@@ -13,7 +13,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   (default `~/ink-jobs`, outside the repo) and in gitignored `config.json`. Tests use text written for the tests.
 - **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
 - Songs are titles only. Never download or bundle audio. The only sound a reel may carry is a reading of its own text:
-  the author's recording, kept in the job folder as `voice.wav`, or the sound of the video they uploaded; the vault gets only the finished video. Spotify links are
+  the author's recording or a computer voice the author picked, kept in the job folder as `voice.wav`, or the sound of the
+  video they uploaded; the vault gets only the finished video. Spotify links are
   search links made on the phone; `songs.txt` stays titles only.
 - Accounts on the Profile page are labels only: no sign-in. Handles live in `<jobs>/profile.json` and leave the
   laptop only through the `/api/profile` endpoints, never in a job, vault or export.
@@ -47,6 +48,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   stops there until the author presses Make. `source.video` and `base.mp4` stay in the job folder; the vault gets only the
   finished reel. Editing these two files un-approves finished edited reels
 - `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)
+- `ink/speak.py`: computer voices that read a generated reel (Pocket TTS, same install). Check a voice's own licence before
+  adding it: some are non-commercial (`paid: False`)
 - `ink/look.py`, `ink/templates/look.js`: the author's arrangement of a slide (move, resize, align, hide, paper).
   `look.js` also runs in the editor's live preview (`/template/slide.html`), so preview and PNG match. Only arranged
   posts are hashed with these files
