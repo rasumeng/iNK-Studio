@@ -197,7 +197,22 @@ def update_options(job, model=None, fixes=None):
         data["model"] = model
     if fixes:
         data["fixes"].update(fixes)
+        _fix_own_text(data, fixes)
     _save(job, data)
+
+
+def _fix_own_text(data, fixes):
+    """A spelling answer also reaches the slides the author typed, which no longer follow the original text."""
+    def fix(text):
+        for word, right in fixes.items():
+            text = re.sub(rf"\b{re.escape(word)}\b", lambda m: m[0] if m[0].lower() == right.lower()
+                          else poem._match_case(m[0], right), text, flags=re.IGNORECASE)
+        return text
+
+    if data.get("own_slides"):
+        data["own_slides"] = [fix(t) for t in data["own_slides"]]
+    if data.get("slide_text"):
+        data["slide_text"] = {k: fix(t) for k, t in data["slide_text"].items()}
 
 
 def _signature_image(config):
@@ -298,7 +313,7 @@ def _hashes(job, data, config):
                                   **_set(data, "breaks", "note")}) if analysis else None,
         "slides": _json_hash({
             "slides": storyboard["slides"], "title": data["title"], "signature": sig,
-            **_set(data, "slide_text"),
+            **_set(data, "slide_text", "own_slides"),
             "image": _file_sha(sig_img) if sig_img else None,
             "design": [_file_sha(p) for p in _design_files(data)],
             **(_set(data, "template") if _is_card(data) or _is_reel(data) or _arranged(data) else {}),
@@ -325,7 +340,7 @@ def _retry(job, data, stage):
     """True when the model failed last time and asking again cannot undo the author's own edits."""
     if not data["done"][stage].get("retry"):
         return False
-    if stage == "storyboard" and (data.get("slide_text") or set(data.get("look") or {}) - {"0"}):
+    if stage == "storyboard" and (data.get("slide_text") or data.get("own_slides") or set(data.get("look") or {}) - {"0"}):
         return False  # new breaks would no longer line up with the slides the author retyped or arranged
     return _file_sha(Path(job) / OUTPUTS[stage]) == data["written"].get(OUTPUTS[stage])
 
@@ -462,6 +477,7 @@ def run_job(job, config, on_stage=None):
 
 
 MAX_TITLE, MAX_CAPTION, MAX_NOTE, MAX_SLIDE = 80, 2200, 500, 1200
+MAX_SLIDES = 19  # Instagram takes 20 images, and the cover is one
 
 
 def text_units(text, verse=True):
@@ -489,11 +505,66 @@ def units_text(units):
     return "\n".join(out)
 
 
+ENDS_SENTENCE = re.compile(r"""[.!?…][”’"'»]?$""")  # the same test as in ivory.html
+
+
+def _spaces(units, on_reel):
+    """Which lines have space above them once drawn. ivory.html also adds it after each sentence of prose."""
+    return [i > 0 and bool(u["gap"] or (not on_reel and not u["verse"] and not u.get("typed")
+                                    and ENDS_SENTENCE.search(units[i - 1]["text"].rstrip())))
+            for i, u in enumerate(units)]
+
+
+def edit_text(units, on_reel=False):
+    """A slide as the author edits it: one line each, and a blank line wherever the slide shows space."""
+    return "\n".join("\n" * space + u["text"] for u, space in zip(units, _spaces(units, on_reel)))
+
+
+def _own_units(text, units, on_reel):
+    """The lines of a slide the author wrote. Lines still as the studio had them keep the studio's own layout."""
+    typed = text_units(text, verse=bool(units and units[0]["verse"]))
+    want = [(u["text"], u["gap"]) for u in typed]
+    for start in range(len(units) - len(typed) + 1):
+        run = units[start:start + len(typed)]
+        if [(u["text"].rstrip(), s) for u, s in zip(run, _spaces(run, on_reel))] == want:
+            return run
+    return typed
+
+
 def final_slides(storyboard, data):
-    """The slides as rendered: the storyboard, with any slide the author retyped by hand."""
+    """The slides as rendered: the author's own list, or the storyboard with any slide retyped by hand."""
+    if data.get("own_slides"):
+        units = [u for slide in storyboard["slides"] for u in slide]
+        return [_own_units(text, units, _is_reel(data)) for text in data["own_slides"]]
     edits = data.get("slide_text") or {}
     return [text_units(edits[str(i)], verse=bool(slide and slide[0]["verse"])) if str(i) in edits else slide
             for i, slide in enumerate(storyboard["slides"])]
+
+
+def edit_texts(storyboard, data):
+    return [edit_text(units, _is_reel(data)) for units in final_slides(storyboard, data)]
+
+
+def _clean_slides(slides, data):
+    """The author's whole list of slides, checked."""
+    single, on_reel = _is_card(data), _is_reel(data)
+    if not slides or not all(isinstance(t, str) for t in slides):
+        raise ValueError("slides must be a list of texts")
+    if single and len(slides) != 1:
+        raise ValueError("a card has one text")
+    if not single and not on_reel and len(slides) > MAX_SLIDES:
+        raise ValueError(f"Instagram takes {MAX_SLIDES + 1} slides with the cover: join some")
+    out = []
+    for i, text in enumerate(slides):
+        what = "the card" if single else f"screen {i + 1}" if on_reel else f"slide {i + 2}"
+        text = "\n".join(line.rstrip() for line in _normalise(text).split("\n")).strip("\n")
+        if not text.strip():
+            raise ValueError(f"{what} is empty: type something" + ("" if single else " or remove it"))
+        limit = MAX_CARD if single else MAX_SLIDE
+        if len(text) > limit:
+            raise ValueError(f"{what} is longer than {limit} characters")
+        out.append(text)
+    return out
 
 
 def _reel_options(options, count):
@@ -538,7 +609,7 @@ def preview(job, config, **changes):
         storyboard = {"slides": _group(analysis["units"], data["breaks"], analysis["verse"])}
     slides = final_slides(storyboard, data)
     return {"pages": _pages(data, slides, config), "single": _is_card(data),
-            "slide_texts": [units_text(s) for s in slides],
+            "slide_texts": edit_texts(storyboard, data),
             "template": data.get("template", "ivory"), "look": data.get("look") or {},
             "styles": reel.STYLES if _is_reel(data) else look.STYLES}
 
@@ -557,12 +628,15 @@ def request_changes(job, **changes):
 
 
 def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-           slide_text=None, template=None, look_changes=None, reel_options=None):
+           slide_text=None, slides=None, template=None, look_changes=None, reel_options=None):
     """Check the author's changes and put them in data. Returns what changed.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
     that text is used exactly as typed and only redraws the slides. Everything the studio does on its
     own still keeps the poem's words.
+
+    slides is the author's whole list of slide texts, cover left out, so slides can be added, removed, split and joined.
+    What is arranged or timed stays with the slide number, so send those too when slides move.
 
     look_changes is {image index: look}, with 0 the cover (or the card); {} puts a slide back to the standard look.
     A reel has one look, 0, for all its screens.
@@ -610,6 +684,26 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     if moved and data.get("slide_text"):
         data.pop("slide_text")  # slides were regrouped, so the hand-typed ones no longer line up
         request["slide_text"] = "cleared because the breaks moved"
+    if moved and data.pop("own_slides", None):
+        request["slides"] = "cleared because the breaks moved"
+    if slides is not None:
+        if moved or slide_text:
+            raise ValueError("change the slides and move the breaks in two separate requests")
+        slides = _clean_slides(slides, data)
+        storyboard = _read_json(job, "storyboard.json")
+        data.pop("slide_text", None)
+        data.pop("own_slides", None)
+        if slides != edit_texts(storyboard, data):  # the same as the studio's own needs nothing stored
+            data["own_slides"] = slides
+        request["slides"] = slides
+        if data.get("look") and not single and not a_reel:
+            data["look"] = {k: v for k, v in data["look"].items() if int(k) <= len(slides)}
+        if data.get("reel"):
+            data["reel"] = {k: [n for n in v if n < len(slides)] if k == "pauses" else v for k, v in data["reel"].items()
+                            if k not in ("emphasis", "cover") or v is None or v < len(slides)}
+    count = 0
+    if reel_options or slide_text or look_changes:
+        count = len(data.get("own_slides") or _read_json(job, "storyboard.json")["slides"])
     if moved and data.get("reel"):
         data["reel"] = _set(data["reel"], "pace")  # the rest names screens by number, and those just moved
         request["reel"] = "pauses, emphasis and cover cleared because the breaks moved"
@@ -619,13 +713,13 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     if reel_options:
         if moved:
             raise ValueError("move the breaks and change the reel in two separate requests")
-        count = len(_read_json(job, "storyboard.json")["slides"])
         data["reel"] = {**data.get("reel", {}), **_reel_options(reel_options, count)}
         request["reel"] = dict(reel_options)
     if slide_text:
         if moved:
             raise ValueError("move the breaks and retype slides in two separate requests")
-        count = len(_read_json(job, "storyboard.json")["slides"])
+        if data.get("own_slides"):
+            raise ValueError("this post has its own list of slides: send slides, not slide_text")
         edits = dict(data.get("slide_text") or {})
         for key, text in slide_text.items():
             if not (str(key).isdigit() and int(key) < count) or not isinstance(text, str):
@@ -646,10 +740,10 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     if look_changes:
         if moved and set(map(str, look_changes)) - {"0"}:
             raise ValueError("move the breaks and arrange slides in two separate requests")
-        count = 1 if single or a_reel else len(_read_json(job, "storyboard.json")["slides"]) + 1
+        images = 1 if single or a_reel else count + 1
         looks = dict(data.get("look") or {})
         for key, elements in look_changes.items():
-            if not (str(key).isdigit() and int(key) < count):
+            if not (str(key).isdigit() and int(key) < images):
                 raise ValueError(f"there is no slide {key}")
             looks[str(int(key))] = look.clean(elements, reel.LOOK_FIELDS if a_reel else look.FIELDS)
         data["look"] = {k: v for k, v in looks.items() if v}

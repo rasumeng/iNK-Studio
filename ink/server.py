@@ -25,7 +25,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 7  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 8  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -222,7 +222,7 @@ def _layout(job, data, config):
             starts.append(n)
             n += len(slide)
         final = jobs.final_slides(board, data)
-        texts = [jobs.units_text(s) for s in final]
+        texts = jobs.edit_texts(board, data)
         if data.get("content_type") == jobs.REEL:
             options = data.get("reel", {})
             counts = reel.frame_counts(final, options.get("pace", "natural"), options.get("pauses", ()))
@@ -231,6 +231,7 @@ def _layout(job, data, config):
         pass
     return {"units": units, "writing": writing, "starts": starts, "splitter": splitter, "slide_texts": texts,
             "screen_times": times,  # a reel: when each screen starts, in seconds, then the length
+            "own_text": bool(data.get("own_slides") or data.get("slide_text")),
             "edited_slides": sorted(int(k) for k in (data.get("slide_text") or {})),
             "look": data.get("look") or {},
             "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
@@ -415,7 +416,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
         job = _job(slug)
         if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
             raise HTTPException(409, "still working on it")
-        fields = _changes(payload, title=str, breaks=list, slide_text=dict, template=str, look=dict, reel=dict)
+        fields = _changes(payload, title=str, breaks=list, slide_text=dict, slides=list, template=str, look=dict,
+                          reel=dict)
         try:
             return jobs.preview(job, config, **fields)
         except FileNotFoundError:
@@ -428,8 +430,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
         job = _job(slug)
         if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
             raise HTTPException(409, "still working on it")
-        fields = _changes(payload, title=str, caption=str, note=str, breaks=list, slide_text=dict, template=str,
-                          look=dict, reel=dict)
+        fields = _changes(payload, title=str, caption=str, note=str, breaks=list, slide_text=dict, slides=list,
+                          template=str, look=dict, reel=dict)
         try:
             jobs.request_changes(job, reset_breaks=payload.get("reset_breaks") is True, **fields)
         except ValueError as e:
@@ -539,8 +541,10 @@ def create_app(config=None, run=None, token=None, pairing=None):
 
     def _template(name):
         html = (DESIGN / name).read_text(encoding="utf-8")
-        script = (DESIGN / "look.js").read_text(encoding="utf-8")
-        return HTMLResponse(html.replace("</body>", f"<script>\n{script}</script>\n</body>"))
+        script = "\n".join((DESIGN / js).read_text(encoding="utf-8") for js in ("look.js", "edit.js"))
+        # On its own layer the paper is painted once, not again on every move or keystroke.
+        style = "<style>.grain { will-change: transform; }</style>"
+        return HTMLResponse(html.replace("</body>", f"{style}\n<script>\n{script}</script>\n</body>"))
 
     app.mount("/fonts", StaticFiles(directory=FONTS), name="fonts")
     app.mount("/static", StaticFiles(directory=WEB), name="static")
