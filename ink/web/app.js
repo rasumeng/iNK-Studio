@@ -33,7 +33,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 5;
+const API_VERSION = 6;
 let serverOutdated = false;
 
 async function api(path, options = {}) {

@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, extras, llm, poem, render
+from ink import card, extras, llm, poem, reel, render
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
@@ -23,11 +23,12 @@ OUTPUTS = {
 }
 DESIGN_FILES = [PKG / "render.py", PKG / "templates" / "ivory.html"]
 CARD_FILES = [PKG / "card.py"]  # only cards depend on it, so carousels keep their hashes
+REEL_FILES = [PKG / "reel.py", PKG / "templates" / "reel.html"]
 SONGS = PKG / "data" / "songs.json"
 SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
-CAROUSEL, SINGLE = "post.carousel.text", "post.single"
-TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight")}
+CAROUSEL, SINGLE, REEL = "post.carousel.text", "post.single", "post.reel.text"
+TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight"), REEL: ("ivory", "midnight")}
 MAX_CARD = 400
 
 
@@ -160,13 +161,16 @@ def create_job(root, text, title, model, fixes, number=None, content_type=CAROUS
         raise ValueError(f"template must be one of: {', '.join(TEMPLATES[content_type])}")
     text = _normalise(text)
     if not text.strip():
-        raise ValueError("the poem is empty")
+        raise ValueError("the text is empty")
     slug = _slug(title)
     if content_type == SINGLE:
         if len(text) > MAX_CARD:
             raise ValueError(f"the card is longer than {MAX_CARD} characters")
         slug += "-card"  # a card made from a poem never collides with the poem
         number = 0  # not numbered, so cards never use up poem numbers
+    elif content_type == REEL:
+        slug += "-reel"
+        number = 0
     job = Path(root) / slug
     if job.exists():
         raise FileExistsError(f"job '{job.name}' already exists; use `ink run {job.name}`")
@@ -251,6 +255,20 @@ def _is_card(data):
     return data.get("content_type") == SINGLE
 
 
+def _is_reel(data):
+    return data.get("content_type") == REEL
+
+
+def is_reel(job):
+    return _is_reel(read_job(job))
+
+
+def _design_files(data):
+    if _is_reel(data):
+        return REEL_FILES
+    return DESIGN_FILES + (CARD_FILES if _is_card(data) else [])
+
+
 def _asks_line(data):
     """Jobs from before content types never get a model line, so approved ones stay current."""
     return bool(data["model"] and "content_type" in data and not data.get("caption"))
@@ -272,8 +290,9 @@ def _hashes(job, data, config):
             "slides": storyboard["slides"], "title": data["title"], "signature": sig,
             **_set(data, "slide_text"),
             "image": _file_sha(sig_img) if sig_img else None,
-            "design": [_file_sha(p) for p in DESIGN_FILES + (CARD_FILES if _is_card(data) else [])],
+            "design": [_file_sha(p) for p in _design_files(data)],
             **(_set(data, "template") if _is_card(data) else {}),
+            **(_set(data, "template", "reel") if _is_reel(data) else {}),
         }) if storyboard else None,
         "caption": _json_hash({"number": data["number"], "title": data["title"],
                                "quote": analysis["quote"], "signature": sig,
@@ -286,6 +305,8 @@ def _hashes(job, data, config):
 
 def _current(job, data, stage, digest):
     record = data["done"].get(stage)
+    if stage == "slides" and _is_reel(data) and not (Path(job) / "slides" / "reel.mp4").exists():
+        return False
     return (digest is not None and record is not None and record.get("in") == digest
             and (Path(job) / OUTPUTS[stage]).exists())
 
@@ -374,6 +395,8 @@ def run_job(job, config, on_stage=None):
                 starts = [0]
             elif data.get("breaks") is not None:
                 splitter, starts = "author", data["breaks"]
+            elif _is_reel(data):
+                starts = list(range(len(units)))  # one line or sentence on screen at a time
             elif model:
                 starts = (llm.break_by_model(units, model, note=note) if note
                           else llm.break_by_model(units, model))
@@ -391,6 +414,9 @@ def run_job(job, config, on_stage=None):
             if _is_card(data):
                 units = [u for slide in slides for u in slide]
                 card.render_card(units, job / "slides", data["template"], sig, sig_img)
+            elif _is_reel(data):
+                reel.render_reel(data["title"], slides, job / "slides", data["template"], sig, sig_img,
+                                 **data.get("reel", {}))
             else:
                 render.render_slides(data["title"], slides, job / "slides",
                                      signature=sig, signature_image=sig_img)
@@ -403,7 +429,7 @@ def run_job(job, config, on_stage=None):
             else:
                 if asked:
                     line = llm.caption_line(analysis.get("text", ""), data["model"])
-                if _is_card(data):
+                if _is_card(data) or _is_reel(data):
                     text = extras.card_caption(line or data["title"], sig)
                 else:
                     text = extras.caption(data["number"], data["title"], line or analysis["quote"], sig)
@@ -456,22 +482,49 @@ def final_slides(storyboard, data):
             for i, slide in enumerate(storyboard["slides"])]
 
 
+def _reel_options(options, count):
+    """Reel settings from the phone, checked."""
+    def screen(n):
+        return type(n) is int and 0 <= n < count
+
+    unknown = set(options) - {"pace", "pauses", "emphasis", "cover"}
+    if unknown:
+        raise ValueError(f"unknown reel setting: {', '.join(sorted(map(str, unknown)))}")
+    if "pace" in options and options["pace"] not in list(reel.PACES):
+        raise ValueError(f"pace must be one of: {', '.join(reel.PACES)}")
+    pauses = options.get("pauses", [])
+    if not isinstance(pauses, list) or not all(map(screen, pauses)):
+        raise ValueError(f"each pause must be a screen number from 0 to {count - 1}")
+    if options.get("emphasis") is not None and not screen(options["emphasis"]):
+        raise ValueError(f"emphasis must be a screen number from 0 to {count - 1}, or empty")
+    if "cover" in options and not screen(options["cover"]):
+        raise ValueError(f"cover must be a screen number from 0 to {count - 1}")
+    return {**options, **({"pauses": sorted(set(pauses))} if "pauses" in options else {})}
+
+
 def request_changes(job, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-                    slide_text=None, template=None):
+                    slide_text=None, template=None, reel_options=None):
     """Record the author's changes and return the request as logged in job.json.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
     that text is used exactly as typed and only redraws the slides. Everything the studio does on its
-    own still keeps the poem's words."""
+    own still keeps the poem's words.
+
+    reel_options may set a reel's pace, and by screen number (from 0) its pauses, emphasis and cover."""
     job = Path(job)
     data = read_job(job)
     single = _is_card(data)
     if single and (breaks is not None or reset_breaks or note is not None):
         raise ValueError("a card has no slide breaks to change")
+    a_reel = _is_reel(data)
+    if a_reel and note is not None:
+        raise ValueError("a reel shows one line at a time, so there is no note to give")
+    if reel_options and not a_reel:
+        raise ValueError("only a reel has a pace, pauses, emphasis and a cover")
     request = {}
     if template is not None:
-        if not single:
-            raise ValueError("only a card can change its paper")
+        if not single and not a_reel:
+            raise ValueError("only a card or a reel can change its paper")
         if template not in TEMPLATES[SINGLE]:
             raise ValueError(f"template must be one of: {', '.join(TEMPLATES[SINGLE])}")
         data["template"] = request["template"] = template
@@ -504,6 +557,15 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
     if moved and data.get("slide_text"):
         data.pop("slide_text")  # slides were regrouped, so the hand-typed ones no longer line up
         request["slide_text"] = "cleared because the breaks moved"
+    if moved and data.get("reel"):
+        data["reel"] = _set(data["reel"], "pace")  # the rest names screens by number, and those just moved
+        request["reel"] = "pauses, emphasis and cover cleared because the breaks moved"
+    if reel_options:
+        if moved:
+            raise ValueError("move the breaks and change the reel in two separate requests")
+        count = len(_read_json(job, "storyboard.json")["slides"])
+        data["reel"] = {**data.get("reel", {}), **_reel_options(reel_options, count)}
+        request["reel"] = dict(reel_options)
     if slide_text:
         if moved:
             raise ValueError("move the breaks and retype slides in two separate requests")
@@ -515,7 +577,7 @@ def request_changes(job, title=None, breaks=None, caption=None, note=None, reset
             text = text.replace("\r\n", "\n").strip("\n")
             limit = MAX_CARD if single else MAX_SLIDE
             if len(text) > limit:
-                what = "the card" if single else f"slide {int(key) + 2}"
+                what = "the card" if single else f"screen {int(key) + 1}" if a_reel else f"slide {int(key) + 2}"
                 raise ValueError(f"{what} is longer than {limit} characters")
             if text.strip():
                 edits[str(int(key))] = text

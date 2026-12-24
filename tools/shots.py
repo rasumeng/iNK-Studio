@@ -30,10 +30,19 @@ Nobody rings. The steam climbs anyway,
 and I decide that this is allso a kind of visit.
 """
 
+TIPS = """Three small habits that made my mornings easier
+
+1. Put the phone in another room before bed.
+
+2. Drink a glass of water before coffee.
+
+3. Write one line about today, even a dull one.
+"""
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("route", help="the part after #/ in the address; {poem} and {card} become the sample jobs")
+    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card} and {reel} become the sample jobs")
     ap.add_argument("name")
     ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
     a = ap.parse_args()
@@ -52,7 +61,8 @@ def main():
         poem = jobs.create_job(root, POEM, "The second cup", "", {})
         card = jobs.create_job(root, "I leave the second cup out\nin case the day has company.", "Company", "", {},
                                content_type=jobs.SINGLE)
-        for job in (poem, card):
+        reel = jobs.create_job(root, TIPS, "Three small habits", "", {}, content_type=jobs.REEL)
+        for job in (poem, card, reel):
             jobs.run_job(job, config)
 
         with socket.socket() as s:
@@ -63,7 +73,7 @@ def main():
         while not web.started:
             time.sleep(0.05)
         base = f"http://127.0.0.1:{port}"
-        route = a.route.format(poem=poem.name, card=card.name)
+        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name)
         with sync_playwright() as p:
             browser = p.chromium.launch()
             for size, (w, h) in SIZES.items():

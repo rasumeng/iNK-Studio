@@ -64,6 +64,8 @@ def add(job, config, today=None):
     slides = _slides(job)
     for png in slides:
         shutil.copyfile(png, tmp / "slides" / png.name)
+    if data.get("content_type") == jobs.REEL:
+        shutil.copyfile(job / "slides" / "reel.mp4", tmp / "slides" / "reel.mp4")
     for f in ("caption.txt", "songs.txt"):
         shutil.copyfile(job / f, tmp / f)
     analysis = json.loads((job / "analysis.json").read_text(encoding="utf-8"))
@@ -104,6 +106,7 @@ def item_folder(root, item_id):
 def read_item(folder):
     post = json.loads((Path(folder) / "post.json").read_text(encoding="utf-8"))
     post["slide_files"] = [p.name for p in _slides(folder)]
+    post["video"] = "reel.mp4" if (Path(folder) / "slides" / "reel.mp4").is_file() else ""
     return post
 
 

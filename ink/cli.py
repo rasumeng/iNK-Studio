@@ -8,7 +8,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 
 from ink import vault
-from ink.jobs import (SINGLE, approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
+from ink.jobs import (CAROUSEL, REEL, SINGLE, approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
                       status, title_from, update_options)
 
 EXPECTED = (OSError, ValueError, PlaywrightError)
@@ -43,6 +43,8 @@ def _report(job, result, data):
     model = data["model"]
     if data.get("content_type") == SINGLE:
         print(f"card: {data['template']} paper")
+    elif data.get("content_type") == REEL:
+        print(f"reel: {job / 'slides' / 'reel.mp4'}")
     else:
         slides = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))["slides"]
         if result["splitter"] == "rules":
@@ -76,7 +78,8 @@ def _new(args, config):
     else:
         model = args.model if args.model is not None else config["model"]
     job = create_job(_root(config), text, args.title or title_from(path), model,
-                     dict(args.fix or []), args.number)
+                     dict(args.fix or []), args.number,
+                     content_type=REEL if args.reel else CAROUSEL, template=args.template)
     return _execute(job, config, new=True)
 
 
@@ -111,7 +114,7 @@ def _vault(args, config):
         print("the vault is empty")
     for i in items:
         mark = "posted" if i["posted"] else "waiting"
-        size = "card" if i["content_type"] == SINGLE else f"{i['slides']} slides"
+        size = {SINGLE: "card", REEL: "reel"}.get(i["content_type"]) or f"{i['slides']} slides"
         print(f"{i['id']}  {mark:<7}  {size}  {i['title']}")
     return 0
 
@@ -127,10 +130,12 @@ def _parser():
     p = argparse.ArgumentParser(prog="ink", description="Poem to carousel slides, a caption and song picks.")
     sub = p.add_subparsers(dest="command", required=True)
 
-    new = sub.add_parser("new", help="create a job from a poem file and run it")
+    new = sub.add_parser("new", help="create a job from a text file and run it")
     new.add_argument("poem")
     new.add_argument("--title")
     new.add_argument("--number", type=int)
+    new.add_argument("--reel", action="store_true", help="make a silent vertical video instead of slides")
+    new.add_argument("--template", choices=("ivory", "midnight"), default="ivory", help="paper of a reel")
     group = new.add_mutually_exclusive_group()
     group.add_argument("--model")
     group.add_argument("--rules", action="store_true")

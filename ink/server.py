@@ -19,12 +19,12 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from ink import jobs, llm, poem, profile, vault
+from ink import jobs, llm, poem, profile, reel, vault
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 COOKIE = "ink_token"
-API_VERSION = 5  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 6  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "analysis": "Checking spelling",
@@ -125,7 +125,10 @@ class Worker:
                 self._set(slug, state="running", label="Starting")
 
                 def on_stage(stage, slug=slug):
-                    self._set(slug, stage=stage, label=STAGE_LABELS.get(stage, stage))
+                    label = STAGE_LABELS.get(stage, stage)
+                    if stage == "slides" and (job / "job.json").is_file() and jobs.is_reel(job):
+                        label = "Making the video"
+                    self._set(slug, stage=stage, label=label)
 
                 self.run(job, self.config, on_stage=on_stage)
                 self._set(slug, state="done", stage=None, label="Done")
@@ -162,6 +165,7 @@ def job_view(job, config, worker):
         except ValueError:
             analysis = {}
     slides = sorted(p.name for p in (job / "slides").glob("*.png")) if (job / "slides").is_dir() else []
+    video = "reel.mp4" if (job / "slides" / "reel.mp4").is_file() else ""
     busy = progress.get("state") in ("queued", "running")
     try:
         current = jobs.is_current(job, config)
@@ -194,7 +198,9 @@ def job_view(job, config, worker):
         "fixed": analysis.get("fixed", []),
         "unsure": unsure,
         "slides": slides if not busy else [],
-        "slide_rev": _rev(job / "slides", slides) if not busy else "",
+        "slide_rev": _rev(job / "slides", slides + [video] * bool(video)) if not busy else "",
+        "video": video if not busy else "",
+        "reel": data.get("reel", {}),
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
@@ -204,7 +210,7 @@ def job_view(job, config, worker):
 
 def _layout(job, data, config):
     """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
-    units, writing, starts, splitter, texts = [], "", [], "", []
+    units, writing, starts, splitter, texts, times = [], "", [], "", [], []
     try:
         found = jobs._read_json(job, "analysis.json")["units"]
         units, writing = [u["text"] for u in found], jobs.units_text(found)
@@ -214,10 +220,16 @@ def _layout(job, data, config):
         for slide in board["slides"]:
             starts.append(n)
             n += len(slide)
-        texts = [jobs.units_text(s) for s in jobs.final_slides(board, data)]
+        final = jobs.final_slides(board, data)
+        texts = [jobs.units_text(s) for s in final]
+        if data.get("content_type") == jobs.REEL:
+            options = data.get("reel", {})
+            counts = reel.frame_counts(final, options.get("pace", "natural"), options.get("pauses", ()))
+            times = [round(sum(counts[:i]) / reel.FPS, 2) for i in range(len(counts) + 1)]
     except (OSError, ValueError):
         pass
     return {"units": units, "writing": writing, "starts": starts, "splitter": splitter, "slide_texts": texts,
+            "screen_times": times,  # a reel: when each screen starts, in seconds, then the length
             "edited_slides": sorted(int(k) for k in (data.get("slide_text") or {})),
             "own_caption": bool(data.get("caption")), "note": data.get("note") or "",
             "has_model": bool(data.get("model"))}
@@ -350,9 +362,9 @@ def create_app(config=None, run=None, token=None, pairing=None):
         text = payload.get("text")
         title = (payload.get("title") or "").strip()
         if not isinstance(text, str) or not text.strip():
-            raise HTTPException(400, "the poem is empty")
+            raise HTTPException(400, "the text is empty")
         if len(text) > MAX_POEM:
-            raise HTTPException(413, f"the poem is longer than {MAX_POEM} characters")
+            raise HTTPException(413, f"the text is longer than {MAX_POEM} characters")
         if not title:
             first = next(line for line in text.splitlines() if line.strip())
             first = poem.fix_spelling(first, {})[0]  # spelling only, same rule as the poem itself
@@ -392,11 +404,11 @@ def create_app(config=None, run=None, token=None, pairing=None):
             raise HTTPException(409, "still working on it")
         fields = {}
         for key, kind in (("title", str), ("caption", str), ("note", str), ("breaks", list),
-                          ("slide_text", dict), ("template", str)):
+                          ("slide_text", dict), ("template", str), ("reel", dict)):
             if key in payload and payload[key] is not None:
                 if not isinstance(payload[key], kind):
                     raise HTTPException(400, f"{key} has the wrong type")
-                fields[key] = payload[key]
+                fields["reel_options" if key == "reel" else key] = payload[key]
         try:
             jobs.request_changes(job, reset_breaks=payload.get("reset_breaks") is True, **fields)
         except ValueError as e:
@@ -428,6 +440,10 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def job_slide(slug: str, name: str, v: str = ""):
         return _png(_job(slug) / "slides", name, versioned=bool(v))
 
+    @app.get("/api/jobs/{slug}/video")
+    def job_video(slug: str):
+        return _mp4(_job(slug))
+
     @app.get("/api/vault")
     def vault_list():
         return vault.list_items(vroot)
@@ -449,6 +465,10 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def vault_slide(item_id: str, name: str, v: str = ""):
         return _png(_item(item_id) / "slides", name, versioned=bool(v))
 
+    @app.get("/api/vault/{item_id}/video")
+    def vault_video(item_id: str):
+        return _mp4(_item(item_id))
+
     @app.get("/api/events")
     def events():
         def stream():
@@ -463,6 +483,12 @@ def create_app(config=None, run=None, token=None, pairing=None):
                     version = new
                     yield f"data: {json.dumps({'version': version})}\n\n"
         return StreamingResponse(stream(), media_type="text/event-stream")
+
+    def _mp4(folder):
+        path = folder / "slides" / "reel.mp4"
+        if not path.is_file():
+            raise HTTPException(404, "no video")
+        return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, no-cache"})
 
     def _png(folder, name, versioned=False):
         if not (name.endswith(".png") and name[:-4].isdigit() and len(name) <= 8):
