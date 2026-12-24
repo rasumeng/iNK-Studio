@@ -28,7 +28,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 11  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 12  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -251,6 +251,8 @@ def _clip_view(job, data):
     fixed = data["clip"].get("words", {})
     return {**film, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
+            "chosen": data["clip"].get("shows", []),
+            "ideas": clip.ideas([[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]),
             "words": [{"text": fixed.get(str(i), w), "heard": w, "at": at} for i, (w, at) in enumerate(heard["words"])]}
 
 
@@ -527,6 +529,26 @@ def create_app(config=None, run=None, token=None, pairing=None):
         if not path.is_file():
             raise HTTPException(404, "no video")
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, no-cache"})
+
+    @app.post("/api/jobs/{slug}/pictures")
+    async def add_picture(slug: str, request: Request):
+        """A picture to put over the video, sent as the plain body. It shows once a change names it."""
+        job, data = _job(slug), bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > clip.MAX_PICTURE:
+                raise HTTPException(413, "a picture can be up to 20 MB")
+        try:
+            return {"picture": await run_in_threadpool(jobs.add_picture, job, bytes(data))}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.get("/api/jobs/{slug}/pictures/{name}")
+    def get_picture(slug: str, name: str):
+        folder = _job(slug) / "pictures"
+        if not folder.is_dir() or name not in [p.name for p in folder.iterdir()]:
+            raise HTTPException(404, "no picture")
+        return FileResponse(folder / name, headers={"Cache-Control": "private, max-age=31536000, immutable"})
 
     @app.post("/api/jobs/{slug}/make")
     def make(slug: str):

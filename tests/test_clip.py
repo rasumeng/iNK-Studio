@@ -60,6 +60,40 @@ def test_bad_choices_are_refused(bad):
         clip.clean_choices({}, bad, HEARD)
 
 
+LIST = "Here are three. First, plant them deep. Second, water the um soil and not the leaves. And um, third, pick them early and wait."
+
+
+def test_a_spoken_list_becomes_cards_in_the_authors_own_words():
+    words = [[w, i * 0.4] for i, w in enumerate(LIST.split())]
+    cards = clip.ideas(words)
+    assert [(c["mark"], c["text"]) for c in cards] == [
+        ("1", "Plant them deep"), ("2", "Water the soil"), ("3", "Pick them early")]
+    assert cards[0]["at"] == words[3][1] and all(2 <= c["seconds"] <= 4 for c in cards)
+    for card in cards:
+        clip.clean_choices({}, {"shows": [card]}, {**HEARD, "seconds": 20})
+    said = "Step one, dig a hole. Step two, fill it."
+    assert [c["text"] for c in clip.ideas([[w, i] for i, w in enumerate(said.split())])] == ["Dig a hole", "Fill it"]
+    for no_list in ("First, I went home.", "Wait one second. The second time was better.", ""):
+        assert clip.ideas([[w, i] for i, w in enumerate(no_list.split())]) == []
+
+
+def test_cards_and_pictures_follow_the_cuts():
+    card = {"kind": "card", "text": "Hi", "mark": ""}
+    shows = [{**card, "at": 5.0, "seconds": 3}, {**card, "at": 1.0, "seconds": 3}, {**card, "at": 1.5, "seconds": 8},
+             {**card, "at": 11.0, "seconds": 2}]
+    out = clip.shown(shows, [(0, 60), (180, 300)])  # 2 to 6 seconds is cut, and all after 10
+    assert [(s["start"], s["end"]) for s in out] == [(1.0, 1.5), (1.5, 2.0), (2.0, 5.0)]
+
+
+@pytest.mark.parametrize("bad", [
+    {"kind": "card", "at": 1, "text": " "}, {"kind": "card", "at": 99, "text": "x"}, {"kind": "video", "at": 1, "text": "x"},
+    {"kind": "card", "at": 1, "text": "x", "seconds": 60}, {"kind": "card", "at": True, "text": "x"}, "card",
+    {"kind": "picture", "at": 1, "picture": "../source.video"}, {"kind": "card", "at": float("nan"), "text": "x"}])
+def test_bad_cards_and_pictures_are_refused(bad):
+    with pytest.raises(ValueError):
+        clip.clean_choices({}, {"shows": [bad]}, HEARD)
+
+
 def test_corrected_words_can_be_taken_back():
     once = clip.clean_choices({}, {"words": {"6": "trick.", "0": ""}}, HEARD)
     assert clip.transcript(HEARD, once).startswith("um, here is is my trick.")
@@ -132,6 +166,25 @@ def test_an_uploaded_video_from_plan_to_vault(client, studio, root):
     assert not [f for f in folder.rglob("*") if f.name in (jobs.SOURCE, jobs.BASE)]  # the recording stays home
 
 
+def test_a_picture_is_kept_with_the_job_and_shown(client, studio, root):
+    slug = client.post("/api/clips?title=My tip", content=b"a video").json()["slug"]
+    settle(client)
+    url, png = f"/api/jobs/{slug}", b"\x89PNG\r\n\x1a\n made up"
+    assert client.post(f"{url}/pictures", content=b"<svg onload=x>").status_code == 400
+    name = client.post(f"{url}/pictures", content=png).json()["picture"]
+    got = client.get(f"{url}/pictures/{name}")
+    assert got.content == png and got.headers["content-type"] == "image/png"
+    assert client.get(f"{url}/pictures/..%2Fjob.json").status_code == 404
+    show = {"kind": "picture", "at": 2, "seconds": 3, "picture": name}
+    film = client.post(f"{url}/preview", json={"clip": {"shows": [show]}}).json()["film"]
+    assert film["shows"][0]["picture"] == name
+    gone = {**show, "picture": "0" * 16 + ".png"}
+    assert client.post(f"{url}/changes", json={"clip": {"shows": [gone]}}).status_code == 400
+    assert client.post(f"{url}/changes", json={"clip": {"shows": [show]}}).status_code == 200
+    settle(client)
+    assert client.get(url).json()["clip"]["chosen"] == [show]
+
+
 def test_without_an_answer_from_the_model_it_is_asked_again_until_the_author_edits(studio, root, tmp_path):
     video = tmp_path / "v"
     video.write_bytes(b"a video")
@@ -154,7 +207,11 @@ def test_a_real_edit_is_cut_to_the_frame_and_carries_no_metadata(tmp_path, monke
     info = clip.make_base(source, base)
     heard = {"words": [["Hello", 0.5], ["there.", 0.9], ["Bye.", 3.0]], "quiet": [[1.3, 3.0]], "style": "punchy",
              "seconds": info["seconds"]}
-    film = clip.plan(heard, {})
+    (tmp_path / "pictures").mkdir()
+    clip._ffmpeg("-f", "lavfi", "-i", "color=red:size=200x400", "-frames:v", 1, tmp_path / "pictures" / "red.png")
+    film = clip.plan(heard, {"shows": [
+        {"kind": "picture", "at": 0.5, "seconds": 0.8, "picture": "red.png"},
+        {"kind": "card", "at": 3.0, "seconds": 1, "text": "Bye", "mark": ""}]})
     clip.render(base, film, True, tmp_path / "slides")
     video = tmp_path / "slides" / "reel.mp4"
     probe = reel.find_ffmpeg().replace("ffmpeg", "ffprobe")
@@ -167,6 +224,17 @@ def test_a_real_edit_is_cut_to_the_frame_and_carries_no_metadata(tmp_path, monke
     assert abs(float(streams[1]["duration"]) - frames / 30) < 0.05
     assert not any(tag in video.read_bytes() for tag in (b"secret", b"x264", b"Lavc", b"Lavf"))
     assert source.read_bytes() == before
+
+    def corner(at):  # the average colour of the top left, where no caption is
+        return tuple(clip._ffmpeg("-ss", at, "-i", video, "-frames:v", 1, "-vf", "crop=100:100:0:0,scale=1:1",
+                                  "-f", "rawvideo", "-pix_fmt", "rgb24", "-"))
+    picture, card = film["shows"]
+    red, paper = corner(picture["start"] + 0.3), corner(card["start"] + 0.2)
+    assert red[0] > 200 and red[1] < 60 and max(paper) < 60  # punchy cards are dark
+    (tmp_path / "pictures" / "red.png").write_bytes(b"broken")
+    with pytest.raises(RuntimeError, match="could not be opened"):
+        clip.render(base, film, True, tmp_path / "slides")
+    assert video.is_file()
 
 
 def test_only_real_videos_are_opened(tmp_path):

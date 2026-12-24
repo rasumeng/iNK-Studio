@@ -15,11 +15,30 @@
   }
   .punchy { font-size: 104px; line-height: 1.08; font-weight: 800; -webkit-text-stroke-width: 16px; }
   .punchy .now { color: #FFD84D; }
+  /* A picture sits under the captions, a card over them. */
+  .show { position: absolute; inset: 0; }
+  .show[hidden] { display: none; }
+  .picture { background: #111; overflow: hidden; }
+  .picture img { position: absolute; }
+  .picture .back { inset: -60px; width: 1200px; height: 2040px; object-fit: cover; filter: blur(40px) brightness(0.7); }
+  .picture .front { left: 0; top: 280px; width: 1080px; height: 700px; object-fit: contain; }
+  .picture .front.tall { top: 0; height: 1920px; object-fit: cover; }
+  .card { background: #F7F3EA; color: #1C1A17; text-align: center; font: 500 112px/1.12 "EB Garamond", serif; }
+  .card div { position: absolute; left: 110px; right: 110px; top: 270px; height: 978px; display: flex;
+    flex-direction: column; justify-content: center; }
+  .card b { font: 500 240px/1 "EB Garamond", serif; color: #1F35E8; margin-bottom: 30px; }
+  .card span { text-wrap: balance; overflow-wrap: anywhere; }
+  .card.dark { background: #15151D; color: #fff; font: 800 108px/1.08 "Segoe UI", system-ui, sans-serif; }
+  .card.dark b { font: 800 260px/1 "Segoe UI", system-ui, sans-serif; color: #FFD84D; }
   .story { font: 600 66px/1.2 "EB Garamond", serif; -webkit-text-stroke-width: 8px; }
 </style>
 </head>
 <body>
-<div class="frame"><p class="caption" id="caption"></p></div>
+<div class="frame">
+  <div class="show picture" id="picture" hidden><img class="back" alt=""><img class="front" alt=""></div>
+  <p class="caption" id="caption"></p>
+  <div class="show card" id="card" hidden><div><b></b><span></span></div></div>
+</div>
 <script>
   // Text is only ever set with textContent. now is the word being said, or -1 for none.
   function setCaption(style, words, now) {
@@ -31,6 +50,24 @@
       if (i === now) span.className = "now";
       return i ? [" ", span] : [span];
     }));
+  }
+  // show is one of plan()'s shows, or null for none; url is where its picture is. False if the picture can't be opened.
+  async function setShow(style, show, url) {
+    const picture = document.getElementById("picture"), card = document.getElementById("card");
+    picture.hidden = show?.kind !== "picture";
+    card.hidden = show?.kind !== "card";
+    if (!card.hidden) {
+      card.classList.toggle("dark", style === "punchy");
+      card.querySelector("b").textContent = show.mark;
+      card.querySelector("b").hidden = !show.mark;
+      card.querySelector("span").textContent = show.text;
+    }
+    if (picture.hidden) return true;
+    const [back, front] = picture.children;
+    if (front.getAttribute("src") !== url) back.src = front.src = url;
+    try { await Promise.all([back.decode(), front.decode()]); } catch { return false; }
+    front.classList.toggle("tall", front.naturalHeight > front.naturalWidth * 1.2);
+    return true;
   }
 </script>
 </body>

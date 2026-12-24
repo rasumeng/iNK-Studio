@@ -228,6 +228,16 @@ def create_clip(root, video, title, model, account=None):
     return job
 
 
+def add_picture(job, data):
+    """Keep a picture for an edited video in its job folder. Returns the name clip_options refer to it by."""
+    if not _is_clip(read_job(job)):
+        raise ValueError("only an edited video has pictures")
+    name = f"{hashlib.sha256(data).hexdigest()[:16]}.{clip.picture_type(data)}"
+    (Path(job) / "pictures").mkdir(exist_ok=True)
+    (Path(job) / "pictures" / name).write_bytes(data)  # shortcut: one taken out again stays on disk with the job
+    return name
+
+
 def _clean_feel(feel):
     feel = " ".join(feel.split())
     if len(feel) > MAX_FEEL:
@@ -940,8 +950,8 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     scene_options is for a generated reel: its prompt (feel), again to plan it anew, its pace, and lines, the author's
     own choices by line number. A line the author chose is kept when the rest is planned again.
 
-    clip_options is for an edited video: its style, keep (ids of suggested cuts to leave in), captions on or off, and
-    words, the author's corrections by word number. Apart from these it only has a title and a caption."""
+    clip_options is for an edited video: its style, keep (ids of suggested cuts to leave in), captions on or off,
+    words, the author's corrections by word number, and shows, the whole list of cards and pictures over the video. Apart from these it only has a title and a caption."""
     if clip_options and not _is_clip(data):
         raise ValueError("only an edited video has these settings")
     if _is_clip(data) and (reset_breaks or any(v is not None for v in (breaks, note, slide_text, slides, template,
@@ -962,6 +972,9 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     request = {}
     if clip_options:
         data["clip"] = clip.clean_choices(data["clip"], clip_options, clip_heard(job))
+        if any(not (Path(job) / "pictures" / s["picture"]).is_file() for s in data["clip"].get("shows", [])
+               if s["kind"] == "picture"):
+            raise ValueError("that picture is not on the laptop any more: add it again")
         request["clip"] = dict(clip_options)
     if template is not None:
         if template not in PAPERS:
