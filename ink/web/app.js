@@ -5,6 +5,7 @@ const STAGES = ["analysis", "storyboard", "slides", "caption", "songs"];
 const PAPERS = [["ivory", "Ivory"], ["midnight", "Midnight"]];
 const PLATFORMS = [["instagram", "Instagram"], ["tiktok", "TikTok"]];
 const MAX_CARD = 400;  // same limit as MAX_CARD on the laptop
+const REEL = "post.reel.text";
 const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
@@ -92,7 +93,9 @@ const STATE_TEXT = {
 
 function isCard(post) { return post.content_type === "post.single"; }
 
-function slideCount(post, n) { return isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
+function isReel(post) { return post.content_type === REEL; }
+
+function slideCount(post, n) { return isReel(post) ? "Reel" : isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
 
 function statusLine(status, account) { return account ? `${status} · For ${account}` : status; }
 
@@ -186,7 +189,7 @@ function formatChooser() {
   return [
     el("h1", { class: "prompt" }, "What are you ", el("em", {}, "making?")),
     el("div", { class: "formats" }, ["Single image", "Carousel", "Photo dump", "Reel"].map(name => {
-      const href = name === "Carousel" ? "#/compose" : name === "Single image" ? "#/templates/single" : null;
+      const href = name === "Reel" ? "#/reel" : name === "Carousel" ? "#/compose" : name === "Single image" ? "#/templates/single" : null;
       return el(href ? "a" : "div", {
         class: "format", href, "aria-disabled": href ? null : "true",
       }, el("div", { class: "art" }),
@@ -291,11 +294,11 @@ function projectCard(project) {
   const state = saved ? (project.posted ? "Posted" : "Approved")
     : project.state === "ready" ? "In review"
     : (busy && busyLabel(project)) || STATE_TEXT[project.state] || project.state;
-  const preview = el("div", { class: "preview" },
+  const preview = el("div", { class: isReel(project) ? "preview reel-cover" : "preview" },
     el("span", { "aria-hidden": "true", text: project.title }));
   if (cover) {
     const image = el("img", {
-      src: slideUrl(saved ? "vault" : "job", id, cover), alt: "", loading: "lazy",
+      src: slideUrl(saved ? "vault" : "job", id, cover, saved ? project.approved_at : project.slide_rev), alt: "", loading: "lazy",
       onerror: () => image.remove(),
     });
     preview.append(image);
@@ -304,7 +307,7 @@ function projectCard(project) {
     preview,
     el("div", { class: "details" },
       el("strong", { text: project.title }),
-      el("span", { class: "small", text: isCard(project) ? "Quote card" : count ? `Carousel · ${count} slide${count === 1 ? "" : "s"}` : "Carousel" }),
+      el("span", { class: "small", text: isReel(project) ? "Reel" : isCard(project) ? "Quote card" : count ? `Carousel · ${count} slide${count === 1 ? "" : "s"}` : "Carousel" }),
       el("span", { class: saved ? "status saved" : "status", text: state }),
       busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
@@ -371,43 +374,51 @@ function accountField(saved) {
   return { field, select };
 }
 
-function compositionScreen(single) {
+function compositionScreen(single, reel = false) {
   const limit = single ? MAX_CARD : 20000;
-  const key = single ? CARD_DRAFT : "ink-carousel-draft";
+  const key = reel ? "ink-reel-draft" : single ? CARD_DRAFT : "ink-carousel-draft";
   const draft = readDraft(key);
-  if (!single && draft.text == null) draft.text = sessionStorage.getItem("ink-draft");
+  if (!single && !reel && draft.text == null) draft.text = sessionStorage.getItem("ink-draft");
   const title = el("input", { class: "text", id: "title", maxlength: 60, autocomplete: "off",
     placeholder: "Use the first line", value: draft.title });
   const text = el("textarea", {
     class: "poem", id: single ? "words" : "poem", "aria-describedby": "writing-count writing-error",
-    placeholder: single ? "Type or paste a few lines…" : "Type or paste your poem here…",
+    placeholder: reel ? "Paste a quote, tips, a story or a poem" : single ? "Type or paste a few lines…" : "Type or paste your poem here…",
   });
   text.value = draft.text || "";
-  const paper = single ? choice("Paper", PAPERS, draft.template || "ivory") : null;
+  const paper = (single || reel) ? choice("Paper", PAPERS, draft.template || "ivory") : null;
+  if (reel) {
+    paper.classList.add("reel-papers");
+    for (const [i, button] of [...paper.children].entries()) {
+      button.prepend(el("span", { class: "reel-swatch " + PAPERS[i][0], "aria-hidden": "true", text: "Aa" }));
+    }
+  }
   const account = accountField(draft.account);
   const count = el("span", { class: "small", id: "writing-count" });
   const error = el("p", { id: "writing-error", role: "alert" });
   const submissionError = el("p", { class: "submission-error", role: "alert" });
   const warning = el("p", { class: "fit-note", role: "status" });
-  const go = el("button", { class: "btn", type: "submit", text: single ? "Make card →" : "Make slides →" });
+  const go = el("button", { class: "btn", type: "submit", text: reel ? "Make the reel" : single ? "Make card →" : "Make slides →" });
   const copy = el("div", { class: "proof-text" });
-  const frame = el("div", { class: "proof-frame" }, copy);
-  const proof = el("div", { class: single ? "proof" : "proof cover", "aria-hidden": "true" }, frame);
+  const proofTitle = el("div", { class: "reel-proof-title" });
+  const frame = el("div", { class: "proof-frame" }, reel && proofTitle, copy);
+  const proof = el("div", { class: reel ? "proof reel-proof" : single ? "proof" : "proof cover", "aria-hidden": "true" }, frame);
   const style = el("span", { class: "small" });
 
   // Fit the local draft to the renderer's proportions. Production determines final line breaks.
   function fit() {
     if (!proof.isConnected || !frame.clientHeight) return;
-    let size = single ? 84 : 120;
+    const height = reel ? frame.clientHeight - copy.offsetTop : frame.clientHeight;
+    let size = reel ? 112 : single ? 84 : 120;
     do {
       copy.style.fontSize = size / 10.8 + "cqw";
-      const fits = copy.scrollHeight <= frame.clientHeight;
+      const fits = copy.scrollHeight <= height;
       const wrapped = copy.scrollHeight > (copy.textContent.split("\n").length + 0.1) * parseFloat(getComputedStyle(copy).lineHeight);
       if (fits && (!single || !wrapped || size <= 44)) break;
       size -= 4;
     } while (size >= 40);
-    warning.textContent = copy.scrollHeight > frame.clientHeight
-      ? "This text may not fit. Try fewer lines or a shorter quote." : "";
+    warning.textContent = copy.scrollHeight > height
+      ? (reel ? "This line may need to be shorter." : "This text may not fit. Try fewer lines or a shorter quote.") : "";
   }
   function draw() {
     const characters = Array.from(text.value);
@@ -418,11 +429,12 @@ function compositionScreen(single) {
     text.setAttribute("aria-invalid", String(over));
     error.textContent = over ? "Shorten your writing by " + (length - limit) + " characters." : "";
     const first = text.value.trim().split("\n", 1)[0].trim().replace(/[.,;:!?]+$/, "");
-    const content = single ? characters.slice(0, limit).join("") : title.value.trim() || Array.from(first).slice(0, 60).join("");
-    copy.textContent = content.trim() ? content : single ? "Your words here" : "Your title here";
+    const content = reel ? text.value.trim().split("\n", 1)[0].trim() : single ? characters.slice(0, limit).join("") : title.value.trim() || Array.from(first).slice(0, 60).join("");
+    proofTitle.textContent = title.value.trim() || Array.from(first).slice(0, 60).join("");
+    copy.textContent = content.trim() ? content : (single || reel) ? "Your words here" : "Your title here";
     const midnight = paper?.dataset.value === "midnight";
     proof.classList.toggle("midnight", midnight);
-    style.textContent = (midnight ? "Midnight" : "Ivory") + " · 4:5";
+    style.textContent = (midnight ? "Midnight" : "Ivory") + (reel ? " · 9:16" : " · 4:5");
     fit();
   }
   function keep() {
@@ -447,13 +459,13 @@ function compositionScreen(single) {
     event.preventDefault();
     if (go.disabled) return;
     if (!text.value.trim() || Array.from(text.value).length > limit) {
-      if (!text.value.trim()) error.textContent = single ? "Enter a quote first." : "Enter your poem first.";
+      if (!text.value.trim()) error.textContent = reel ? "Enter your text first." : single ? "Enter a quote first." : "Enter your poem first.";
       text.setAttribute("aria-invalid", "true");
       text.focus();
       return;
     }
     const payload = { text: text.value, title: title.value, account: account.select.value || undefined };
-    if (single) Object.assign(payload, { content_type: "post.single", template: paper.dataset.value });
+    if (single || reel) Object.assign(payload, { content_type: reel ? REEL : "post.single", template: paper.dataset.value });
     const snapshot = sessionStorage.getItem(key);
     go.disabled = true;
     submissionError.textContent = "";
@@ -461,7 +473,7 @@ function compositionScreen(single) {
       const job = await api("/api/jobs", { json: payload });
       if (sessionStorage.getItem(key) === snapshot) {
         sessionStorage.removeItem(key);
-        if (!single) sessionStorage.removeItem("ink-draft");
+        if (!single && !reel) sessionStorage.removeItem("ink-draft");
       }
       if (go.isConnected) location.hash = "#/job/" + enc(job.slug);
     } catch (err) {
@@ -471,23 +483,25 @@ function compositionScreen(single) {
   }
 
   const editor = el("div", { class: "writing" },
-    el("label", { class: "field", for: "title" }, single ? "Project title" : "Cover title", title),
+    el("label", { class: "field", for: "title" }, reel ? "Title" : single ? "Project title" : "Cover title", title),
     single && el("p", { class: "muted", text: "The project title stays off the card." }),
     el("div", { class: "row" },
-      el("label", { for: text.id, text: single ? "Your quote" : "Original writing" }), count),
+      el("label", { for: text.id, text: reel ? "Your text" : single ? "Your quote" : "Original writing" }), count),
     text, error,
+    reel && el("p", { class: "muted", text: "Each line or sentence gets its own screen." }),
+    reel && el("div", { class: "field" }, "Paper", paper),
     account.field);
   const preview = el("section", { class: "writing-preview" },
-    el("div", { class: "row" }, el("strong", { text: single ? "Card preview" : "Cover preview" }), style),
+    el("div", { class: "row" }, el("strong", { text: reel ? "Reel preview" : single ? "Card preview" : "Cover preview" }), style),
     proof, warning,
-    paper,
-    el("p", { class: "muted", text: single ? "Line breaks may shift during production." : "The studio divides your writing into slides during production." }));
+    !reel && paper,
+    !reel && el("p", { class: "muted", text: single ? "Line breaks may shift during production." : "The studio divides your writing into slides during production." }));
   const actions = el("div", { class: "writing-actions" }, submissionError,
     el("p", { class: "muted", text: "Only spelling is corrected. You review every change." }), go);
   return [
     el("a", { class: "back", href: single ? "#/templates/single" : "#/new", text: single ? "← Templates" : "← Create" }),
-    el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
-    el("form", { class: "composition", onsubmit: submit }, editor, preview, actions),
+    reel ? el("h1", { class: "prompt", text: "From text" }) : el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
+    el("form", { class: reel ? "composition reel-compose" : "composition", onsubmit: submit }, editor, preview, actions),
   ];
 }
 
@@ -643,6 +657,202 @@ function reviewPreview(job, position) {
   return stage;
 }
 
+
+function reelPlayer(src, poster) {
+  return el("section", { class: "sample-stage reel-stage", "aria-label": "Reel preview" },
+    el("video", { src, poster, controls: true, playsinline: true, preload: "metadata", "aria-label": "Reel video" }));
+}
+
+const reelDrafts = new Map();
+
+function reelReview(job, approve) {
+  const { slug, slide_rev: rev, slides, screen_times: times, slide_texts: texts } = job;
+  const url = `/api/jobs/${enc(slug)}`;
+  const poster = slides.length ? slideUrl("job", slug, slides[0], rev) : null;
+  const stage = poster && reelPlayer(`${url}/video?v=${enc(rev)}`, poster);
+  const video = stage?.firstElementChild;
+  const saved = { pace: "natural", pauses: [], emphasis: null, cover: 0, ...job.reel };
+  saved.pauses = [...saved.pauses].sort((a, b) => a - b);
+  const draft = reelDrafts.get(slug) || { changes: {}, selected: 0, sending: false };
+  reelDrafts.set(slug, draft);
+  if (!draft.sending) for (const [key, value] of Object.entries(draft.changes)) {
+    if (JSON.stringify(value) === JSON.stringify(saved[key])) delete draft.changes[key];
+  }
+  const editable = job.state === "ready" || job.state === "needs you";
+  const values = () => ({ ...saved, ...draft.changes });
+  const reason = el("p", { class: "muted reel-reason", id: "reel-approve-reason", role: "status", hidden: true });
+  if (!texts?.length) return { stage, reason };
+
+  let selected = Math.min(draft.selected, texts.length - 1);
+  const marks = texts.map(() => el("span", { class: "small" }));
+  const lines = texts.map((text, i) => el("button", {
+    class: "reel-line", type: "button", "aria-pressed": "false",
+    onclick: () => {
+      selected = draft.selected = i;
+      if (video && Number.isFinite(times?.[i])) video.currentTime = times[i];
+      paint();
+    },
+  }, el("span", { text }), marks[i]));
+  const source = el("section", { class: "reel-source" },
+    el("h2", { class: "title", text: "Your writing" }),
+    el("p", { class: "muted", text: editable ? "Choose a line to seek or change its settings." : "Choose a line to seek." }),
+    el("div", { class: "reel-lines" }, lines));
+
+  const pace = choice("Pace", [["slow", "Slow"], ["natural", "Natural"], ["quick", "Quick"]], values().pace);
+  pace.addEventListener("click", () => set("pace", pace.dataset.value));
+  const heading = el("h2", { class: "title" });
+  const selectedText = el("p", { class: "reel-selected" });
+  const toggle = (text, change) => el("input", { type: "checkbox", class: "reel-switch", role: "switch", "aria-label": text, onchange: change });
+  const pause = toggle("Longer pause", () => {
+    const pauses = new Set(values().pauses);
+    if (pause.checked) pauses.add(selected); else pauses.delete(selected);
+    set("pauses", [...pauses].sort((a, b) => a - b));
+  });
+  const emphasis = toggle("Emphasise this line", () => set("emphasis", emphasis.checked ? selected : null));
+  const cover = el("button", { class: "btn secondary", type: "button", text: "Use as cover",
+    onclick: () => set("cover", selected) });
+  const redraw = el("p", { class: "muted", text: "Redrawing takes about 20 seconds." });
+  const update = el("button", { class: "btn", type: "button", text: "Update the video", onclick: async () => {
+    if (draft.sending || !Object.keys(draft.changes).length) return;
+    draft.sending = true;
+    paint();
+    try {
+      await api(`${url}/changes`, { json: { reel: draft.changes } });
+      draft.changes = {};
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      draft.sending = false;
+      if (route === `job/${enc(slug)}` && (!update.isConnected || !Object.keys(draft.changes).length)) render(true);
+      else paint();
+    }
+  } });
+  const pacing = editable && el("section", { class: "reel-settings reel-pace" },
+    el("h2", { class: "title", text: "Pace" }), pace);
+  const settings = editable && el("section", { class: "reel-settings" },
+    poster && el("div", { class: "reel-line-settings reel-cover-setting" },
+      el("h2", { class: "title", text: "Cover" }),
+      el("img", { src: poster, alt: "Current cover" }),
+      el("p", { class: "muted", text: "Choose a line to change the cover." })),
+    el("div", { class: "reel-line-settings" }, heading, selectedText,
+      el("label", { class: "row" }, "Longer pause", pause),
+      el("label", { class: "row" }, "Emphasise this line", emphasis), cover),
+    redraw, update);
+
+  function set(key, value) {
+    if (draft.sending) return;
+    if (JSON.stringify(value) === JSON.stringify(saved[key])) delete draft.changes[key];
+    else draft.changes[key] = value;
+    paint();
+  }
+
+  function paint() {
+    const current = values();
+    const dirty = Object.keys(draft.changes).length > 0;
+    lines.forEach((line, i) => {
+      line.setAttribute("aria-pressed", String(i === selected));
+      marks[i].textContent = [
+        current.pauses.includes(i) && "Longer pause",
+        current.emphasis === i && "Emphasised",
+        current.cover === i && "Cover",
+      ].filter(Boolean).join(" \u00b7 ");
+    });
+    heading.textContent = `Line ${selected + 1}`;
+    selectedText.textContent = texts[selected];
+    pause.checked = current.pauses.includes(selected);
+    emphasis.checked = current.emphasis === selected;
+    for (const button of pace.children) button.disabled = draft.sending;
+    pause.disabled = emphasis.disabled = update.disabled = draft.sending;
+    cover.disabled = draft.sending || current.cover === selected;
+    update.hidden = redraw.hidden = !dirty;
+    reason.hidden = !(approve && (dirty || draft.sending));
+    reason.textContent = draft.sending ? "Sending video changes." : "Update the video before approving.";
+    if (approve) {
+      approve.disabled = dirty || draft.sending;
+      if (reason.hidden) approve.removeAttribute("aria-describedby");
+      else approve.setAttribute("aria-describedby", reason.id);
+    }
+  }
+
+  let playing = -1;
+  function markPlaying() {
+    const i = times?.findIndex((time, index) => index < texts.length && video.currentTime >= time && video.currentTime < times[index + 1]);
+    const next = i === -1 && video.ended ? texts.length - 1 : i;
+    if (next === playing) return;
+    lines[playing]?.removeAttribute("aria-current");
+    lines[next]?.setAttribute("aria-current", "true");
+    playing = next;
+  }
+  video?.addEventListener("timeupdate", markPlaying);
+  if (video) markPlaying();
+  paint();
+  return { stage, pacing, source, settings, reason };
+}
+
+function editReelScreen(job) {
+  const title = el("input", { class: "text", id: "title", maxlength: 80, value: job.title });
+  const paper = choice("Paper", PAPERS, job.template || "ivory");
+  const caption = el("textarea", { class: "poem small-text", id: "caption", maxlength: 2200 });
+  caption.value = job.caption;
+  const texts = job.slide_texts;
+  const screens = texts.map((text, i) => {
+    const input = el("textarea", { class: "poem small-text", id: `screen-${i + 1}`, required: true });
+    input.value = text;
+    return input;
+  });
+  const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
+  const form = el("form", { class: "types", onsubmit: e => {
+    e.preventDefault();
+    if (send.disabled) return;
+    const payload = {};
+    if (title.value.trim() !== job.title) payload.title = title.value;
+    if (paper.dataset.value !== (job.template || "ivory")) payload.template = paper.dataset.value;
+    if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
+    const edited = {};
+    for (const [i, input] of screens.entries()) {
+      if (!input.value.trim()) { toast("Enter text for this screen."); input.focus(); return; }
+      if (input.value !== texts[i]) edited[i] = input.value;
+    }
+    if (Object.keys(edited).length) payload.slide_text = edited;
+    sendChanges(job, send, payload);
+  } },
+    el("label", { class: "field", for: title.id }, "Title", title),
+    el("div", { class: "field" }, "Paper", paper),
+    el("label", { class: "field", for: caption.id }, "Caption", caption),
+    captionHint(job),
+    screens.map((input, i) => el("label", { class: "field", for: input.id }, `Screen ${i + 1}`, input)),
+    send);
+  return [...header("Request changes", `#/job/${enc(job.slug)}`, job.title), form];
+}
+
+function saveReel(id) {
+  const href = `/api/vault/${enc(id)}/video`;
+  const filename = "ink-reel.mp4";
+  const download = el("a", { class: "btn secondary", href, download: filename, text: "Save video" });
+  const save = el("button", { class: "btn", type: "button", text: "Save video", onclick: async () => {
+    save.disabled = true;
+    try {
+      const res = await fetch(href, { credentials: "same-origin" });
+      if (!res.ok) throw new Error("Could not load the video");
+      const files = [new File([await res.blob()], filename, { type: "video/mp4" })];
+      if (navigator.canShare({ files })) {
+        await navigator.share({ files });
+        return;
+      }
+    } catch (err) {
+      if (err.name === "AbortError") return;
+    } finally {
+      save.disabled = false;
+    }
+    save.replaceWith(download);
+    download.focus();
+    download.click();
+  } });
+  return el("div", { class: "types" },
+    el("p", { class: "muted", text: "Silent on purpose. Add a song in Instagram." }),
+    navigator.canShare && navigator.share ? save : download);
+}
+
 async function jobScreen(slug, refresh) {
   const job = await api(`/api/jobs/${enc(slug)}`);
   changed(`job/${slug}`, job, refresh);
@@ -698,7 +908,7 @@ async function jobScreen(slug, refresh) {
   const actions = [];
   if (job.state === "ready") {
     actions.push(el("button", {
-      class: "btn", type: "button", text: "Approve and save to vault",
+      class: "btn", type: "button", text: isReel(job) ? "Approve reel" : "Approve and save to vault",
       onclick: async (e) => {
         e.target.disabled = true;
         try {
@@ -709,7 +919,7 @@ async function jobScreen(slug, refresh) {
       },
     }));
   } else if (job.state === "needs you") {
-    spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
+    spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${isReel(job) ? "video is" : isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
     actions.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
   }
@@ -717,21 +927,28 @@ async function jobScreen(slug, refresh) {
     class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes",
   }));
 
+  const reel = isReel(job);
+  const review = reel ? reelReview(job, job.state === "ready" ? actions[0] : null) : null;
+  const reviewActions = actions.length > 0 && el("div", { class: "review-actions" }, review?.reason, actions);
   const writing = () => el("div", { class: "review-text", text: job.writing });
-  return [el("div", { class: "review" },
+  return [el("div", { class: reel ? "review reel-review" : "review" },
     el("div", { class: "review-head" }, out),
+    review?.stage,
+    review?.pacing,
     el("div", { class: "review-source" },
       spelling.length > 0 && el("section", { class: "review-spelling" }, spelling),
-      el("section", { class: "review-original" }, el("h2", { class: "title", text: "Your writing" }), writing())),
-    job.slides.length > 0 && reviewPreview(job, reviewPosition),
+      reel ? review.source : el("section", { class: "review-original" }, el("h2", { class: "title", text: "Your writing" }), writing())),
+    !reel && job.slides.length > 0 && reviewPreview(job, reviewPosition),
     el("div", { class: "review-details" },
+      review?.settings,
+      reel && reviewActions,
       Boolean(job.caption) && el("section", { class: "review-caption" },
         el("div", { class: "row" }, el("h2", { class: "title", text: "Caption" }), copyButton(job.caption)),
         el("pre", { class: "caption", text: job.caption })),
       job.songs.length > 0 && el("section", { class: "review-songs" }, songsList(job.songs)),
-      el("details", {}, el("summary", { class: "title", text: "Your writing" }), writing()),
-      actions.length > 0 && el("div", { class: "review-actions" }, actions),
-      actions.length > 0 && quoteCardLink(job)))];
+      !reel && el("details", {}, el("summary", { class: "title", text: "Your writing" }), writing()),
+      !reel && reviewActions,
+      !reel && actions.length > 0 && quoteCardLink(job)))];
 }
 
 function captionHint(job) {
@@ -744,7 +961,7 @@ function sendChanges(job, btn, payload) {
   if (!Object.keys(payload).length) { toast("Nothing has changed yet"); return; }
   act(btn, async () => {
     await api(`/api/jobs/${enc(job.slug)}/changes`, { json: payload });
-    toast(`Sent. The studio is redoing the ${isCard(job) ? "card" : "slides"}`);
+    toast(`Sent. The studio is redoing the ${isReel(job) ? "video" : isCard(job) ? "card" : "slides"}`);
     location.hash = `#/job/${enc(job.slug)}`;
   });
 }
@@ -799,6 +1016,7 @@ async function editScreen(slug) {
   const job = await api(`/api/jobs/${enc(slug)}`);
   if (!job.units) { serverOutdated = true; return outdatedScreen(); }
   if (!job.units.length) return [...header("Request changes", `#/job/${enc(slug)}`, "This post has not finished running yet.")];
+  if (isReel(job)) return editReelScreen(job);
   if (isCard(job)) return editCardScreen(job);
   const starts = new Set(job.starts);
   const original = [...starts].sort((a, b) => a - b).join(",");
@@ -916,10 +1134,10 @@ async function editScreen(slug) {
 
 function tile(item) {
   const first = item.cover;
-  return el("a", { class: "tile", href: `#/vault/${enc(item.id)}` },
+  return el("a", { class: isReel(item) ? "tile reel-tile" : "tile", href: `#/vault/${enc(item.id)}` },
     first ? el("img", { src: slideUrl("vault", item.id, first, item.approved_at), alt: "", loading: "lazy", decoding: "async" }) : el("div", { class: "ph" }),
     el("span", { class: "title", text: item.title }),
-    el("span", { class: item.posted ? "good" : "small", text: item.posted ? "Posted" : slideCount(item, item.slides) }));
+    el("span", { class: item.posted ? "good" : "small", text: isReel(item) && item.posted ? "Reel · Posted" : item.posted ? "Posted" : slideCount(item, item.slides) }));
 }
 
 async function vaultScreen() {
@@ -941,8 +1159,10 @@ async function itemScreen(id) {
   const label = item.number ? `ink-${String(item.number).padStart(3, "0")}` : "ink-card";
   return [
     ...header(item.title, "#/vault", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
-    slideStrip("vault", item.id, item.slide_files, item.approved_at),
-    el("div", { class: "btns" },
+    item.video === "reel.mp4"
+      ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.cover, item.approved_at))
+      : slideStrip("vault", item.id, item.slide_files, item.approved_at),
+    item.video === "reel.mp4" ? saveReel(item.id) : el("div", { class: "btns" },
       el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
@@ -1081,7 +1301,7 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
+    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card" || name === "reel")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -1092,6 +1312,7 @@ async function render(keepScroll) {
     else if (name === "projects") nodes = await homeScreen(keepScroll, true);
     else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
     else if (name === "compose") nodes = compositionScreen(false);
+    else if (name === "reel") nodes = compositionScreen(false, true);
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
@@ -1122,7 +1343,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   connectEvents();
   // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
-  if (!/^(compose|card|edit|account)/.test(route)) render(true);
+  if (!/^(compose|card|reel|edit|account)/.test(route)) render(true);
 });
 
 applyTheme();
