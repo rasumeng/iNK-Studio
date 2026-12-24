@@ -39,10 +39,30 @@ TIPS = """Three small habits that made my mornings easier
 3. Write one line about today, even a dull one.
 """
 
+SAID = """So um, here are three things I wish I knew before I grew tomatoes. First, plant them deep, right up to the top leaves.
+Second, water the the soil and not the leaves. And um, third, pick them early and let them finish on the window."""
+
+
+def sample_clip(root, folder):
+    """An uploaded video with made-up speech, so no speech model is needed."""
+    from ink import clip, jobs
+
+    words, at = [], 1.2
+    for word in SAID.split():
+        words.append([word, round(at, 2)])
+        at += 1.9 if word[-1] in ".!?" else 0.34
+    seconds = round(at, 1)
+    quiet = [[round(t + 0.4, 2), round(t + 1.9, 2)] for w, t in words if w[-1] in ".!?"]
+    clip.hear = lambda base, info: {"words": words, "quiet": [[0, 1.2], *quiet]}
+    video = Path(folder) / "sample.mp4"
+    clip._ffmpeg("-f", "lavfi", "-i", f"gradients=s=540x960:c0=0x6b7f5c:c1=0xd9b28c:duration={seconds}:speed=0.02:rate=30",
+                 "-f", "lavfi", "-i", f"sine=220:duration={seconds}", "-shortest", video)
+    return jobs.create_clip(root, video, "Tomato tips", "")
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card} and {reel} become the sample jobs")
+    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel} and {clip} become the sample jobs")
     ap.add_argument("name")
     ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
     a = ap.parse_args()
@@ -62,7 +82,8 @@ def main():
         card = jobs.create_job(root, "I leave the second cup out\nin case the day has company.", "Company", "", {},
                                content_type=jobs.SINGLE)
         reel = jobs.create_job(root, TIPS, "Three small habits", "", {}, content_type=jobs.REEL)
-        for job in (poem, card, reel):
+        clip = sample_clip(root, tmp) if "{clip}" in a.route else None
+        for job in filter(None, (poem, card, reel, clip)):
             jobs.run_job(job, config)
 
         with socket.socket() as s:
@@ -73,7 +94,7 @@ def main():
         while not web.started:
             time.sleep(0.05)
         base = f"http://127.0.0.1:{port}"
-        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name)
+        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, clip=clip and clip.name)
         with sync_playwright() as p:
             browser = p.chromium.launch()
             for size, (w, h) in SIZES.items():
