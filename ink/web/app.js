@@ -496,17 +496,6 @@ function readDraft(key) {
   try { return JSON.parse(sessionStorage.getItem(key)) || {}; } catch { return {}; }
 }
 
-function charCount(text) {
-  const count = el("span", { class: "small", "aria-live": "off" });
-  const draw = () => {
-    count.textContent = `${text.value.length} of ${MAX_CARD} characters`;
-    count.className = text.value.length > MAX_CARD ? "warn" : "small";
-  };
-  text.addEventListener("input", draw);
-  draw();
-  return count;
-}
-
 // Opens the card screen with the poem's quote already in it.
 function quoteCardLink(job) {
   if (isCard(job) || !job.quote) return null;
@@ -552,7 +541,7 @@ function copyButton(text) {
   return el("button", {
     class: "btn secondary", type: "button", text: "Copy caption",
     onclick: async () => {
-      try { await navigator.clipboard.writeText(text); toast("Caption copied"); }
+      try { await navigator.clipboard.writeText(typeof text === "function" ? text() : text); toast("Caption copied"); }
       catch { toast("Press and hold the caption to copy it"); }
     },
   });
@@ -583,68 +572,270 @@ function slideStrip(kind, id, names, rev) {
 // Keep the position even if a live update briefly replaces the preview with progress.
 let reviewPosition;
 
-function reviewPreview(job, position) {
-  const names = isCard(job) ? job.slides.slice(0, 1) : job.slides;
-  const urls = names.map(name => slideUrl("job", job.slug, name, job.slide_rev));
-  const track = el("div", { class: "sample-track" }, urls.map((src, i) =>
-    el("img", { src, alt: isCard(job) ? "Your quote card" : `Slide ${i + 1} of ${urls.length}` })));
-  const stage = el("section", { class: "sample-stage review-stage", "aria-label": "Post preview" }, track);
-  if (urls.length === 1) return stage;
-
-  track.tabIndex = 0;
-  track.setAttribute("role", "group");
-  track.setAttribute("aria-label", "Slides. Use left and right arrow keys to navigate.");
+// Keep one renderer per review. Fitting and drawing both mutate the same iframe.
+function slideCanvas(job, position, { onSlide, onStatus }) {
+  const frame = el("iframe", { src: "/template/slide.html", title: "Slide preview", tabindex: -1 });
+  const layer = el("div", { class: "hit-layer", tabindex: 0, role: "group",
+    "aria-label": "Slide elements. Select one to move it with arrow keys. Shift moves one pixel. Escape deselects." });
+  const sheet = el("div", { class: "sheet" }, frame, layer);
+  const tools = el("div", { class: "element-tools", role: "group", "aria-label": "Selected element" });
+  const hidden = el("div", { class: "element-tools" });
+  const hint = el("p", { class: "muted" });
   const counter = el("span", { role: "status" });
-  const arrow = (step, text, label) => el("button", {
-    class: "icon-btn", type: "button", text, "aria-label": label,
-    onclick: e => {
-      select(position.index + step);
-      if (e.currentTarget.disabled) track.focus({ preventScroll: true });
-    },
-  });
-  const prev = arrow(-1, "←", "Previous slide");
-  const next = arrow(1, "→", "Next slide");
-  const thumbs = urls.map((src, i) => el("button", {
-    type: "button", "aria-label": `Show slide ${i + 1}`, onclick: () => select(i),
-  }, el("img", { src, alt: "" })));
-  const strip = el("div", { class: "review-thumbs" }, thumbs);
-  stage.append(el("div", { class: "sample-controls" }, prev, counter, next), strip);
+  const prev = el("button", { class: "icon-btn", text: "←", "aria-label": "Previous slide", onclick: () => go(-1) });
+  const next = el("button", { class: "icon-btn", text: "→", "aria-label": "Next slide", onclick: () => go(1) });
+  const controls = el("div", { class: "sample-controls" }, prev, counter, next);
+  const strip = el("div", { class: "review-thumbs" });
+  const stage = el("section", { class: "sample-stage review-stage", "aria-label": "Post preview" },
+    sheet, tools, hint, hidden, controls, strip);
+  let data, looks, selected, drag, boxes = {}, errors = {}, coverOnly, size, style;
+  const locked = i => coverOnly && i > 0;
+  let revision = 0, running = false, refit = false;
+  const index = () => position.index;
+  const look = () => looks[index()] || {};
+  const scale = () => sheet.getBoundingClientRect().width / 1080;
+  const observer = new ResizeObserver(() => { frame.style.transform = `scale(${scale()})`; });
+  const unchecked = new Set();
+  frame.onload = async () => {
+    const doc = frame.contentDocument;
+    if (!frame.contentWindow.fitSize) { onStatus("Couldn’t load the slide template."); return; }
+    observer.observe(sheet);
+    try {
+      await Promise.all([...doc.fonts].map(font => font.load()));
+    } catch {
+      onStatus("Couldn’t load the slide fonts. Reload to try again.");
+      return;
+    }
+    style = doc.head.appendChild(doc.createElement("style"));
+    draw();
+  };
 
-  function mark(i) {
-    position.index = i;
-    counter.textContent = `${i + 1} / ${urls.length}`;
-    prev.disabled = i === 0;
-    next.disabled = i === urls.length - 1;
-    for (const thumb of thumbs) thumb.removeAttribute("aria-current");
-    thumbs[i].setAttribute("aria-current", "true");
-    strip.scrollLeft = thumbs[i].offsetLeft - (strip.clientWidth - thumbs[i].offsetWidth) / 2;
+  function draw() {
+    revision++;
+    if (!data || !style || !stage.isConnected) return;
+    onStatus("Checking layout…");
+    if (running) return;
+    running = true;
+    requestAnimationFrame(async () => {
+      const ticket = revision;
+      const stale = () => ticket !== revision || !stage.isConnected;
+      const renderer = frame.contentWindow;
+      const { pages, styles, template, single } = data;
+      const i = index();
+      try {
+        if (stale()) return;
+        if (refit) {
+          style.textContent = styles[template];
+          const fit = await renderer.fitSize(pages, single);
+          if (stale()) return;
+          if (fit.bad != null) {
+            sheet.classList.add("invalid");
+            onStatus(`Text won’t fit on ${single ? "the card" : "slide " + (fit.bad + 1)}. Shorten it or split it.`);
+            return;
+          }
+          size = fit.size;
+          errors = {};
+          // A new shared size can put a different slide over the edge.
+          unchecked.clear();
+          pages.forEach((_, k) => unchecked.add(k));
+          refit = false;
+        }
+        for (const k of unchecked) {
+          if (k === i) continue;
+          const overflow = await renderer.drawSlide(pages[k], size, locked(k) ? {} : looks[k]);
+          if (stale()) return;
+          errors[k] = overflow;
+          unchecked.delete(k);
+        }
+        const off = await renderer.drawSlide(pages[i], size, locked(i) ? {} : look());
+        if (stale()) return;
+        unchecked.delete(i);
+        errors[i] = off;
+        boxes = renderer.slideBoxes();
+        sheet.classList.remove("invalid");
+        if (selected) markBoxes(); else select(null);
+        const bad = off.length ? i : Object.keys(errors).find(k => errors[k].length);
+        onStatus(bad == null ? "" : `The ${errors[bad][0]} runs off ${single ? "the card" : "slide " + (+bad + 1)}. Move or reset it.`);
+      } catch {
+        if (!stale()) onStatus("Couldn’t draw the slide. Try refreshing the preview.");
+      } finally {
+        running = false;
+        if (ticket !== revision) draw();
+      }
+    });
   }
-  function select(i) {
-    if (i < 0 || i >= urls.length) return;
-    track.scrollLeft = i * track.getBoundingClientRect().width;
-    mark(i);
+
+  function markBoxes() {
+    for (const button of [...layer.children]) {
+      if (!boxes[button.dataset.name] || locked(index())) button.remove();
+    }
+    if (locked(index())) return;
+    for (const [name, b] of Object.entries(boxes)) {
+      let hit = layer.querySelector(`[data-name="${name}"]`);
+      if (!hit) {
+        hit = el("button", { class: "element-hit", "data-name": name, "aria-label": "Select " + name,
+          onclick: e => { if (!e.detail) select(name); } });
+        layer.append(hit);
+      }
+      hit.setAttribute("aria-pressed", String(selected === name));
+      Object.assign(hit.style, {
+        left: (b.left + b.right) / 21.6 + "%", top: (b.top + b.bottom) / 27 + "%",
+        width: (b.right - b.left) / 10.8 + "%", height: (b.bottom - b.top) / 13.5 + "%",
+      });
+    }
   }
-  track.addEventListener("scroll", () => {
-    const i = Math.round(track.scrollLeft / track.clientWidth);
-    if (i !== position.index && thumbs[i]) mark(i);
-  });
-  stage.addEventListener("keydown", e => {
-    if (e.altKey || e.metaKey || e.ctrlKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+
+  function change(name, patch) {
+    const slide = { ...look() };
+    const item = patch ? { ...slide[name], ...patch } : {};
+    const defaults = { x: 0, y: 0, size: 100, align: "left", hide: false };
+    for (const key of Object.keys(item)) if (item[key] === defaults[key]) delete item[key];
+    if (Object.keys(item).length) slide[name] = item;
+    else delete slide[name];
+    looks[index()] = slide;
+    unchecked.add(index());
+    draw();
+  }
+
+  function select(name) {
+    selected = name;
+    layer.classList.toggle("moving", !!name);
+    markBoxes();
+    tools.replaceChildren();
+    hidden.replaceChildren();
+    const moveHint = window.matchMedia("(pointer: coarse)").matches
+      ? "Drag to move" : "Drag to move · Arrow keys nudge · Shift for 1 px";
+    hint.textContent = locked(index()) ? "Save or undo break changes before arranging this slide."
+      : name ? moveHint : "Select an element to arrange it.";
+    if (locked(index())) return;
+    const action = (text, onclick, label = text) => el("button", { text, onclick, "aria-label": label });
+    for (const [key, item] of Object.entries(look())) {
+      if (item.hide) hidden.append(action("Show " + key, () => { change(key, { hide: false }); select(key); }));
+      else if (!name && errors[index()]?.includes(key)) hidden.append(action("Reset " + key, () => { change(key); select(null); }));
+    }
+    if (!name) return;
+    const update = patch => {
+      change(name, patch);
+      sync();
+    };
+    const sync = () => {
+      const own = look()[name] || {};
+      minus.disabled = own.size === 50;
+      plus.disabled = own.size === 200;
+      for (const button of tools.querySelectorAll("[data-align]"))
+        button.setAttribute("aria-pressed", String(button.dataset.align === (own.align || "left")));
+    };
+    const resize = delta => update({ size: Math.max(50, Math.min(200, (look()[name]?.size || 100) + delta)) });
+    const minus = action("−", () => resize(-5), "Decrease size");
+    const plus = action("+", () => resize(5), "Increase size");
+    if (name !== "rule") tools.append(minus, plus);
+    if (name === "text") {
+      for (const align of ["left", "center", "right"]) {
+        const button = action("", () => update({ align }), "Align " + align);
+        button.dataset.align = align;
+        tools.append(button);
+      }
+    } else tools.append(action("Hide", () => { change(name, { hide: true }); select(null); layer.focus(); }));
+    tools.append(action("Reset", () => { update(null); }), action("✓", () => { select(null); layer.focus(); }, "Done arranging"));
+    sync();
+  }
+
+  function move(x, y) {
+    const clamp = (n, limit) => Math.max(-limit, Math.min(limit, Math.round(n)));
+    change(selected, { x: clamp(x, 1080), y: clamp(y, 1350) });
+  }
+  layer.onpointerdown = e => {
+    if (!data || !e.isPrimary || e.button !== 0) return;
+    const name = e.target.dataset.name;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, name, swipe: !selected,
+      box: boxes[name], own: look()[name] || {} };
+    layer.setPointerCapture(e.pointerId);
+  };
+  layer.onpointermove = e => {
+    if (drag?.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    drag.moved = true;
+    if (!drag.box || (drag.swipe && e.pointerType === "touch")) return;
+    if (selected !== drag.name) select(drag.name);
+    const { box, own } = drag;
+    const snap = (delta, center) => Math.abs(delta - center) < 16 ? center : delta;
+    move((own.x || 0) + snap(dx / scale(), 540 - (box.left + box.right) / 2),
+      (own.y || 0) + snap(dy / scale(), 675 - (box.top + box.bottom) / 2));
+  };
+  layer.onpointercancel = () => { drag = null; };
+  layer.onpointerup = e => {
+    if (drag?.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved) select(drag.name);
+    else if (drag.swipe && !selected && Math.abs(dx) > Math.max(32, Math.abs(e.clientY - drag.y))) go(dx < 0 ? 1 : -1);
+    layer.focus({ preventScroll: true });
+    drag = null;
+  };
+  stage.onkeydown = e => {
+    if (!data || e.altKey || e.metaKey || e.ctrlKey) return;
+    if (e.key === "Escape") { select(null); layer.focus(); return; }
+    const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!direction) return;
+    const [dx, dy] = direction;
+    if (!selected && !dx) return;
     e.preventDefault();
-    const i = position.index + (e.key === "ArrowLeft" ? -1 : 1);
-    select(i);
-    if (strip.contains(e.target)) thumbs[i]?.focus({ preventScroll: true });
-    else if (e.target.disabled) track.focus({ preventScroll: true });
-  });
-  // The track has a measurable width only after render() attaches it.
-  requestAnimationFrame(() => {
-    if (stage.isConnected) select(Math.min(position.index, urls.length - 1));
-  });
-  return stage;
+    if (!selected) go(dx);
+    else {
+      const item = look()[selected] || {}, step = e.shiftKey ? 1 : 10;
+      move((item.x || 0) + step * dx, (item.y || 0) + step * dy);
+    }
+  };
+
+  function go(step) {
+    const i = index() + step;
+    if (!data?.pages[i]) return;
+    position.index = i;
+    boxes = {};
+    show();
+    if (strip.contains(document.activeElement)) strip.children[i].focus({ preventScroll: true });
+  }
+  function show() {
+    const i = index(), count = data.pages.length;
+    onSlide(i, data.slide_texts);
+    drag = null;
+    select(null);
+    controls.hidden = strip.hidden = data.single;
+    prev.disabled = !i;
+    next.disabled = i === count - 1;
+    counter.textContent = `${i + 1} / ${count}`;
+    if (!data.single && strip.children.length !== count) {
+      strip.replaceChildren(...data.pages.map((_, k) => el("button", {
+        "aria-label": "Show slide " + (k + 1), onclick: () => go(k - index()),
+      }, job.slides[k] && job.slides.length === count ? el("img", {
+        src: slideUrl("job", job.slug, job.slides[k], job.slide_rev), alt: "",
+      }) : String(k + 1))));
+    }
+    if (!data.single) {
+      for (const thumb of strip.children) thumb.removeAttribute("aria-current");
+      const current = strip.children[i];
+      current.setAttribute("aria-current", "true");
+      strip.scrollLeft = current.offsetLeft - (strip.clientWidth - current.offsetWidth) / 2;
+    }
+    draw();
+  }
+  return {
+    stage,
+    dispose: () => observer.disconnect(),
+    update(preview, arrangements, regroup) {
+      data = preview;
+      looks = arrangements;
+      coverOnly = regroup;
+      position.index = Math.min(index(), data.pages.length - 1);
+      refit = true;
+      show();
+    },
+  };
 }
 
 async function jobScreen(slug, refresh) {
   const job = await api(`/api/jobs/${enc(slug)}`);
+  if (refresh && dirtyReview()) throw new Unchanged();
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
   const out = header(job.title, "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
@@ -657,20 +848,18 @@ async function jobScreen(slug, refresh) {
     return out;
   }
 
-  if (job.state === "error") {
-    out.push(el("div", { class: "card hl" },
-      el("span", { class: "warn", text: "It stopped with an error" }),
-      el("span", { class: "small", text: job.progress.error || "No details" })));
-  }
+  const spelling = [];
   if (job.state === "error" || job.state === "needs run") {
-    out.push(el("button", {
+    const rerun = el("button", {
       class: "btn", type: "button", text: "Run again",
       onclick: async () => { await api(`/api/jobs/${enc(slug)}/run`, { method: "POST" }); render(true); },
-    }));
-    return out;
+    });
+    if (job.state === "needs run") return [...out, rerun];
+    spelling.push(el("div", { class: "card hl" },
+      el("span", { class: "warn", text: "It stopped with an error" }),
+      el("span", { class: "small", text: job.progress?.error || "No details" }), rerun));
   }
 
-  const spelling = [];
   if (job.fixed.length) {
     spelling.push(el("h2", { class: "title", text: "Spelling fixed" }),
       el("div", { class: "card" }, job.fixed.map((f) =>
@@ -713,205 +902,218 @@ async function jobScreen(slug, refresh) {
   } else if (job.state === "approved") {
     actions.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
   }
-  if (actions.length) actions.push(el("a", {
-    class: "btn secondary", href: `#/edit/${enc(slug)}`, text: "Request changes",
-  }));
+  const single = isCard(job);
+  const title = el("input", { "aria-label": "Post title", maxlength: 80, value: job.title });
+  out[1].replaceChildren(title);
+  if (job.state === "approved") out[2].append(" · Saving changes requires a new approval.");
+  const caption = el("textarea", { class: "caption", "aria-label": "Caption", maxlength: 2200, rows: 5 });
+  caption.value = job.caption || "";
+  const paper = choice("Paper", PAPERS, job.template || "ivory");
+  const note = el("textarea", { class: "poem small-text", "aria-label": "Note for the studio", maxlength: 500,
+    placeholder: "For example, give the last line its own slide" });
+  note.value = job.note || "";
+  const starts = new Set(job.starts);
+  const sorted = () => [...starts].sort((a, b) => a - b);
+  const board = el("div", { class: "board" });
+  const reset = el("button", { class: "btn secondary", text: "Go back to automatic breaks",
+    hidden: job.splitter !== "author", onclick: () => {
+      automatic = !automatic;
+      reset.setAttribute("aria-pressed", String(automatic));
+      reset.textContent = automatic ? "Keep my breaks" : "Go back to automatic breaks";
+      refreshPreview();
+    } });
+  let automatic = false;
+  function drawBoard() {
+    const rows = [];
+    let number = 1;
+    job.units.forEach((line, i) => {
+      const start = starts.has(i);
+      const toggle = el("button", { class: start ? "chip" : "brk", text: start ? "Join above" : "+ New slide here",
+        "aria-label": start ? `Join line ${i + 1} with slide above` : `Start a new slide at line ${i + 1}`,
+        onclick: () => {
+          if (start) starts.delete(i); else starts.add(i);
+          drawBoard();
+          board.querySelectorAll("button")[i - 1].focus({ preventScroll: true });
+          refreshPreview();
+        } });
+      if (start) rows.push(el("div", { class: "slide-label" }, "Slide " + ++number, i ? toggle : null));
+      else if (i) rows.push(toggle);
+      rows.push(el("div", { class: "line", text: line }));
+    });
+    board.replaceChildren(...rows);
+  }
+  if (!single) drawBoard();
 
+  const typed = {}, looks = structuredClone(job.look || {});
+  const edited = new Set(job.edited_slides);
+  let body, regroup = false;
+  const words = el("textarea", { class: "poem slide-text", "aria-label": "Slide text", maxlength: single ? MAX_CARD : 1200 });
+  const restore = el("button", { class: "chip", text: "Use the poem’s words", onclick: () => {
+    if (edited.has(body)) typed[body] = "";
+    else delete typed[body];
+    words.value = edited.has(body) ? "" : job.slide_texts[body];
+    words.disabled = true;
+    refreshPreview();
+  } });
+  const label = el("summary", { class: "title" });
+  const retype = el("details", {}, label, words, el("p", { class: "muted", text: "Clear this field to restore the poem’s words." }), restore);
+  function showText(i, texts) {
+    body = single ? i : i - 1;
+    retype.hidden = body < 0 || regroup;
+    label.textContent = single ? "Card text" : `Slide ${i + 1} text`;
+    words.disabled = false;
+    if (document.activeElement !== words) words.value = typed[body] || texts[body] || "";
+    restore.hidden = !(typed[body] || (edited.has(body) && !(body in typed)));
+  }
+  words.oninput = () => {
+    if (words.value === job.slide_texts[body]) delete typed[body];
+    else typed[body] = words.value;
+    restore.hidden = !edited.has(body) && !(body in typed);
+    refreshPreview(250);
+  };
+
+  function changes() {
+    const payload = {};
+    if (title.value !== job.title) payload.title = title.value;
+    if (caption.value.trim() !== (job.caption || "").trim()) payload.caption = caption.value;
+    if (paper.dataset.value !== (job.template || "ivory")) payload.template = paper.dataset.value;
+    if (note.value.trim() !== (job.note || "")) payload.note = note.value.trim();
+    if (automatic) payload.reset_breaks = true;
+    else if (!single && sorted().join() !== job.starts.join()) payload.breaks = sorted();
+    if (Object.keys(typed).length) payload.slide_text = typed;
+    // Compare whole arrangements independently of the order in which controls were used.
+    const changedLooks = {};
+    for (const [key, slide] of Object.entries(looks)) {
+      const saved = job.look?.[key] || {};
+      const keys = ["text", "signature", "rule", "number", "x", "y", "size", "hide", "align"];
+      if (JSON.stringify(slide, keys) !== JSON.stringify(saved, keys)) changedLooks[key] = slide;
+    }
+    if (Object.keys(changedLooks).length) payload.look = changedLooks;
+    return payload;
+  }
+
+  const save = el("button", { class: "btn", text: "Save changes", onclick: submit });
+  const discard = el("button", { class: "btn secondary", text: "Discard", onclick: () => {
+    review.dataset.dirty = "false";
+    render();
+  } });
+  const message = el("p", { class: "fit-note", role: "status" });
+  const bar = el("div", { class: "save-bar" }, message, el("div", { class: "btns" }, discard, save));
+  const warning = "Saving new breaks clears retyped slides and their layouts. The cover layout stays.";
+  const status = el("p", { class: "fit-note", role: "status" });
+  const breaksHint = el("p", { class: "muted", text: "Save or discard slide edits before changing breaks." });
+  const studioHint = el("p", { class: "muted", text: "Save or discard slide edits before adding a note or resetting breaks." });
+  const retry = el("button", { class: "chip", text: "Retry preview", onclick: () => refreshPreview() });
+  const available = job.starts.length > 0;
+  let pending = available, layout = "", failure = "", saving = false, timer, request = 0;
+  const canvas = slideCanvas(job, reviewPosition, {
+    onSlide: showText,
+    onStatus: text => { layout = text; sync(); },
+  });
   const writing = () => el("div", { class: "review-text", text: job.writing });
-  return [el("div", { class: "review" },
+  const review = el("div", { class: "review" },
     el("div", { class: "review-head" }, out),
     el("div", { class: "review-source" },
       spelling.length > 0 && el("section", { class: "review-spelling" }, spelling),
       el("section", { class: "review-original" }, el("h2", { class: "title", text: "Your writing" }), writing())),
-    job.slides.length > 0 && reviewPreview(job, reviewPosition),
+    available ? canvas.stage : el("p", { class: "muted", text: "The slide preview will be available after the studio finishes grouping the text." }),
     el("div", { class: "review-details" },
-      Boolean(job.caption) && el("section", { class: "review-caption" },
-        el("div", { class: "row" }, el("h2", { class: "title", text: "Caption" }), copyButton(job.caption)),
-        el("pre", { class: "caption", text: job.caption })),
+      el("div", { class: "row" }, el("span", { class: "title", text: "Paper" }), paper),
+      status, retry, available && retype,
+      el("section", { class: "review-caption" },
+        el("div", { class: "row" }, el("h2", { class: "title", text: "Caption" }), copyButton(() => caption.value)),
+        caption, el("p", { class: "muted", text: "Clear the caption to request a new one." })),
+      !single && job.units.length > 0 && el("details", {}, el("summary", { class: "title", text: "Slide breaks" }),
+        breaksHint, el("p", { class: "muted", text: warning }), board),
+      !single && el("details", {}, el("summary", { class: "title", text: "Ask the studio" }),
+        studioHint, el("label", { class: "field" }, "Note for the studio", note),
+        el("p", { class: "muted", text: job.has_model
+          ? "A new note asks the studio to choose breaks again. Manual breaks chosen here take priority."
+          : "No model is set. The studio keeps your note, but can’t use it to choose breaks." }), reset),
       job.songs.length > 0 && el("section", { class: "review-songs" }, songsList(job.songs)),
-      el("details", {}, el("summary", { class: "title", text: "Your writing" }), writing()),
+      el("details", { class: "source-copy" }, el("summary", { class: "title", text: "Your writing" }), writing()),
       actions.length > 0 && el("div", { class: "review-actions" }, actions),
-      actions.length > 0 && quoteCardLink(job)))];
-}
+      actions.length > 0 && quoteCardLink(job)));
+  review.dispose = () => { clearTimeout(timer); canvas.dispose(); };
 
-function captionHint(job) {
-  return el("p", { class: "muted", text: job.caption_by === "model"
-    ? "The studio wrote the reflective line. Edit or empty it freely."
-    : "Edit it freely. Empty it to have the studio write one again." });
-}
-
-function sendChanges(job, btn, payload) {
-  if (!Object.keys(payload).length) { toast("Nothing has changed yet"); return; }
-  act(btn, async () => {
-    await api(`/api/jobs/${enc(job.slug)}/changes`, { json: payload });
-    toast(`Sent. The studio is redoing the ${isCard(job) ? "card" : "slides"}`);
-    location.hash = `#/job/${enc(job.slug)}`;
-  });
-}
-
-function editCardScreen(job) {
-  const shown = (job.slide_texts || [])[0] || job.units.join("\n");
-  const retyped = (job.edited_slides || []).includes(0);
-  let original = false;  // the author asked for the words as first written
-  const title = el("input", { class: "text", id: "title", maxlength: "80", value: job.title });
-  const words = el("textarea", { class: "poem card-text", id: "words", maxlength: MAX_CARD });
-  words.value = shown;
-  words.addEventListener("input", () => { original = false; });
-  const count = charCount(words);
-  const paper = choice("Paper", PAPERS, job.template || "ivory");
-  const caption = el("textarea", { class: "poem small-text", id: "caption", maxlength: "2200" });
-  caption.value = job.caption;
-  const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
-  const form = el("form", {
-    class: "types",
-    onsubmit: (e) => {
-      e.preventDefault();
-      if (!words.value.trim()) { toast("The card needs some words"); return; }
-      const payload = {};
-      if (title.value.trim() !== job.title) payload.title = title.value;
-      if (original) payload.slide_text = { 0: "" };
-      else if (words.value !== shown) payload.slide_text = { 0: words.value };
-      if (paper.dataset.value !== (job.template || "ivory")) payload.template = paper.dataset.value;
-      if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
-      sendChanges(job, send, payload);
-    },
-  },
-    el("label", { class: "field", for: "title", text: "Title" }, title),
-    el("label", { class: "field", for: "words", text: "Words on the card" }, words),
-    count,
-    retyped ? el("button", {
-      class: "btn secondary", type: "button", text: "Use the original words",
-      onclick: () => {
-        words.value = job.units.join("\n");
-        words.dispatchEvent(new Event("input"));
-        original = true;
-      },
-    }) : null,
-    el("p", { class: "muted", text: "The studio never changes your words. Text you retype is used exactly as you type it." }),
-    el("div", { class: "field" }, "Paper", paper),
-    el("label", { class: "field", for: "caption", text: "Caption" }, caption),
-    captionHint(job),
-    send);
-  return [...header("Request changes", `#/job/${enc(job.slug)}`, job.title), form];
-}
-
-async function editScreen(slug) {
-  const job = await api(`/api/jobs/${enc(slug)}`);
-  if (!job.units) { serverOutdated = true; return outdatedScreen(); }
-  if (!job.units.length) return [...header("Request changes", `#/job/${enc(slug)}`, "This post has not finished running yet.")];
-  if (isCard(job)) return editCardScreen(job);
-  const starts = new Set(job.starts);
-  const original = [...starts].sort((a, b) => a - b).join(",");
-
-  const title = el("input", { class: "text", id: "title", maxlength: "80", value: job.title });
-  const caption = el("textarea", { class: "poem small-text", id: "caption", maxlength: "2200" });
-  caption.value = job.caption;
-  const note = el("textarea", { class: "poem small-text", id: "note", maxlength: "500",
-    placeholder: "For example: give the last line its own slide" });
-  note.value = job.note;
-
-  const board = el("div", { class: "board" });
-  const texts = job.slide_texts || [];
-  const edited = new Set(job.edited_slides || []);
-  const typed = {};    // slide index -> text typed here, "" means back to the poem's text
-  const open = new Set();  // slides whose edit box is open
-  const breaksMoved = () => [...starts].sort((a, b) => a - b).join(",") !== original;
-  const retyping = () => Object.keys(typed).length > 0 || open.size > 0;
-
-  function shownText(k) {
-    if (k in typed) return typed[k] === "" ? null : typed[k];
-    return edited.has(k) ? texts[k] : null;
+  function sync() {
+    const payload = changes();
+    const dirty = !!Object.keys(payload).length;
+    review.dataset.dirty = String(dirty);
+    bar.hidden = !dirty;
+    const bodyEdits = payload.slide_text || Object.keys(payload.look || {}).some(k => k !== "0");
+    board.inert = !!bodyEdits || automatic;
+    breaksHint.hidden = studioHint.hidden = !bodyEdits;
+    note.disabled = !!bodyEdits;
+    reset.disabled = !!bodyEdits || !!payload.breaks;
+    for (const button of review.querySelectorAll(".review-actions button, .review-spelling button")) button.disabled = dirty;
+    const problem = !title.value.trim() ? "Enter a title." : failure || (pending ? "Updating preview…" : layout);
+    save.disabled = saving || !!problem;
+    discard.disabled = saving;
+    retry.hidden = !failure;
+    message.textContent = saving ? "Saving…" : problem || (regroup ? warning : "");
+    status.textContent = !dirty ? problem : regroup && !payload.breaks ? "Automatic breaks appear after saving." : "";
+    status.className = dirty || pending || (!failure && layout === "Checking layout…") ? "muted" : "fit-note";
+    status.hidden = !status.textContent;
   }
 
-  function textLines(text) {
-    return text.split("\n").map((line) => line.trim() ? el("div", { class: "line", text: line }) : el("div", { class: "line-gap" }));
-  }
-
-  function drawBoard() {
-    const canBreak = !retyping();
-    const canType = !breaksMoved();
-    const sorted = [...starts].sort((a, b) => a - b);
-    const rows = [el("div", { class: "slide-label" }, el("span", { text: "Slide 1 · the title" }))];
-    sorted.forEach((first, k) => {
-      const end = k + 1 < sorted.length ? sorted[k + 1] : job.units.length;
-      const custom = shownText(k);
-      rows.push(el("div", { class: "slide-label" },
-        el("span", { text: `Slide ${k + 2}` + (custom !== null ? " · your text" : "") }),
-        el("span", { class: "chip-row" },
-          canType && !open.has(k) ? el("button", { class: "chip", type: "button", text: "Edit text",
-            onclick: () => { open.add(k); drawBoard(); } }) : null,
-          canBreak && k > 0 ? el("button", { class: "chip", type: "button", text: "Join above",
-            onclick: () => { starts.delete(first); drawBoard(); } }) : null)));
-      if (open.has(k)) {
-        const box = el("textarea", { class: "poem slide-text", "aria-label": `Text of slide ${k + 2}` });
-        box.value = custom !== null ? custom : job.units.slice(first, end).join("\n");
-        box.rows = Math.max(4, box.value.split("\n").length + 1);
-        rows.push(box, el("div", { class: "btns" },
-          el("button", { class: "btn", type: "button", text: "Done", onclick: () => {
-            const original = edited.has(k) ? texts[k] : job.units.slice(first, end).join("\n");
-            if (box.value.trim() && box.value !== original) typed[k] = box.value;
-            else if (!box.value.trim() && edited.has(k)) typed[k] = "";
-            open.delete(k); drawBoard();
-          } }),
-          custom !== null ? el("button", { class: "btn secondary", type: "button", text: "Use the poem’s text",
-            onclick: () => { if (edited.has(k)) typed[k] = ""; else delete typed[k]; open.delete(k); drawBoard(); } }) : null));
-        return;
+  function refreshPreview(delay = 0) {
+    const id = ++request;
+    clearTimeout(timer);
+    const { title, template, slide_text, breaks, note, reset_breaks } = changes();
+    regroup = !!(breaks || note?.trim() || reset_breaks);
+    pending = available;
+    failure = "";
+    sync();
+    if (!available) return;
+    retype.hidden = body == null || body < 0 || regroup;
+    canvas.stage.inert = true;
+    timer = setTimeout(async () => {
+      try {
+        // A note or automatic reset only takes effect on save. Preview the existing
+        // boundaries without the overrides that regrouping will clear.
+        const json = { title, template, slide_text, breaks: breaks || (regroup ? job.starts : undefined) };
+        const preview = await api(`/api/jobs/${enc(slug)}/preview`, { json });
+        if (id !== request || !review.isConnected) return;
+        pending = false;
+        canvas.stage.inert = false;
+        layout ||= "Checking layout…";
+        canvas.update(preview, looks, regroup);
+        sync();
+      } catch (err) {
+        if (id !== request || !review.isConnected) return;
+        pending = false;
+        failure = err.message || "Reconnect to the studio to preview changes.";
+        words.disabled = false;
+        sync();
       }
-      if (custom !== null) { rows.push(...textLines(custom)); return; }
-      for (let i = first; i < end; i++) {
-        if (i > first && canBreak) {
-          rows.push(el("button", { class: "brk", type: "button", "aria-label": `Start a new slide at line ${i + 1}`,
-            text: "+ new slide here", onclick: () => { starts.add(i); drawBoard(); } }));
-        }
-        rows.push(el("div", { class: "line", text: job.units[i] }));
-      }
-    });
-    let hint = "Tap between lines to start a new slide, or Edit text to retype a slide your way (line breaks are kept).";
-    if (!canBreak) hint = "Finish or send your retyped slides before moving breaks.";
-    else if (!canType) hint = "You moved the breaks. Send that first, then you can retype slides.";
-    else if (edited.size) hint += " Moving a break undoes the slides you retyped.";
-    boardHint.textContent = hint;
-    board.replaceChildren(...rows);
+    }, delay);
   }
-  const boardHint = el("p", { class: "muted" });
-  drawBoard();
 
-  const send = el("button", { class: "btn", type: "submit", text: "Send changes to the studio" });
-  const form = el("form", {
-    class: "types",
-    onsubmit: (e) => {
-      e.preventDefault();
-      const payload = {};
-      if (title.value.trim() !== job.title) payload.title = title.value;
-      const now = [...starts].sort((a, b) => a - b);
-      if (now.join(",") !== original) payload.breaks = now;
-      if (open.size) { toast("Tap Done on the slide you are editing first"); return; }
-      if (Object.keys(typed).length) payload.slide_text = typed;
-      if (caption.value.trim() !== job.caption.trim()) payload.caption = caption.value;
-      if (note.value.trim() !== job.note) payload.note = note.value;
-      sendChanges(job, send, payload);
-    },
-  },
-    el("label", { class: "field", for: "title", text: "Title" }, title),
-    el("h2", { class: "label", text: "Where slides break" }),
-    boardHint,
-    board,
-    job.splitter === "author" ? el("button", {
-      class: "btn secondary", type: "button", text: "Go back to automatic breaks",
-      onclick: async () => {
-        await api(`/api/jobs/${enc(slug)}/changes`, { json: { reset_breaks: true } });
-        location.hash = `#/job/${enc(slug)}`;
-      },
-    }) : null,
-    el("label", { class: "field", for: "caption", text: "Caption" }, caption),
-    captionHint(job),
-    el("label", { class: "field", for: "note", text: "Note for the studio" }, note),
-    el("p", { class: "muted", text: job.has_model
-      ? "The AI reads this when it chooses where slides break. Moving breaks yourself above always wins."
-      : "No AI model is set on the laptop, so a note is kept but cannot move breaks. Move them yourself above." }),
-    el("p", { class: "muted", text: "The studio never changes your words. Only text you retype yourself is used as you type it." }),
-    send);
-  return [...header("Request changes", `#/job/${enc(slug)}`, job.title), form];
+  async function submit() {
+    if (save.disabled || (regroup && !confirm(warning + " Save changes?"))) return;
+    saving = review.inert = true;
+    sync();
+    try {
+      await api(`/api/jobs/${enc(slug)}/changes`, { json: changes() });
+      if (!review.isConnected) return;
+      review.dataset.dirty = "false";
+      toast("Changes saved");
+      delete lastData[`job/${slug}`];
+      render(true);
+    } catch (err) {
+      saving = review.inert = false;
+      sync();
+      message.textContent = err.message || "Reconnect before saving.";
+    }
+  }
+  title.oninput = () => refreshPreview(250);
+  note.oninput = () => refreshPreview(250);
+  caption.oninput = sync;
+  paper.addEventListener("click", e => { if (e.target.matches("button")) refreshPreview(); });
+  retype.hidden = true;
+  refreshPreview();
+  return [review, bar];
 }
 
 function tile(item) {
@@ -1070,7 +1272,25 @@ async function checkServer() {
 
 // ---------- router ----------
 
+function dirtyReview() { return view.querySelector('.review[data-dirty="true"]'); }
+
+window.addEventListener("beforeunload", e => {
+  if (dirtyReview()) { e.preventDefault(); e.returnValue = true; }
+});
+
 async function render(keepScroll) {
+  if (keepScroll && dirtyReview()) return;
+  if (location.hash.startsWith("#/edit/")) history.replaceState(null, "", location.hash.replace("#/edit/", "#/job/"));
+  const draft = dirtyReview();
+  if (draft) {
+    if (location.hash === "#/" + route) return;
+    if (!confirm("Discard unsaved changes and leave this post?")) {
+      history.replaceState(null, "", "#/" + route);
+      return;
+    }
+    draft.dataset.dirty = "false";
+    draft.inert = true;
+  }
   clearTimeout(refreshTimer);
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
@@ -1081,7 +1301,7 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && (name === "job" || name === "edit")) || (tab === "profile" && name === "account");
+    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card")) || (tab === "home" && name === "job") || (tab === "profile" && name === "account");
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
@@ -1096,7 +1316,6 @@ async function render(keepScroll) {
     else if (name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
-    else if (name === "edit" && id) nodes = await editScreen(id);
     else if (name === "vault" && id) nodes = await itemScreen(id);
     else if (name === "vault") nodes = await vaultScreen();
     else nodes = await homeScreen(keepScroll);
@@ -1110,6 +1329,8 @@ async function render(keepScroll) {
     }
   }
   if (mine !== renderToken) return; // a newer render started while this one waited
+  if (keepScroll && dirtyReview()) return;
+  view.querySelector(".review")?.dispose();
   const y = window.scrollY;
   view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .template-detail")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
@@ -1122,7 +1343,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   connectEvents();
   // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
-  if (!/^(compose|card|edit|account)/.test(route)) render(true);
+  if (!/^(compose|card|account)/.test(route)) render(true);
 });
 
 applyTheme();
