@@ -9,14 +9,17 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, extras, llm, look, poem, reel, render, scene, voice
+from ink import card, clip, extras, llm, look, poem, reel, render, scene, voice
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
 DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last
+CLIP_STAGES = ["listen", "look", "analysis", "caption", "songs", "slides"]
 OUTPUTS = {
+    "listen": "heard.json",
+    "look": "look.json",
     "analysis": "analysis.json",
     "storyboard": "storyboard.json",
     "plan": "plan.json",
@@ -29,13 +32,16 @@ DESIGN_FILES = [PKG / "render.py", PKG / "templates" / "ivory.html"]
 CARD_FILES = [PKG / "card.py"]  # only cards depend on it, so carousels keep their hashes
 REEL_FILES = [PKG / "reel.py", PKG / "templates" / "reel.html"]
 SCENE_FILES = [PKG / "scene.py", PKG / "templates" / "scene.html"]
+CLIP_FILES = [PKG / "clip.py", PKG / "templates" / "clip.html"]
 LOOK_FILES = [PKG / "look.py", PKG / "templates" / "look.js"]  # only posts the author arranged depend on them
 SONGS = PKG / "data" / "songs.json"
 SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 CAROUSEL, SINGLE, REEL, SCENE = "post.carousel.text", "post.single", "post.reel.text", "post.reel.scene"
+CLIP = "post.reel.clip"  # a video the author recorded; made with create_clip, not from text
 TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight"), REEL: ("ivory", "midnight"), SCENE: ("ivory",)}
 RECORDING = "voice.wav"
+SOURCE, BASE = "source.video", "base.mp4"  # what the author uploaded, and the same video made vertical and plain
 PAPERS = ("ivory", "midnight")  # what the author can switch any post to while editing
 MAX_CARD = 400
 
@@ -200,6 +206,28 @@ def create_job(root, text, title, model, fixes, number=None, content_type=CAROUS
     return job
 
 
+def create_clip(root, video, title, model, account=None):
+    """A job around a recorded video, which is moved into the job folder and never changed."""
+    clip.probe(video)
+    title = " ".join(title.split()) or "Untitled video"
+    if len(title) > MAX_TITLE:
+        raise ValueError(f"the title must be 1 to {MAX_TITLE} characters")
+    slug, n = _slug(title) + "-clip", 1
+    job = Path(root) / slug
+    while job.exists():
+        n += 1
+        job = Path(root) / f"{slug}-{n}"
+    with open(video, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    job.mkdir(parents=True)
+    replace(video, job / SOURCE)
+    _write(job / "original.txt", "")  # the words come from the video
+    _save(job, {"title": title, "number": 0, "model": model, "fixes": {}, "content_type": CLIP, "template": "ivory",
+                "source": digest, "clip": {}, "approved": False, "done": {}, "written": {},
+                **({"account": account} if account else {})})
+    return job
+
+
 def _clean_feel(feel):
     feel = " ".join(feel.split())
     if len(feel) > MAX_FEEL:
@@ -255,6 +283,10 @@ def _shape_ok(name, obj):
                 and all(isinstance(line, dict) and isinstance(line.get("text"), str)
                         and line.get("scene") in list(scene.SCENES) and line.get("move") in list(scene.MOVES)
                         and (line.get("strong") is None or type(line["strong"]) is int) for line in obj["lines"]))
+    if name == "heard.json":
+        return isinstance(obj.get("words"), list) and isinstance(obj.get("quiet"), list) and "seconds" in obj
+    if name == "look.json":
+        return obj.get("style") in list(clip.STYLES) and isinstance(obj.get("why"), str)
     if name == "voice.json":
         return isinstance(obj.get("starts"), list)
     if name == "analysis.json":
@@ -299,15 +331,24 @@ def _is_card(data):
 
 def _is_reel(data):
     """Any vertical video: one line on screen at a time. _is_scene tells the generated ones apart."""
-    return data.get("content_type") in (REEL, SCENE)
+    return data.get("content_type") in (REEL, SCENE, CLIP)
 
 
 def _is_scene(data):
     return data.get("content_type") == SCENE
 
 
+def _is_clip(data):
+    return data.get("content_type") == CLIP
+
+
+def has_plan(data):
+    """True when the job stops at a plan until the author asks for the video."""
+    return _is_scene(data) or _is_clip(data)
+
+
 def _stages(data):
-    return SCENE_STAGES if _is_scene(data) else STAGES
+    return CLIP_STAGES if _is_clip(data) else SCENE_STAGES if _is_scene(data) else STAGES
 
 
 def is_reel(job):
@@ -319,6 +360,8 @@ def is_scene(job):
 
 
 def _design_files(data):
+    if _is_clip(data):
+        return CLIP_FILES
     if _is_scene(data):
         return SCENE_FILES
     if _is_reel(data):
@@ -341,6 +384,8 @@ def _asks_line(data):
 def _hashes(job, data, config):
     """Input hash of every stage, from what is on disk now (None if an upstream file is missing)."""
     job = Path(job)
+    if _is_clip(data):
+        return _clip_hashes(job, data, config)
     original = (job / "original.txt").read_text(encoding="utf-8-sig")
     analysis = _read_json(job, "analysis.json") if (job / "analysis.json").exists() else None
     storyboard = _read_json(job, "storyboard.json") if (job / "storyboard.json").exists() else None
@@ -368,6 +413,27 @@ def _hashes(job, data, config):
                                   else {})}) if analysis else None,
         "songs": _json_hash({"moods": analysis["moods"], "songs": _file_sha(SONGS)}) if analysis else None,
     }
+
+
+def _clip_hashes(job, data, config):
+    listened = (job / "heard.json").exists()
+    heard = clip_heard(job) if listened and (job / "look.json").exists() else None
+    analysis = _read_json(job, "analysis.json") if (job / "analysis.json").exists() else None
+    return {
+        "listen": _json_hash({"source": data["source"]}),
+        "look": _json_hash({"source": data["source"]}) if listened else None,
+        "analysis": _json_hash({"text": clip.transcript(heard, data["clip"])}) if heard else None,
+        "caption": _json_hash({"title": data["title"], "signature": config.get("signature", ""), **_set(data, "caption"),
+                               "line": [data["model"], analysis["text"]] if _asks_line(data) else None}) if analysis else None,
+        "songs": _json_hash({"moods": analysis["moods"], "songs": _file_sha(SONGS)}) if analysis else None,
+        "slides": _json_hash({"source": data["source"], "film": clip.plan(heard, data["clip"]),
+                              "design": [_file_sha(p) for p in CLIP_FILES]}) if heard else None,
+    }
+
+
+def clip_heard(job):
+    """What the studio heard and saw in the video, with the style it suggests."""
+    return {**_read_json(job, "heard.json"), **_read_json(job, "look.json")}
 
 
 def _scene_hashes(job, data, texts):
@@ -415,6 +481,8 @@ def _retry(job, data, stage):
         return False
     if stage == "storyboard" and (data.get("slide_text") or data.get("own_slides") or set(data.get("look") or {}) - {"0"}):
         return False  # new breaks would no longer line up with the slides the author retyped or arranged
+    if stage == "look" and (data.get("make") or data.get("clip")):
+        return False  # the author has started editing in the suggested style
     if stage == "voice" and data.get("make"):
         return False
     if stage == "plan" and (data.get("make") or data.get("scene", {}).get("lines")):
@@ -428,9 +496,9 @@ def _stale(job, data, config):
 
 
 def is_planned(job, config):
-    """True for a generated reel with nothing left to do but draw the video."""
+    """True for a generated or edited reel with nothing left to do but make the video."""
     data = read_job(job)
-    return _is_scene(data) and _stale(Path(job), data, config) == ["slides"]
+    return has_plan(data) and _stale(Path(job), data, config) == ["slides"]
 
 
 def _backup(path):
@@ -472,25 +540,41 @@ def _done(job, data, ran, stage, digest, out=None, retry=False):
 def run_job(job, config, on_stage=None):
     """Run every stale stage. on_stage(name) is called before each stage that runs.
 
-    A generated reel stops at its plan; the video is drawn once make_video() asked for it."""
+    A generated or edited reel stops at its plan; the video is drawn once make_video() asked for it."""
     job = Path(job)
     sig = config.get("signature", "")
     sig_img = _signature_image(config)
-    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json"):
+    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json", "heard.json", "look.json"):
         if (job / name).exists():
             _read_json(job, name)  # hand edits are checked before anything is written
     data = read_job(job)
     ran = []
 
     for stage in _stages(data):
-        if stage == "slides" and _is_scene(data) and not data.get("make"):
+        if stage == "slides" and has_plan(data) and not data.get("make"):
             continue
         digest = _hashes(job, data, config)[stage]
         if _current(job, data, stage, digest) and not _retry(job, data, stage):
             continue
         if on_stage:
             on_stage(stage)
-        if stage == "analysis":
+        if stage == "listen":
+            info = clip.make_base(job / SOURCE, job / BASE)
+            heard = {**clip.hear(job / BASE, info), "seconds": info["seconds"], "sound": info["sound"]}
+            _done(job, data, ran, stage, digest, _put(job, data, "heard.json", _dump(heard)))
+        elif stage == "look":
+            heard = _read_json(job, "heard.json")
+            kind = data["model"] and llm.video_kind(clip.contact_sheet(job / SOURCE, heard["seconds"]), data["model"])
+            style, why = clip.suggest(kind, heard["words"], heard["seconds"])
+            out = _put(job, data, "look.json", _dump({"kind": kind or "", "style": style, "why": why}))
+            _done(job, data, ran, stage, digest, out, retry=bool(data["model"]) and not kind)
+        elif stage == "analysis" and _is_clip(data):
+            text = clip.transcript(clip_heard(job), data["clip"])  # as spoken: no spelling is changed in it
+            out = _put(job, data, "analysis.json", _dump({
+                "text": text, "fixed": [], "unsure": [], "verse": False, "units": poem.split_units(text),
+                "moods": extras.moods(text), "quote": ""}))
+            _done(job, data, ran, stage, digest, out)
+        elif stage == "analysis":
             original = (job / "original.txt").read_text(encoding="utf-8-sig")
             text, fixed, unsure = poem.fix_spelling(original, data["fixes"])
             units = poem.split_units(text)
@@ -531,6 +615,11 @@ def run_job(job, config, on_stage=None):
                 timed = voice.match(texts, voice.listen(job / RECORDING), voice.seconds(job / RECORDING))
             out = _put(job, data, "voice.json", _dump(timed))
             _done(job, data, ran, stage, digest, out, retry="matched" in timed and timed["matched"] is None)
+        elif stage == "slides" and _is_clip(data):
+            heard = clip_heard(job)
+            clip.render(job / BASE, clip.plan(heard, data["clip"]), heard["sound"], job / "slides")
+            data.pop("make")
+            _done(job, data, ran, stage, digest)
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
             slides = final_slides(storyboard, data)
@@ -574,6 +663,8 @@ def run_job(job, config, on_stage=None):
             out = _put(job, data, "songs.txt", text)
             _done(job, data, ran, stage, digest, out)
 
+    if _is_clip(data):
+        return {"ran": ran, "analysis": _read_json(job, "analysis.json"), "splitter": "rules"}
     storyboard = _read_json(job, "storyboard.json")
     return {"ran": ran, "analysis": _read_json(job, "analysis.json"),
             "splitter": storyboard.get("splitter", "rules")}
@@ -598,8 +689,8 @@ def _plan(job, data, texts):
 def make_video(job):
     """The author is happy with the plan: the next run draws the video."""
     data = read_job(job)
-    if not _is_scene(data):
-        raise ValueError("only a generated reel is made from a plan")
+    if not has_plan(data):
+        raise ValueError("only a generated or edited reel is made from a plan")
     data["make"] = True
     _save(job, data)
 
@@ -772,6 +863,8 @@ def preview(job, config, **changes):
     data = read_job(job)
     if changes:
         _apply(job, data, **changes)
+    if _is_clip(data):
+        return {"film": clip.plan(clip_heard(job), data["clip"])}
     storyboard = _read_json(job, "storyboard.json")
     if "breaks" in changes:
         analysis = _read_json(job, "analysis.json")
@@ -802,7 +895,8 @@ def request_changes(job, **changes):
 
 
 def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-           slide_text=None, slides=None, template=None, look_changes=None, reel_options=None, scene_options=None):
+           slide_text=None, slides=None, template=None, look_changes=None, reel_options=None, scene_options=None,
+           clip_options=None):
     """Check the author's changes and put them in data. Returns what changed.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
@@ -818,7 +912,15 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     reel_options may set a reel's pace, and by screen number (from 0) its pauses, emphasis and cover.
 
     scene_options is for a generated reel: its prompt (feel), again to plan it anew, its pace, and lines, the author's
-    own choices by line number. A line the author chose is kept when the rest is planned again."""
+    own choices by line number. A line the author chose is kept when the rest is planned again.
+
+    clip_options is for an edited video: its style, keep (ids of suggested cuts to leave in), captions on or off, and
+    words, the author's corrections by word number. Apart from these it only has a title and a caption."""
+    if clip_options and not _is_clip(data):
+        raise ValueError("only an edited video has these settings")
+    if _is_clip(data) and (reset_breaks or any(v is not None for v in (breaks, note, slide_text, slides, template,
+                                                                    look_changes, reel_options, scene_options))):
+        raise ValueError("an edited video has a style, cuts and captions to change, and no slides")
     single = _is_card(data)
     if single and (breaks is not None or reset_breaks or note is not None):
         raise ValueError("a card has no slide breaks to change")
@@ -832,6 +934,9 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     if reel_options and not a_reel:
         raise ValueError("only a reel has a pace, pauses, emphasis and a cover")
     request = {}
+    if clip_options:
+        data["clip"] = clip.clean_choices(data["clip"], clip_options, clip_heard(job))
+        request["clip"] = dict(clip_options)
     if template is not None:
         if template not in PAPERS:
             raise ValueError(f"template must be one of: {', '.join(PAPERS)}")
@@ -971,7 +1076,7 @@ def status(root, config):
             data = read_job(job)
             stale = _stale(job, data, config)
             if stale:
-                state = "planned" if _is_scene(data) and stale == ["slides"] else "needs run"
+                state = "planned" if has_plan(data) and stale == ["slides"] else "needs run"
             else:
                 state = "approved" if data["approved"] else "ready"
             rows.append({"slug": job.name, "title": data["title"], "number": data["number"], "state": state})

@@ -1,0 +1,404 @@
+"""Edited reels: a video the author recorded, cut and captioned.
+
+The studio listens for words (ink/voice.py), a local model says what kind of video it is, and rules pick an editing
+style and suggest cuts. Every cut can be switched off, and any style chosen. The recording itself is never changed.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+from ink import voice
+from ink.reel import find_ffmpeg
+from ink.render import FONTS_JS, strip_png
+
+TEMPLATE = Path(__file__).parent / "templates" / "clip.html"
+WIDTH, HEIGHT, FPS = 1080, 1920, 30
+MAX_BYTES = 2_000_000_000
+MAX_SECONDS = 600
+KINDS = {
+    "talking": "a person speaks to the camera or an audience most of the time",
+    "doing": "hands or a person making, cooking, showing or doing something",
+    "screen": "a recording of a computer or phone screen",
+    "scenery": "places, nature, streets or objects, with nobody speaking to the camera",
+}
+# pause: a silence longer than this is cut down to `keep` seconds. words: how many a caption shows at once.
+STYLES = {
+    "clean": {"name": "Clean talk", "about": "Long pauses and ums go. Calm captions.",
+              "pause": 0.6, "keep": 0.3, "fillers": True, "zoom": False, "words": 8},
+    "punchy": {"name": "Punchy", "about": "Tight cuts, small zooms and a few big words at a time.",
+               "pause": 0.35, "keep": 0.15, "fillers": True, "zoom": True, "words": 3},
+    "story": {"name": "Story", "about": "Breaths and ums stay. Only dead air goes.",
+              "pause": 1.5, "keep": 0.8, "fillers": False, "zoom": False, "words": 8},
+    "walkthrough": {"name": "Walkthrough", "about": "The whole picture stays in view, with long waits shortened.",
+                    "pause": 2.0, "keep": 0.8, "fillers": True, "zoom": False, "words": 8},
+    "scenes": {"name": "Scenes", "about": "Nothing is cut. For places, music and moments.",
+               "pause": None, "keep": 0, "fillers": False, "zoom": False, "words": 8},
+}
+# shortcut: starting values, not measured on real posts; tune them once the author has edited a few videos.
+FAST, SLOW, HARDLY_SPEAKS = 170, 115, 25  # words a minute
+FILLERS = {"um", "umm", "uh", "uhh", "uhm", "er", "erm", "hmm", "mm", "mmm"}
+# Said twice by accident. Other doubled words are often meant: "very very", "no no".
+STUTTERS = {"i", "a", "an", "the", "and", "to", "of", "in", "it", "is", "we", "he", "she", "they", "you", "my", "so",
+            "but", "that", "this", "if", "was", "for", "with", "its", "im"}
+ZOOM = 1.12
+BLOCK = 0.02  # seconds of sound judged loud or quiet at a time
+
+
+def _ffmpeg(*args):
+    done = subprocess.run([find_ffmpeg(), "-v", "error", "-y", *map(str, args)], capture_output=True)
+    if done.returncode:
+        raise RuntimeError("ffmpeg could not work with the video: "
+                           + done.stderr.decode(errors="replace").strip()[-300:])
+    return done.stdout
+
+
+def probe(path):
+    """{"seconds", "sound", "hdr"} of a real video file, or ValueError."""
+    tool = Path(find_ffmpeg())
+    done = subprocess.run([str(tool.with_name(tool.name.replace("ffmpeg", "ffprobe"))), "-v", "error",
+                           # a crafted playlist must not make ffmpeg open other files
+                           "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file",
+                           "-show_streams", "-show_format", "-of", "json", str(path)], capture_output=True)
+    try:
+        info = json.loads(done.stdout or b"{}")
+        video = next(s for s in info["streams"] if s["codec_type"] == "video"
+                     and not s.get("disposition", {}).get("attached_pic"))
+        seconds = float(info["format"]["duration"])
+    except (KeyError, StopIteration, ValueError):
+        raise ValueError("that file is not a video the studio can read") from None
+    if not 1 <= seconds <= MAX_SECONDS:
+        raise ValueError(f"the video must be 1 second to {MAX_SECONDS // 60} minutes long")
+    return {"seconds": seconds, "sound": any(s["codec_type"] == "audio" for s in info["streams"]),
+            "hdr": video.get("color_transfer") in ("arib-std-b67", "smpte2084")}
+
+
+CLEAN = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+         "-map_metadata", "-1", "-map_chapters", "-1", "-metadata:s", "encoder=", "-fflags", "+bitexact",
+         "-flags:v", "+bitexact", "-flags:a", "+bitexact", "-bsf:v", "filter_units=remove_types=6",
+         "-movflags", "+faststart"]
+
+
+def make_base(source, out):
+    """The whole recording as a plain vertical video, which the preview plays and the cuts are taken from.
+
+    A vertical recording fills the screen. Any other shape is shown whole on a blurred copy of itself, high enough
+    to leave room for captions above what Instagram covers."""
+    info = probe(source)
+    sdr = ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p,") if info["hdr"] else ""
+    tall = "gt(ih/iw,1.6)"
+    graph = (f"[0:v:0]fps={FPS},{sdr}setsar=1,split[a][b];"
+             f"[a]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},"
+             f"scale=270:480,gblur=12,scale={WIDTH}:{HEIGHT},eq=brightness=-0.12[back];"
+             f"[b]scale=w='if({tall},max({WIDTH},{HEIGHT}*iw/ih),min({WIDTH},900*iw/ih))':h=-2,"
+             f"crop='min(iw,{WIDTH})':'min(ih,{HEIGHT})'[front];"
+             f"[back][front]overlay=(W-w)/2:'if(gt(h,1200),(H-h)/2,280+(700-min(h,700))/2)',format=yuv420p[v]")
+    tmp = Path(out).with_name("base.tmp.mp4")
+    try:
+        _ffmpeg("-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", source,
+                "-filter_complex", graph, "-map", "[v]", *(["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
+                                                             "-ac", 2, "-ar", 48000, "-c:a", "aac", "-b:a", "192k"]
+                                                            if info["sound"] else []),
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", 18, "-g", FPS, *CLEAN, tmp)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return info
+
+
+def contact_sheet(source, seconds):
+    """Four moments of the recording in one JPEG, two by two, for the model to look at."""
+    with tempfile.TemporaryDirectory() as tmp:
+        shots = [Path(tmp) / f"{i}.jpg" for i in range(4)]
+        for i, shot in enumerate(shots):
+            _ffmpeg("-ss", seconds * (i + 0.5) / 4, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file",
+                    "-i", source, "-map", "0:v:0", "-frames:v", 1, "-vf",
+                    "scale=448:336:force_original_aspect_ratio=decrease,pad=448:336:(ow-iw)/2:(oh-ih)/2", shot)
+        _ffmpeg(*[a for s in shots for a in ("-i", s)], "-filter_complex",
+                "xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0", Path(tmp) / "all.jpg")
+        return (Path(tmp) / "all.jpg").read_bytes()
+
+
+def quiet_parts(samples, rate):
+    """[(start, end)] of the silences, judged against how loud this recording is."""
+    import numpy as np
+    size = int(rate * BLOCK)
+    if len(samples) < size * 10:
+        return []
+    blocks = samples[:len(samples) // size * size].reshape(-1, size)
+    level = 20 * np.log10(np.sqrt((blocks ** 2).mean(axis=1)) + 1e-5)
+    floor, speech = np.percentile(level, 10), np.percentile(level, 95)
+    if speech - floor < 12:  # music, or noise all the way through: nothing here is a pause
+        return []
+    quiet = level < floor + (speech - floor) * 0.35
+    edges = np.flatnonzero(np.diff(np.concatenate(([0], quiet.astype(int), [0]))))
+    return [(round(float(a) * BLOCK, 3), round(float(b) * BLOCK, 3)) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 10]
+
+
+def hear(base, info):
+    """{"words": [[word, start]], "quiet": [[start, end]]} of the base video."""
+    if not info["sound"]:
+        return {"words": [], "quiet": []}
+    words = voice.listen(base)
+    if words is None:
+        raise ValueError("editing a video needs the speech model: run `pip install -e .[voice]` and try again online")
+    import numpy as np
+    raw = _ffmpeg("-i", base, "-map", "0:a:0", "-ac", 1, "-ar", voice.RATE, "-f", "f32le", "-")
+    quiet = quiet_parts(np.frombuffer(raw, dtype="float32"), voice.RATE)
+    return {"words": [[w, _snap(round(at, 3), quiet)] for w, at in words], "quiet": quiet}
+
+
+def _snap(at, quiet):
+    """The speech model often puts a word a little early, inside the silence before it."""
+    return next((b for a, b in quiet if a <= at < b and b - at < 0.6), at)
+
+
+def suggest(kind, words, seconds):
+    """(style, why): which editing style fits, in words the author can check."""
+    rate = len(words) * 60 / seconds
+    if kind in ("screen", "doing"):
+        return "walkthrough", ("it shows a screen, so all of it should stay in view" if kind == "screen"
+                               else "it shows something being done, so the picture matters as much as the words")
+    if rate < HARDLY_SPEAKS:
+        return "scenes", "there is little or no speech"
+    if kind == "scenery":
+        return "clean", "a voice speaks over pictures"
+    if rate >= FAST:
+        return "punchy", f"you speak fast, about {round(rate)} words a minute"
+    if rate <= SLOW:
+        return "story", f"you speak slowly, about {round(rate)} words a minute, and the pauses may be part of it"
+    return "clean", f"you talk at an everyday pace, about {round(rate)} words a minute"
+
+
+def _plain(word):
+    return re.sub(r"[^\w]", "", word.lower())
+
+
+def find_cuts(heard, seconds, style):
+    """Suggested cuts, [{"id", "kind", "start", "end", "text"}]. An id names the same moment in every style."""
+    rules, words = STYLES[style], heard["words"]
+    if rules["pause"] is None or not words:
+        return []
+    cuts = []
+
+    def cut(kind, moment, start, end, text=""):
+        if end - start >= 0.1:
+            cuts.append({"id": f"{kind}-{round(moment * 100)}", "kind": kind, "start": round(start, 2),
+                         "end": round(end, 2), "text": text})
+
+    plain = [_plain(w) for w, _ in words]
+    starts = [at for _, at in words] + [seconds]
+    first, last = starts[0], starts[-2]
+    for a, b in heard["quiet"]:
+        if first < a < last and b - a > rules["pause"]:  # both ends are handled below
+            cut("pause", a, a + rules["keep"] / 2, b - rules["keep"] / 2)
+    if first > 0.5:
+        cut("start", 0, 0, first - 0.2)
+    tail = next((a for a, b in heard["quiet"] if a > last and b > seconds - 1), None)
+    if tail is not None and seconds - tail > 1:
+        cut("end", tail, tail + 0.5, seconds)
+    i = 0
+    while i < len(words):
+        if rules["fillers"] and plain[i] in FILLERS:
+            cut("filler", starts[i], starts[i] - 0.04, starts[i + 1] - 0.04, words[i][0])
+            i += 1
+            continue
+        for n in (4, 3, 2, 1):
+            again = plain[i:i + n]
+            ended = any(w[0][-1:] in ".!?" for w in words[i:i + n])  # a repeated sentence is meant
+            if (rules["fillers"] and len(plain) >= i + 2 * n and again == plain[i + n:i + 2 * n] and not ended
+                    and (len(set(again)) > 1 or n == 1 and again[0] in STUTTERS)):
+                cut("repeat", starts[i], starts[i] - 0.04, starts[i + n] - 0.04, " ".join(w for w, _ in words[i:i + n]))
+                i += n - 1
+                break
+        i += 1
+    return sorted(cuts, key=lambda c: c["start"])
+
+
+def kept_parts(cuts, seconds):
+    """[(first frame, frame after the last)] that stay. Slivers shorter than 0.2 seconds between two cuts go too."""
+    total, at, parts = round(seconds * FPS), 0, []
+    for c in sorted(cuts, key=lambda c: c["start"]):
+        a, b = round(c["start"] * FPS), min(round(c["end"] * FPS), total)
+        if a - at >= FPS // 5:
+            parts.append((at, a))
+        at = max(at, b)
+    if total - at >= FPS // 5:
+        parts.append((at, total))
+    if not parts:
+        raise ValueError("every part of the video is cut: keep at least one")
+    return parts
+
+
+def captions(words, parts, style):
+    """[{"words", "times", "end"}] on the clock of the edited video. Words that were cut are left out."""
+    kept, before = [], 0
+    for a, b in parts:
+        for word, at in words:
+            if word and a <= round((at + 0.05) * FPS) < b:
+                kept.append((word, max(0, (at * FPS - a)) / FPS + before / FPS))
+        before += b - a
+    phrases = []
+    for word, at in kept:
+        if not phrases or phrases[-1][-1][0][-1:] in ".!?" or at - phrases[-1][-1][1] > 1.2:
+            phrases.append([])
+        phrases[-1].append((word, round(at, 3)))
+    out = []
+    for phrase in phrases:  # split evenly, so a sentence never leaves one word alone
+        lines = -(-len(phrase) // STYLES[style]["words"])
+        edges = [round(len(phrase) * k / lines) for k in range(lines + 1)]
+        out += [{"words": [w for w, _ in phrase[a:b]], "times": [at for _, at in phrase[a:b]]}
+                for a, b in zip(edges, edges[1:])]
+    for line, after in zip(out, [*out[1:], None]):
+        end = min(line["times"][-1] + 1.2, before / FPS)
+        line["end"] = round(min(end, after["times"][0]) if after else end, 3)
+    return out
+
+
+def plan(heard, choices):
+    """What the video will be, from what was heard and what the author chose: style, cuts and captions."""
+    style = choices.get("style") or heard["style"]
+    off = choices.get("keep", [])
+    cuts = [{**c, "on": c["id"] not in off} for c in find_cuts(heard, heard["seconds"], style)]
+    parts = kept_parts([c for c in cuts if c["on"]], heard["seconds"])
+    fixed = choices.get("words", {})
+    words = [[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]
+    return {"style": style, "zoom": STYLES[style]["zoom"], "cuts": cuts, "parts": parts,
+            "captions": captions(words, parts, style) if choices.get("captions", True) else [],
+            "seconds": round(sum(b - a for a, b in parts) / FPS, 2)}
+
+
+def clean_choices(now, changes, heard):
+    """The author's choices, checked."""
+    unknown = set(changes) - {"style", "keep", "words", "captions"}
+    if unknown:
+        raise ValueError(f"unknown clip setting: {', '.join(sorted(map(str, unknown)))}")
+    out = {**now, **changes}
+    if out.get("style") is not None and out["style"] not in list(STYLES):
+        raise ValueError(f"style must be one of: {', '.join(STYLES)}")
+    if not isinstance(out.get("captions", True), bool):
+        raise ValueError("captions must be on or off")
+    keep = out.get("keep", [])
+    if not isinstance(keep, list) or not all(isinstance(k, str) and re.fullmatch(r"[a-z]+-\d+", k) for k in keep):
+        raise ValueError("keep must list the cuts to leave in")
+    if "words" in changes:  # "" leaves the word out of the captions, null goes back to what was heard
+        if not isinstance(changes["words"], dict):
+            raise ValueError("words must map word numbers to text")
+        for key, text in changes["words"].items():
+            if not (str(key).isdigit() and int(key) < len(heard["words"])):
+                raise ValueError(f"there is no word {key}")
+            if text is not None and (not isinstance(text, str) or len(text) > 60):
+                raise ValueError("a corrected word is at most 60 characters")
+        words = {**now.get("words", {}), **{str(int(k)): v and " ".join(v.split()) for k, v in changes["words"].items()}}
+        out["words"] = {k: v for k, v in words.items() if v is not None}
+    plan(heard, out)  # refuses an edit that leaves nothing
+    return out
+
+
+def transcript(heard, choices):
+    fixed = choices.get("words", {})
+    return " ".join(filter(None, (fixed.get(str(i), w) for i, (w, _) in enumerate(heard["words"]))))
+
+
+def _caption_images(film, folder):
+    """Transparent PNGs and the ffmpeg list that says how long each is shown."""
+    mark = film["style"] == "punchy"
+    total, at, rows = film["seconds"], 0.0, []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": WIDTH, "height": HEIGHT}, device_scale_factor=1)
+            page.goto(TEMPLATE.resolve().as_uri())
+            missing = [f for f in page.evaluate(FONTS_JS) if "EB Garamond" in f]
+            if missing:
+                raise RuntimeError(f"fonts did not load: {missing}")
+
+            def shot(name, *args):
+                page.evaluate("([style, words, now]) => setCaption(style, words, now)", [film["style"], *args])
+                page.screenshot(path=str(folder / name), type="png", omit_background=True)
+
+            shot("none.png", [], -1)
+            for n, line in enumerate(film["captions"]):
+                spots = line["times"] if mark else line["times"][:1]
+                if spots[0] > at:
+                    rows.append(("none.png", spots[0] - at))
+                for k, start in enumerate(spots):
+                    shot(f"{n}-{k}.png", line["words"], k if mark else -1)
+                    rows.append((f"{n}-{k}.png", max(0.001, (spots[k + 1] if k + 1 < len(spots) else line["end"]) - start)))
+                at = line["end"]
+        finally:
+            browser.close()
+    rows += [("none.png", max(0.1, total - at)), ("none.png", 0.1)]
+    listing = folder / "captions.txt"
+    listing.write_text("ffconcat version 1.0\n" + "".join(f"file {f}\nduration {d:.3f}\n" for f, d in rows), "utf-8")
+    return listing
+
+
+def _cut_sound(base, parts, out):
+    """The kept sound, joined to the exact frame, with a tiny fade at each join so it never clicks."""
+    import wave
+
+    import numpy as np
+    rate, fade = 48000, 384
+    raw = np.frombuffer(_ffmpeg("-i", base, "-map", "0:a:0", "-ac", 2, "-ar", rate, "-f", "s16le", "-"), "<i2")
+    sound, per = raw.reshape(-1, 2), rate // FPS
+    sound = np.concatenate([sound, np.zeros((max(0, parts[-1][1] * per - len(sound)), 2), "<i2")])
+    ramp = np.linspace(0, 1, fade)[:, None]
+    with wave.open(str(out), "wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(rate)
+        for a, b in parts:
+            piece = sound[a * per:b * per].astype("float32")
+            piece[:fade] *= ramp
+            piece[-fade:] *= ramp[::-1]
+            f.writeframes(piece.astype("<i2").tobytes())
+
+
+def render(base, film, sound, out_dir):
+    """Writes 01.png (the cover) and reel.mp4 from plan(). A failure leaves the old files as they were."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        listing = _caption_images(film, tmp)
+        keep = "+".join(f"between(n,{a},{b - 1})" for a, b in film["parts"])
+        graph = f"[0:v]select='{keep}',setpts=N/{FPS}/TB[cut];"
+        if film["zoom"] and len(film["parts"]) > 1:
+            at, near = 0, []
+            for k, (a, b) in enumerate(film["parts"]):
+                if k % 2:
+                    near.append(f"between(n,{at},{at + b - a - 1})")
+                at += b - a
+            # Zoomed towards the upper middle, where a face usually is.
+            graph += (f"[cut]split[a][b];[b]scale={round(WIDTH * ZOOM / 2) * 2}:-2,"
+                      f"crop={WIDTH}:{HEIGHT}:(iw-ow)/2:(ih-oh)*0.3[near];"
+                      f"[a][near]overlay=enable='{'+'.join(near)}'[cut2];")
+        else:
+            graph += "[cut]null[cut2];"
+        graph += f"[1:v]fps={FPS},format=rgba[text];[cut2][text]overlay=eof_action=pass,format=yuv420p[v]"
+        script = tmp / "graph.txt"
+        script.write_text(graph, "utf-8")  # a long list of cuts would not fit on a Windows command line
+        if sound:
+            _cut_sound(base, film["parts"], tmp / "sound.wav")
+        video = tmp / "reel.mp4"
+        _ffmpeg("-i", base, "-f", "concat", "-i", listing, *(["-i", tmp / "sound.wav"] if sound else []),
+                "-/filter_complex", script, "-map", "[v]",
+                *(["-map", "2:a:0", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", 48000, "-c:a", "aac", "-b:a", "192k"]
+                  if sound else []),
+                "-frames:v", sum(b - a for a, b in film["parts"]),
+                "-c:v", "libx264", "-preset", "medium", "-crf", 19, *CLEAN, video)
+        first = film["captions"][0]["end"] - 0.1 if film["captions"] else film["seconds"] / 2
+        _ffmpeg("-ss", max(0, first), "-i", video, "-frames:v", 1, tmp / "cover.png")
+        part = out_dir / "reel.mp4.tmp"
+        shutil.copyfile(video, part)
+        os.replace(part, out_dir / "reel.mp4")
+        (out_dir / "01.png").write_bytes(strip_png((tmp / "cover.png").read_bytes()))
+    return [out_dir / "01.png", out_dir / "reel.mp4"]
