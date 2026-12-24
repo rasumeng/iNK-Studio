@@ -204,7 +204,7 @@ def job_view(job, config, worker):
 
 
 def _layout(job, data, config):
-    """What the Request changes screen needs: the lines, where slides start now, and the author's edits."""
+    """What the editor on the review screen needs: the lines, where slides start now, and the author's edits."""
     units, writing, starts, splitter, texts = [], "", [], "", []
     try:
         found = jobs._read_json(job, "analysis.json")["units"]
