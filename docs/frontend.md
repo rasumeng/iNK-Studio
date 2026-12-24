@@ -64,7 +64,7 @@ Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one r
 | 23 | Source|New|Read-only original beside preview|Read-only sheet|Never overwrite original |
 | 24 | Caption|#job/id|Editable via edit route, copy action|Expand and copy or edit|Show copy failure and manual selection |
 | 25 | Music|songsList|Suggested titles only|Open Spotify search from title|No bundled audio |
-| 26 | Request changes|#edit/id|Title, caption, slide breaks and note|Segmented editor, sticky Apply|Explain what rerenders |
+| 26 | Edit in place|#job/id|Title, caption and elements edited on the review screen|Same screen, sticky Save bar|See docs/edit-post-brief.md |
 | 27 | Slide text|#edit/id|Edit selected slide verbatim|Previous and next with text area|Keep exact user edits |
 | 28 | Breaks|#edit/id|Choose boundaries between units|Tap separators between passages|Validate boundaries |
 | 29 | Edit quote|#edit/id|Quote and style alongside preview|Stacked editor|Return to card preview |
