@@ -373,9 +373,12 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 .review-caption .btn { width: auto; padding: 0 4px; color: var(--accent); }
 .review-caption .btn:hover, .review-details > a.btn:hover { text-decoration: underline; }
 .review .caption { user-select: text; }
-.review-songs, .review details { border-top: 1px solid var(--line); }
+.review-songs, .review-details > details { border-top: 1px solid var(--line); }
 .review-songs h2.label { font: 600 15px var(--sans); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 16px 0 8px; }
 .review-songs .card { padding: 0; border: none; background: transparent; gap: 4px; }
+.more-songs .row { margin-top: 10px; }
+.more-songs summary { cursor: pointer; display: flex; align-items: center; min-height: 44px; color: var(--accent); font-weight: 600; }
+.more-songs[open] summary { display: none; }
 .review-songs .chip:hover { border-color: var(--accent); color: var(--accent); }
 .review-songs .muted { margin-top: 8px; }
 .review-actions {
@@ -395,7 +398,6 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 @media (max-width: 719px) {
   .review-head { gap: 0 12px; }
   .review-head h1 { flex-basis: calc(100% - 64px); }
-  .review-head .small { margin-left: auto; font-size: 12px; }
   .review-stage .sample-track:not(:only-child) { width: min(100%, clamp(200px, 80svh - 368px, 340px)); }
   .review:has(.review-spelling) .sample-track:not(:only-child) { width: min(100%, clamp(200px, 80svh - 448px, 340px)); }
   .review-actions { order: 1; grid-template-columns: 1.25fr 1fr; }
@@ -426,6 +428,6 @@ main:has(.review) { max-width: none; margin-top: 8px; }
   .review { grid-template-columns: minmax(0, 24fr) minmax(0, 50fr) minmax(0, 26fr); }
   .review-source { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; padding-top: 12px; }
   .review-original { display: block; }
-  .review details { display: none; }
+  .review-details > details { display: none; }
   .review-spelling + .review-original { border-top: 1px solid var(--line); padding-top: 20px; }
 }

@@ -541,7 +541,9 @@ function songsList(songs) {
   if (!songs.length) return null;
   return [
     el("h2", { class: "label", text: "Songs to pick from" }),
-    el("div", { class: "card" }, songs.map(songRow)),
+    el("div", { class: "card" }, songs.slice(0, 3).map(songRow),
+      songs.length > 3 && el("details", { class: "more-songs" },
+        el("summary", { class: "small", text: `${songs.length - 3} more` }), songs.slice(3).map(songRow))),
     el("p", { class: "muted", text: "Play searches for the song in Spotify. The saved song list stays titles only." }),
   ];
 }
@@ -716,7 +718,6 @@ async function jobScreen(slug, refresh) {
   }));
 
   const writing = () => el("div", { class: "review-text", text: job.writing });
-  if (job.slide_rev) out.push(el("span", { class: "small", text: `Revision ${job.slide_rev.slice(0, 6)}` }));
   return [el("div", { class: "review" },
     el("div", { class: "review-head" }, out),
     el("div", { class: "review-source" },
