@@ -45,7 +45,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   presses Make. Editing these two files un-approves finished generated reels
 - `ink/clip.py`, `ink/templates/clip.html`: edited reels (`post.reel.clip`), a video the author recorded. The speech model
   hears the words, the local model names the kind of video, and rules in `clip.py` pick a style and suggest cuts. The job
-  stops there until the author presses Make. `source.video` and `base.mp4` stay in the job folder; the vault gets only the
+  stops there until the author presses Make. `shows` are the cards and pictures the author put over it (in `pictures/`);
+  only suggested from a spoken list, never added on their own. `source.video` and `base.mp4` stay in the job folder; the vault gets only the
   finished reel. Editing these two files un-approves finished edited reels
 - `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)
 - `ink/speak.py`: computer voices that read a generated reel (Pocket TTS, same install). Check a voice's own licence before

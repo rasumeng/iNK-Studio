@@ -67,7 +67,7 @@ function clipTime(seconds) {
   return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
 }
 
-function clipPlayer(base, fps) {
+function clipPlayer(base, fps, onTime) {
   const video = el("video", { playsinline: true, preload: "auto", "aria-label": "Video preview" });
   const frame = el("iframe", { title: "Video captions", tabindex: -1 });
   const box = el("div", { class: "scene-frame" }, video, frame);
@@ -78,11 +78,17 @@ function clipPlayer(base, fps) {
   const node = el("section", { class: "clip-player" }, box, el("div", { class: "row" }, play, bar, clock), warning);
   const resize = new ResizeObserver(() => frame.style.transform = "scale(" + box.clientWidth / 1080 + ")");
   resize.observe(box);
-  let film, parts, total, index, raf, lastLine, lastWord;
+  let film, parts, total, index, raf, lastLine, lastWord, lastShow;
   play.disabled = bar.disabled = true;
 
   function draw(time) {
     bar.value = time;
+    onTime(time);
+    const show = film.shows.find(s => s.start <= time && time < s.end) || null;
+    if (show !== lastShow && frame.contentWindow?.setShow) {
+      lastShow = show;
+      frame.contentWindow.setShow(film.style, show, show?.picture ? base + "/pictures/" + enc(show.picture) : "");
+    }
     const label = clipTime(time) + " / " + clipTime(total);
     if (clock.textContent !== label) clock.textContent = label;
     const line = film.captions.find(c => c.times[0] <= time && time < c.end);
@@ -141,7 +147,7 @@ function clipPlayer(base, fps) {
     seek(+bar.value);
   };
   video.onerror = () => { pause(); warning.textContent = "Could not load the video."; };
-  frame.onload = () => { lastWord = null; draw(+bar.value); };
+  frame.onload = () => { lastShow = undefined; lastWord = null; draw(+bar.value); };
   frame.src = "/template/clip.html";
   video.src = base + "/source";
   function update(next) {
@@ -156,11 +162,16 @@ function clipPlayer(base, fps) {
       return { start: a / fps, end: b / fps, offset, until: frames / fps };
     });
     total = bar.max = frames / fps;
-    lastWord = null;
+    lastShow = undefined; lastWord = null;
     seek(Math.min(+bar.value, total));
     if (resume && +bar.value < total) toggle();
   }
-  return { node, update, pause, dispose() {
+  function position() {
+    pause();
+    const part = parts[index];
+    return Math.min(part.end - 1 / fps, part.start + (+bar.value - part.offset));
+  }
+  return { node, update, pause, position, time: () => +bar.value, jump(time) { pause(); seek(time); }, dispose() {
     pause();
     document.removeEventListener("visibilitychange", visibility);
     resize.disconnect();
@@ -170,7 +181,139 @@ function clipPlayer(base, fps) {
   } };
 }
 
-function clipTranscript(clip, changes, preview, pause) {
+function clipShows(clip, changes, preview, player, base, signal) {
+  const pictures = base + "/pictures";
+  const chosen = () => changes.shows ?? clip.chosen;
+  const ideas = el("div"), list = el("div"), where = el("p", { class: "muted" });
+  const card = sceneButton("Add a card", () => open("card", player.position()));
+  const picture = sceneButton("Add a picture", () => open("picture", player.position()));
+  const dialog = el("dialog", { class: "clip-correction", "aria-labelledby": "show-title" });
+  const node = el("section", { class: "clip-section clip-shows" },
+    el("h2", { class: "title", text: "Cards and pictures" }),
+    el("p", { class: "muted", text: "Show a full-screen card or picture for a few seconds while your voice goes on." }),
+    ideas, where, el("div", { class: "btns" }, card, picture), list, dialog);
+  let film, upload;
+  function cancel() {
+    upload?.abort();
+    dialog.close();
+  }
+  signal.addEventListener("abort", cancel);
+  dialog.oncancel = cancel;
+
+  function change(items) {
+    changes.shows = items.sort((a, b) => a.at - b.at);
+    render();
+    preview();
+  }
+  function open(kind, at, item, initial = "") {
+    player.pause();
+    const title = (item ? "Edit " : "Add a ") + kind;
+    const text = el("textarea", { class: "text", rows: 3, maxlength: 80, required: true });
+    text.value = item?.text ?? initial;
+    text.oninput = () => text.setCustomValidity("");
+    const mark = el("input", { class: "text", maxlength: 3, value: item?.mark || "" });
+    const file = el("input", { type: "file", accept: "image/jpeg,image/png,image/webp", required: !item });
+    const seconds = el("input", { class: "text", type: "number", min: 1, max: 8, step: 0.1,
+      required: true, value: item?.seconds ?? 3 });
+    const status = el("p", { role: "alert" });
+    const apply = el("button", { class: "btn", text: item ? "Apply" : "Add" });
+    dialog.replaceChildren(el("form", { class: "scene-stack", onsubmit: submit },
+      el("h2", { class: "title", id: "show-title", text: title }),
+      kind === "card" ? [el("label", { class: "field" }, "Card text", text),
+        el("label", { class: "field" }, "Number (optional)", mark)] :
+        el("label", { class: "field" }, item ? "Choose another picture" : "Choose a picture", file),
+      el("label", { class: "field" }, "Seconds (1 to 8)", seconds), status,
+      el("div", { class: "btns" }, sceneButton("Cancel", cancel), apply)));
+    dialog.showModal();
+
+    async function submit(event) {
+      event.preventDefault();
+      const show = { kind, at, seconds: +seconds.value };
+      if (kind === "card") {
+        if (!text.value.trim()) {
+          text.setCustomValidity("Add some words.");
+          return text.reportValidity();
+        }
+        show.text = text.value.trim().replace(/\s+/g, " ");
+        show.mark = mark.value.trim();
+      } else if (file.files.length) {
+        const image = file.files[0];
+        if (image.size > 20000000 || !file.accept.split(",").includes(image.type)) {
+          status.textContent = "Choose a JPEG, PNG or WebP up to 20 MB.";
+          return;
+        }
+        const request = upload = new AbortController();
+        apply.disabled = file.disabled = seconds.disabled = true;
+        status.textContent = "Checking picture...";
+        const url = URL.createObjectURL(image);
+        try {
+          const check = new Image();
+          check.src = url;
+          try { await check.decode(); }
+          catch { throw new Error("This browser can't open that picture. Choose another."); }
+          if (request.signal.aborted) return;
+          status.textContent = "Uploading...";
+          const result = await api(pictures, { method: "POST", body: image, signal: request.signal });
+          if (request.signal.aborted) return;
+          show.picture = result.picture;
+        } catch (err) {
+          if (!request.signal.aborted) status.textContent = err.message;
+          return;
+        } finally {
+          URL.revokeObjectURL(url);
+          apply.disabled = file.disabled = seconds.disabled = false;
+          if (upload === request) upload = null;
+        }
+      } else show.picture = item.picture;
+      dialog.close();
+      change(item ? chosen().map(s => s === item ? show : s) : [...chosen(), show]);
+    }
+  }
+
+  function render() {
+    const items = chosen();
+    const room = 30 - items.length;
+    card.disabled = picture.disabled = !room;
+    const unused = clip.ideas.filter(idea => !items.some(s => s.kind === "card" && Math.abs(s.at - idea.at) < 0.0051));
+    ideas.replaceChildren();
+    if (unused.length && room) {
+      const all = sceneButton("Add all", () => change([...items, ...unused]));
+      all.disabled = unused.length > room;
+      ideas.append(el("div", { class: "clip-show-row" },
+        el("strong", { text: "You listed " + clip.ideas.length + " things. Show each one as a card?" }), all));
+      for (const idea of unused) {
+        ideas.append(el("div", { class: "clip-show-row" }, el("b", { text: idea.mark }),
+          el("span", { text: idea.text }), sceneButton("Add", () => change([...items, idea]))));
+      }
+    }
+    list.replaceChildren();
+    // At a shared start only the last item survives, even for identical cards.
+    const remaining = [...film.shows];
+    for (const item of [...items].sort((a, b) => a.at - b.at).reverse()) {
+      const index = remaining.findLastIndex(s => Math.abs(s.at - item.at) < 0.0051);
+      const show = index < 0 ? null : remaining.splice(index, 1)[0];
+      const cut = item.at * clip.fps >= film.parts.at(-1)[1] - 0.5;
+      const timing = show ? clipTime(show.start) + " for " + +(show.end - show.start).toFixed(2) + " s" :
+        cut ? "This part of the video was cut." : "Another card or picture starts here.";
+      const jump = sceneButton("", () => player.jump(show.start));
+      jump.className = "clip-jump";
+      jump.disabled = !show;
+      jump.append(item.picture ? el("img", { src: pictures + "/" + enc(item.picture), alt: "Picture" }) :
+        el("span", { text: [item.mark, item.text].filter(Boolean).join(" ") }), el("small", { text: timing }));
+      list.prepend(el("div", { class: "clip-show-row" }, jump,
+        sceneButton("Edit", () => open(item.kind, item.at, item)),
+        sceneButton("Remove", () => change(items.filter(s => s !== item)))));
+    }
+    position(player.time());
+  }
+  function position(time) {
+    const label = chosen().length >= 30 ? "You can add up to 30 cards and pictures." : "Add at " + clipTime(time);
+    if (where.textContent !== label) where.textContent = label;
+  }
+  return { node, position, open, update(next) { film = next; render(); } };
+}
+
+function clipTranscript(clip, changes, preview, pause, shows) {
   const summary = el("strong", { class: "title", role: "status" });
   if (!clip.words.length) return { node: el("p", { class: "muted", text: "No words were heard." }), update() {} };
 
@@ -183,6 +326,19 @@ function clipTranscript(clip, changes, preview, pause) {
       el("p", { class: "muted", text: "Leave it blank to hide it. This changes only the captions. The sound stays the same." }),
       el("div", { class: "btns" }, sceneButton("Cancel", () => dialog.close()),
         el("button", { class: "btn", value: "apply", text: "Apply" }))));
+  function here(kind) {
+    dialog.close();
+    const words = [];
+    for (let i = editing; i < buttons.length && words.length < 8; i++) {
+      const text = buttons[i].classList.contains("omitted") ? "" : buttons[i].textContent;
+      if (text) words.push(text);
+      if (/[.!?]["')]*$/.test(text)) break;
+    }
+    shows.open(kind, clip.words[editing].at, null, words.join(" ").slice(0, 80));
+  }
+  const hereTools = el("div", { class: "btns" },
+    sceneButton("Card here", () => here("card")), sceneButton("Picture here", () => here("picture")));
+  dialog.querySelector("form").append(hereTools);
   let editing, active, cuts = [], style, groups;
   const buttons = clip.words.map(({ text, heard }, i) =>
     el("button", { type: "button", tabindex: -1, "data-index": i, text: text || heard, class: text ? "" : "omitted" }));
@@ -220,6 +376,7 @@ function clipTranscript(clip, changes, preview, pause) {
       return;
     }
     pause();
+    hereTools.hidden = (changes.shows ?? clip.chosen).length >= 30;
     editing = +button.dataset.index;
     heard.textContent = "Heard “" + clip.words[editing].heard + "”";
     field.value = button.classList.contains("omitted") ? "" : button.textContent;
@@ -354,9 +511,10 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     details.append(el("div", { class: "review-actions" }, actions),
       el("a", { class: "btn secondary", href: link + "/plan", text: "Change the edit" }));
   } else {
-    player = clipPlayer(base, clip.fps);
+    player = clipPlayer(base, clip.fps, time => shows.position(time));
+    const shows = clipShows(clip, changes, preview, player, base, signal);
     root.append(player.node);
-    const transcript = clipTranscript(clip, changes, preview, player.pause);
+    const transcript = clipTranscript(clip, changes, preview, player.pause, shows);
     const menu = el("div", { class: "clip-styles", role: "group", "aria-label": "Style" });
     const about = el("p", { class: "muted" });
     const toggle = sceneButton("Captions", () => {
@@ -392,6 +550,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
 
     function display(film) {
       player.update(film);
+      shows.update(film);
       transcript.update(film);
     }
     async function preview() {
@@ -408,7 +567,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     display(clip);
     details.append(el("section", { class: "clip-section" },
       el("div", { class: "row" }, el("h2", { class: "title", text: "Style" }), clip.words.length ? toggle : null),
-      menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." })), transcript.node);
+      menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." })), shows.node, transcript.node);
     if (editing && job.video) details.append(el("a", { class: "back", href: link, text: "Back to the video" }));
     save.className = "btn secondary";
     footer.append(sceneButton("Make the reel", () => submit(true), true));
