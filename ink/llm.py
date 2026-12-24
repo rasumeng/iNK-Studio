@@ -247,6 +247,7 @@ def scene_plan(texts: list[str], feel: str, model: str, url: str = "http://local
     moves = second.get("moves")
     if not isinstance(moves, list) or len(moves) != len(texts) or any(m not in list(scene.MOVES) for m in moves):
         moves = scene.plan_by_rules(texts, feel)["moves"]
-    else:  # a small model sometimes tears up a picture for no reason, so the line has to say something of the kind too
-        moves = ["holds" if m in scene.DESTROYS and not scene.destroys(t) else m for m, t in zip(moves, texts)]
+    else:  # a small model sometimes tears up or redraws a picture for no reason, so the line has to say something of the kind too
+        moves = ["holds" if m in scene.DESTROYS and not scene.destroys(t) or m == "draws" and i and not scene.draws(t)
+                 else m for i, (m, t) in enumerate(zip(moves, texts))]
     return {"scene": first["scene"], "pace": first["pace"], "moves": moves}

@@ -6,6 +6,7 @@ const PAPERS = [["ivory", "Ivory"], ["midnight", "Midnight"]];
 const PLATFORMS = [["instagram", "Instagram"], ["tiktok", "TikTok"]];
 const MAX_CARD = 400;  // same limit as MAX_CARD on the laptop
 const REEL = "post.reel.text";
+const SCENE = "post.reel.scene";
 const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
@@ -34,7 +35,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 8;
+const API_VERSION = 9;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -82,6 +83,7 @@ function percent(job) {
 }
 
 const STATE_TEXT = {
+  planned: "Plan ready",
   queued: "Waiting its turn",
   running: "Working on it",
   error: "Failed",
@@ -93,7 +95,7 @@ const STATE_TEXT = {
 
 function isCard(post) { return post.content_type === "post.single"; }
 
-function isReel(post) { return post.content_type === REEL; }
+function isReel(post) { return post.content_type === REEL || post.content_type === SCENE; }
 
 function slideCount(post, n) { return isReel(post) ? "Reel" : isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
 
@@ -964,7 +966,7 @@ function reelPlayer(src, poster) {
     el("video", { src, poster, controls: true, playsinline: true, preload: "metadata", "aria-label": "Reel video" }));
 }
 
-function saveReel(id) {
+function saveReel(id, voiced) {
   const href = `/api/vault/${enc(id)}/video`;
   const filename = "ink-reel.mp4";
   const download = el("a", { class: "btn secondary", href, download: filename, text: "Save video" });
@@ -988,11 +990,11 @@ function saveReel(id) {
     download.click();
   } });
   return el("div", { class: "types" },
-    el("p", { class: "muted", text: "Silent on purpose. Add a song in Instagram." }),
+    el("p", { class: "muted", text: voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
     navigator.canShare && navigator.share ? save : download);
 }
 
-async function jobScreen(slug, refresh) {
+async function jobScreen(slug, refresh, editing = false) {
   const job = await api(`/api/jobs/${enc(slug)}`);
   if (refresh && dirtyReview()) throw new Unchanged();
   changed(`job/${slug}`, job, refresh);
@@ -1068,6 +1070,7 @@ async function jobScreen(slug, refresh) {
   if (job.state === "approved") out[2].append(" · Saving changes requires a new approval.");
   const caption = el("textarea", { class: "caption", "aria-label": "Caption", maxlength: 2200, rows: 5 });
   caption.value = job.caption || "";
+  if (job.content_type === SCENE) return sceneScreen(job, out, spelling, actions, title, caption, editing);
   const paper = choice("Paper", PAPERS, job.template || "ivory");
   const note = el("textarea", { class: "poem small-text", "aria-label": "Note for the studio", maxlength: 500,
     placeholder: "For example, give the last line its own slide" });
@@ -1477,7 +1480,7 @@ async function itemScreen(id) {
     item.video === "reel.mp4"
       ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
       : slideStrip("vault", item.id, item.slide_files, item.approved_at),
-    item.video === "reel.mp4" ? saveReel(item.id) : el("div", { class: "btns" },
+    item.video === "reel.mp4" ? saveReel(item.id, item.voice) : el("div", { class: "btns" },
       el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
@@ -1645,11 +1648,11 @@ async function render(keepScroll) {
     else if (name === "projects") nodes = await homeScreen(keepScroll, true);
     else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
     else if (name === "compose") nodes = compositionScreen(false);
-    else if (name === "reel") nodes = compositionScreen(false, true);
+    else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
-    else if (name === "job" && id) nodes = await jobScreen(id, keepScroll);
+    else if (name === "job" && id) nodes = await jobScreen(id, keepScroll, route.endsWith("/plan"));
     else if (name === "vault" && id) nodes = await itemScreen(id);
     else if (name === "vault") nodes = await vaultScreen();
     else nodes = await homeScreen(keepScroll);

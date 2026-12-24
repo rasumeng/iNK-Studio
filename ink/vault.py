@@ -81,6 +81,7 @@ def add(job, config, today=None):
         "content_type": data.get("content_type", jobs.CAROUSEL),
         "template": data.get("template", "ivory"),
         **({"account": data["account"]} if data.get("account") else {}),
+        **({"voice": True} if (job / jobs.RECORDING).is_file() else {}),  # the video carries a reading
         "slides": len(slides),
         "source_job": job.name,
         "fixes_applied": analysis.get("fixed", []),

@@ -228,7 +228,7 @@ def test_generated_reels_over_the_api_and_into_the_vault(made, root):
         item = c.post(url + "/approve").json()
         assert item["video"] == "reel.mp4" and item["content_type"] == "post.reel.scene"
         folder = Path(jobs.os.environ["INK_VAULT_DIR"]) / item["id"]
-        assert not list(folder.rglob("*.wav")) and "rainy" not in (folder / "post.json").read_text()
+        assert item["voice"] is True and not list(folder.rglob("*.wav")) and "rainy" not in (folder / "post.json").read_text()
 
         assert c.delete(url + "/voice").status_code == 200
         settle(c)

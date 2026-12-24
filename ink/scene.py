@@ -14,6 +14,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 from ink import reel
@@ -53,7 +54,7 @@ LIGHT_WORDS = set(
     "a about am an and any are as at be been but by can could did do does for from had has have he her here him his how i "
     "i'm if in into is it it's its just like me more my no not now of on one only or our out she so some than that the "
     "their them then there these they this to too up us very was we were what when where which who will with would you "
-    "you're your".split())
+    "you're your after again before because go goes going into over through under until while".split())
 
 
 def _plain(word):
@@ -75,6 +76,10 @@ def _match(menu, text):
 def destroys(text):
     """True when the line itself speaks of something breaking, blowing away or ending."""
     return _match({k: MOVES[k] for k in DESTROYS}, text) is not None
+
+
+def draws(text):
+    return _match({"draws": MOVES["draws"]}, text) is not None
 
 
 def strong_word(text):
@@ -174,6 +179,16 @@ def _open(browser, data):
     return page
 
 
+def _shot(page):
+    """One frame. A busy computer sometimes refuses a screenshot, and one of thousands must not lose the video."""
+    for wait in (300, 1500):
+        try:
+            return page.screenshot(type="jpeg", quality=93)
+        except PlaywrightError:
+            page.wait_for_timeout(wait)
+    return page.screenshot(type="jpeg", quality=93)
+
+
 def _draw(data, chunks, box, stop):
     """One browser tab in its own thread. It puts each chunk of frames, or the error that ended it, in box."""
     def put(item):
@@ -194,7 +209,7 @@ def _draw(data, chunks, box, stop):
                     shots = []
                     for n in frames:
                         page.evaluate("t => { seek(t) }", n / FPS)
-                        shots.append(page.screenshot(type="jpeg", quality=93))
+                        shots.append(_shot(page))
                     put(shots)
             finally:
                 browser.close()
