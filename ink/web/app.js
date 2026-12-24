@@ -35,7 +35,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 9;
+const API_VERSION = 10;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -990,7 +990,8 @@ function saveReel(id, voiced) {
     download.click();
   } });
   return el("div", { class: "types" },
-    el("p", { class: "muted", text: voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
+    el("p", { class: "muted", text: voiced === "computer" ? "A computer voice is in the video, so turn on Instagram’s AI label when you post. You can add a quiet song under it."
+      : voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
     navigator.canShare && navigator.share ? save : download);
 }
 

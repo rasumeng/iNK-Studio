@@ -38,12 +38,14 @@ winget install Gyan.FFmpeg
 
 **Generated reels** put your words over moving pictures drawn by code: rain, stars, a sunrise, bright type, a paper map or
 a soft drift. Say what it should feel like, and the model (or simple rules) plans a picture and a movement for each line.
-Watch the plan, change any line, then make the video. You can record yourself reading it, and the words appear as you
-say them. To time them exactly, install the speech model's package; it downloads about 700 MB the first time it is used:
+Watch the plan, change any line, then make the video. You can record yourself reading it, or pick a computer voice, and
+the words appear as they are said. Both run on your computer and need two packages, whose models download on first use:
 
 ```powershell
-.venv\Scripts\python -m pip install "onnx-asr[cpu,hub]"
+.venv\Scripts\python -m pip install "onnx-asr[cpu,hub]" "pocket-tts>=4,<5" "tokenizers<1"
 ```
+
+Instagram asks for its AI label on realistic computer voices. Jean's licence is non-commercial.
 
 With a model set, new posts get one short reflective line in the caption, written by the model and checked so it
 does not copy the poem. You can edit or empty it before approving. Without a model, a poem's caption quotes a line from it.
@@ -104,3 +106,7 @@ Optional, in `config.json` next to this file (gitignored):
 ## Fonts
 
 EB Garamond and Cormorant Garamond, both under the SIL Open Font License (see `ink/fonts`).
+
+The computer voices are made with [Pocket TTS](https://huggingface.co/kyutai/pocket-tts) by Kyutai (CC BY 4.0). Eponine,
+Azelma and Fantine come from the [VCTK corpus](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0), and Jean from the
+[EARS dataset](https://sp-uhh.github.io/ears_dataset/) (CC BY-NC 4.0).
