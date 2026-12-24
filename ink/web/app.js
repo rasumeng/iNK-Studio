@@ -588,26 +588,28 @@ let reviewPosition;
 
 // Keep one renderer per review. Fitting and drawing both mutate the same iframe.
 function slideCanvas(job, position, { onSlide, onStatus }) {
-  const frame = el("iframe", { src: "/template/slide.html", title: "Slide preview", tabindex: -1 });
+  const reel = isReel(job), unit = reel ? "screen" : "slide";
+  const [width, height] = reel ? [1080, 1920] : [1080, 1350];
+  const frame = el("iframe", { src: `/template/${reel ? "reel" : "slide"}.html`, title: `${unit} preview`, tabindex: -1, style: `width:${width}px;height:${height}px` });
   const layer = el("div", { class: "hit-layer", tabindex: 0, role: "group",
-    "aria-label": "Slide elements. Select one to move it with arrow keys. Shift moves one pixel. Escape deselects." });
-  const sheet = el("div", { class: "sheet" }, frame, layer);
+    "aria-label": `${reel ? "Screen" : "Slide"} elements. Select one to move it with arrow keys. Shift moves one pixel. Escape deselects.` });
+  const sheet = el("div", { class: reel ? "sheet reel-sheet" : "sheet" }, frame, layer, reel && ["top", "bottom"].map(edge => el("span", { class: "reel-guide", "data-edge": edge, text: "Instagram covers this" })));
   const tools = el("div", { class: "element-tools", role: "group", "aria-label": "Selected element" });
   const hidden = el("div", { class: "element-tools" });
   const hint = el("p", { class: "muted" });
   const counter = el("span", { role: "status" });
-  const prev = el("button", { class: "icon-btn", text: "←", "aria-label": "Previous slide", onclick: () => go(-1) });
-  const next = el("button", { class: "icon-btn", text: "→", "aria-label": "Next slide", onclick: () => go(1) });
+  const prev = el("button", { class: "icon-btn", text: "←", "aria-label": "Previous " + unit, onclick: () => go(-1) });
+  const next = el("button", { class: "icon-btn", text: "→", "aria-label": "Next " + unit, onclick: () => go(1) });
   const controls = el("div", { class: "sample-controls" }, prev, counter, next);
   const strip = el("div", { class: "review-thumbs" });
   const stage = el("section", { class: "sample-stage review-stage", "aria-label": "Post preview" },
     sheet, tools, hint, hidden, controls, strip);
   let data, looks, selected, drag, boxes = {}, errors = {}, coverOnly, size, style;
-  const locked = i => coverOnly && i > 0;
+  const locked = i => !reel && coverOnly && i > 0;
   let revision = 0, running = false, refit = false;
   const index = () => position.index;
-  const look = () => looks[index()] || {};
-  const scale = () => sheet.getBoundingClientRect().width / 1080;
+  const look = (i = index()) => looks[reel ? 0 : i] || {};
+  const scale = () => sheet.getBoundingClientRect().width / width;
   const observer = new ResizeObserver(() => { frame.style.transform = `scale(${scale()})`; });
   const unchecked = new Set();
   frame.onload = async () => {
@@ -640,11 +642,12 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
         if (stale()) return;
         if (refit) {
           style.textContent = styles[template];
+          sheet.classList.toggle("midnight-sheet", template === "midnight");
           const fit = await renderer.fitSize(pages, single);
           if (stale()) return;
           if (fit.bad != null) {
             sheet.classList.add("invalid");
-            onStatus(`Text won’t fit on ${single ? "the card" : "slide " + (fit.bad + 1)}. Shorten it or split it.`);
+            onStatus(`Text won’t fit on ${single ? "the card" : unit + " " + (fit.bad + 1)}. Shorten it or split it.`);
             return;
           }
           size = fit.size;
@@ -656,7 +659,7 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
         }
         for (const k of unchecked) {
           if (k === i) continue;
-          const overflow = await renderer.drawSlide(pages[k], size, locked(k) ? {} : looks[k]);
+          const overflow = await renderer.drawSlide(pages[k], size, locked(k) ? {} : look(k));
           if (stale()) return;
           errors[k] = overflow;
           unchecked.delete(k);
@@ -669,9 +672,9 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
         sheet.classList.remove("invalid");
         if (selected) markBoxes(); else select(null);
         const bad = off.length ? i : Object.keys(errors).find(k => errors[k].length);
-        onStatus(bad == null ? "" : `The ${errors[bad][0]} runs off ${single ? "the card" : "slide " + (+bad + 1)}. Move or reset it.`);
+        onStatus(bad == null ? "" : `The ${errors[bad][0]} runs off ${single ? "the card" : unit + " " + (+bad + 1)}. Move or reset it.`);
       } catch {
-        if (!stale()) onStatus("Couldn’t draw the slide. Try refreshing the preview.");
+        if (!stale()) onStatus(`Couldn’t draw the ${unit}. Try refreshing the preview.`);
       } finally {
         running = false;
         if (ticket !== revision) draw();
@@ -693,8 +696,8 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
       }
       hit.setAttribute("aria-pressed", String(selected === name));
       Object.assign(hit.style, {
-        left: (b.left + b.right) / 21.6 + "%", top: (b.top + b.bottom) / 27 + "%",
-        width: (b.right - b.left) / 10.8 + "%", height: (b.bottom - b.top) / 13.5 + "%",
+        left: (b.left + b.right) / 21.6 + "%", top: (b.top + b.bottom) / (height / 50) + "%",
+        width: (b.right - b.left) / 10.8 + "%", height: (b.bottom - b.top) / (height / 100) + "%",
       });
     }
   }
@@ -706,8 +709,9 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
     for (const key of Object.keys(item)) if (item[key] === defaults[key]) delete item[key];
     if (Object.keys(item).length) slide[name] = item;
     else delete slide[name];
-    looks[index()] = slide;
-    unchecked.add(index());
+    looks[reel ? 0 : index()] = slide;
+    if (reel) data.pages.forEach((_, i) => unchecked.add(i));
+    else unchecked.add(index());
     draw();
   }
 
@@ -756,7 +760,7 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
 
   function move(x, y) {
     const clamp = (n, limit) => Math.max(-limit, Math.min(limit, Math.round(n)));
-    change(selected, { x: clamp(x, 1080), y: clamp(y, 1350) });
+    change(selected, { x: clamp(x, width), y: clamp(y, height) });
   }
   layer.onpointerdown = e => {
     if (!data || !e.isPrimary || e.button !== 0) return;
@@ -774,8 +778,8 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
     if (selected !== drag.name) select(drag.name);
     const { box, own } = drag;
     const snap = (delta, center) => Math.abs(delta - center) < 16 ? center : delta;
-    move((own.x || 0) + snap(dx / scale(), 540 - (box.left + box.right) / 2),
-      (own.y || 0) + snap(dy / scale(), 675 - (box.top + box.bottom) / 2));
+    move((own.x || 0) + snap(dx / scale(), width / 2 - (box.left + box.right) / 2),
+      (own.y || 0) + snap(dy / scale(), height / 2 - (box.top + box.bottom) / 2));
   };
   layer.onpointercancel = () => { drag = null; };
   layer.onpointerup = e => {
@@ -814,13 +818,14 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
     onSlide(i, data.slide_texts);
     drag = null;
     select(null);
-    controls.hidden = strip.hidden = data.single;
+    controls.hidden = data.single;
+    strip.hidden = data.single || reel;  // a reel has its list of lines
     prev.disabled = !i;
     next.disabled = i === count - 1;
     counter.textContent = `${i + 1} / ${count}`;
     if (!data.single && strip.children.length !== count) {
       strip.replaceChildren(...data.pages.map((_, k) => el("button", {
-        "aria-label": "Show slide " + (k + 1), onclick: () => go(k - index()),
+        "aria-label": "Show " + unit + " " + (k + 1), onclick: () => go(k - index()),
       }, job.slides[k] && job.slides.length === count ? el("img", {
         src: slideUrl("job", job.slug, job.slides[k], job.slide_rev), alt: "",
       }) : String(k + 1))));
@@ -835,6 +840,7 @@ function slideCanvas(job, position, { onSlide, onStatus }) {
   }
   return {
     stage,
+    choose: i => go(i - index()),
     dispose: () => observer.disconnect(),
     update(preview, arrangements, regroup) {
       data = preview;
@@ -886,6 +892,7 @@ async function jobScreen(slug, refresh) {
   if (refresh && dirtyReview()) throw new Unchanged();
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
+  const reel = isReel(job), unit = reel ? "screen" : "slide";
   const out = header(job.title, "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
 
   if (job.state === "queued" || job.state === "running") {
@@ -935,7 +942,7 @@ async function jobScreen(slug, refresh) {
   const actions = [];
   if (job.state === "ready") {
     actions.push(el("button", {
-      class: "btn", type: "button", text: "Approve and save to vault",
+      class: "btn", type: "button", text: reel ? "Approve reel" : "Approve and save to vault",
       onclick: async (e) => {
         e.target.disabled = true;
         try {
@@ -946,7 +953,7 @@ async function jobScreen(slug, refresh) {
       },
     }));
   } else if (job.state === "needs you") {
-    spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
+    spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${reel ? "video is" : isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
     actions.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
   }
@@ -968,23 +975,23 @@ async function jobScreen(slug, refresh) {
       automatic = !automatic;
       reset.setAttribute("aria-pressed", String(automatic));
       reset.textContent = automatic ? "Keep my breaks" : "Go back to automatic breaks";
-      refreshPreview();
+      pictureChange();
     } });
   let automatic = false;
   function drawBoard() {
     const rows = [];
-    let number = 1;
+    let number = reel ? 0 : 1;
     job.units.forEach((line, i) => {
       const start = starts.has(i);
-      const toggle = el("button", { class: start ? "chip" : "brk", text: start ? "Join above" : "+ New slide here",
-        "aria-label": start ? `Join line ${i + 1} with slide above` : `Start a new slide at line ${i + 1}`,
+      const toggle = el("button", { class: start ? "chip" : "brk", text: start ? "Join above" : `+ New ${unit} here`,
+        "aria-label": start ? `Join line ${i + 1} with ${unit} above` : `Start a new ${unit} at line ${i + 1}`,
         onclick: () => {
           if (start) starts.delete(i); else starts.add(i);
           drawBoard();
           board.querySelectorAll("button")[i - 1].focus({ preventScroll: true });
-          refreshPreview();
+          pictureChange();
         } });
-      if (start) rows.push(el("div", { class: "slide-label" }, "Slide " + ++number, i ? toggle : null));
+      if (start) rows.push(el("div", { class: "slide-label" }, (reel ? "Screen " : "Slide ") + ++number, i ? toggle : null));
       else if (i) rows.push(toggle);
       rows.push(el("div", { class: "line", text: line }));
     });
@@ -995,29 +1002,30 @@ async function jobScreen(slug, refresh) {
   const typed = {}, looks = structuredClone(job.look || {});
   const edited = new Set(job.edited_slides);
   let body, regroup = false;
-  const words = el("textarea", { class: "poem slide-text", "aria-label": "Slide text", maxlength: single ? MAX_CARD : 1200 });
-  const restore = el("button", { class: "chip", text: "Use the poem’s words", onclick: () => {
+  const words = el("textarea", { class: "poem slide-text", "aria-label": reel ? "Screen text" : "Slide text", maxlength: single ? MAX_CARD : 1200 });
+  const restore = el("button", { class: "chip", text: "Use your original text", onclick: () => {
     if (edited.has(body)) typed[body] = "";
     else delete typed[body];
     words.value = edited.has(body) ? "" : job.slide_texts[body];
     words.disabled = true;
-    refreshPreview();
+    pictureChange();
   } });
   const label = el("summary", { class: "title" });
-  const retype = el("details", {}, label, words, el("p", { class: "muted", text: "Clear this field to restore the poem’s words." }), restore);
+  const retype = el("details", {}, label, words, el("p", { class: "muted", text: "Clear this field to restore your original text." }), restore);
   function showText(i, texts) {
-    body = single ? i : i - 1;
+    body = single || reel ? i : i - 1;
     retype.hidden = body < 0 || regroup;
-    label.textContent = single ? "Card text" : `Slide ${i + 1} text`;
+    label.textContent = single ? "Card text" : `${reel ? "Screen" : "Slide"} ${i + 1} text`;
     words.disabled = false;
     if (document.activeElement !== words) words.value = typed[body] || texts[body] || "";
     restore.hidden = !(typed[body] || (edited.has(body) && !(body in typed)));
+    if (reel) showLines(texts);
   }
   words.oninput = () => {
     if (words.value === job.slide_texts[body]) delete typed[body];
     else typed[body] = words.value;
     restore.hidden = !edited.has(body) && !(body in typed);
-    refreshPreview(250);
+    pictureChange(250);
   };
 
   function changes() {
@@ -1025,7 +1033,7 @@ async function jobScreen(slug, refresh) {
     if (title.value !== job.title) payload.title = title.value;
     if (caption.value.trim() !== (job.caption || "").trim()) payload.caption = caption.value;
     if (paper.dataset.value !== (job.template || "ivory")) payload.template = paper.dataset.value;
-    if (note.value.trim() !== (job.note || "")) payload.note = note.value.trim();
+    if (!reel && note.value.trim() !== (job.note || "")) payload.note = note.value.trim();
     if (automatic) payload.reset_breaks = true;
     else if (!single && sorted().join() !== job.starts.join()) payload.breaks = sorted();
     if (Object.keys(typed).length) payload.slide_text = typed;
@@ -1033,10 +1041,14 @@ async function jobScreen(slug, refresh) {
     const changedLooks = {};
     for (const [key, slide] of Object.entries(looks)) {
       const saved = job.look?.[key] || {};
-      const keys = ["text", "signature", "rule", "number", "x", "y", "size", "hide", "align"];
+      const keys = ["title", "text", "signature", "rule", "number", "x", "y", "size", "hide", "align"];
       if (JSON.stringify(slide, keys) !== JSON.stringify(saved, keys)) changedLooks[key] = slide;
     }
     if (Object.keys(changedLooks).length) payload.look = changedLooks;
+    if (reel && !payload.breaks && !payload.reset_breaks) {
+      const delta = Object.fromEntries(Object.entries(timing).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(savedTiming[key])));
+      if (Object.keys(delta).length) payload.reel = delta;
+    }
     return payload;
   }
 
@@ -1047,9 +1059,10 @@ async function jobScreen(slug, refresh) {
   } });
   const message = el("p", { class: "fit-note", role: "status" });
   const bar = el("div", { class: "save-bar" }, message, el("div", { class: "btns" }, discard, save));
-  const warning = "Saving new breaks clears retyped slides and their layouts. The cover layout stays.";
+  const warning = reel ? "Saving new breaks resets pauses, emphasis, cover and retyped text. Your arrangement stays."
+    : "Saving new breaks clears retyped slides and their layouts. The cover layout stays.";
   const status = el("p", { class: "fit-note", role: "status" });
-  const breaksHint = el("p", { class: "muted", text: "Save or discard slide edits before changing breaks." });
+  const breaksHint = el("p", { class: "muted", text: `Save or discard ${unit} edits before changing breaks.` });
   const studioHint = el("p", { class: "muted", text: "Save or discard slide edits before adding a note or resetting breaks." });
   const retry = el("button", { class: "chip", text: "Retry preview", onclick: () => refreshPreview() });
   const available = job.starts.length > 0;
@@ -1058,30 +1071,111 @@ async function jobScreen(slug, refresh) {
     onSlide: showText,
     onStatus: text => { layout = text; sync(); },
   });
+
+  const savedTiming = { pace: "natural", pauses: [], emphasis: null, cover: 0, ...job.reel };
+  savedTiming.pauses = [...savedTiming.pauses].sort((a, b) => a - b);
+  const timing = { ...savedTiming };
+  const times = job.screen_times || [];
+  const player = reel && job.slides.length && reelPlayer(
+    `/api/jobs/${enc(slug)}/video?v=${enc(job.slide_rev)}`,
+    slideUrl("job", slug, job.slides[0], job.slide_rev));
+  const video = player?.firstElementChild;
+  const modes = choice("Preview mode", [["video", "Video"], ["edit", "Edit"]], video ? "video" : "edit");
+  const reelStage = el("section", { class: "reel-editor" }, video && modes, player || null);
+  if (reel) reelStage.append(canvas.stage);
+  function showMode() {
+    const editing = modes.dataset.value === "edit";
+    reelStage.dataset.mode = modes.dataset.value;
+    canvas.stage.inert = !editing;
+    if (video) {
+      player.hidden = editing;
+      if (editing) video.pause();
+      else if (times[reviewPosition.index] != null) video.currentTime = times[reviewPosition.index];
+    }
+  }
+  modes.addEventListener("click", showMode);
+  if (reel) showMode();
+  function pictureChange(delay) {
+    if (video && modes.dataset.value !== "edit") modes.children[1].click();
+    refreshPreview(delay);
+  }
+
+  const lines = el("div", { class: "reel-lines" });
+  let shownLines, playing = 0;
+  function showLines(texts) {
+    if (JSON.stringify(texts) !== shownLines) {
+      shownLines = JSON.stringify(texts);
+      lines.replaceChildren(...texts.map((text, i) => el("button", { class: "reel-line", onclick: () => {
+        canvas.choose(i);
+        if (video && modes.dataset.value === "video" && times[i] != null) video.currentTime = times[i];
+      } }, el("span", { text }), el("span", { class: "small" }))));
+    }
+    markLines();
+  }
+  function markLines() {
+    const i = reviewPosition.index;
+    for (const [k, line] of [...lines.children].entries()) {
+      line.setAttribute("aria-pressed", String(k === i));
+      line.lastElementChild.textContent = regroup ? "" : [
+        timing.pauses.includes(k) && "Longer pause", timing.emphasis === k && "Emphasised", timing.cover === k && "Cover",
+      ].filter(Boolean).join(" · ");
+      if (k === playing && modes.dataset.value === "video") line.setAttribute("aria-current", "true");
+      else line.removeAttribute("aria-current");
+    }
+    pause.checked = timing.pauses.includes(i);
+    emphasis.checked = timing.emphasis === i;
+    cover.disabled = timing.cover === i;
+  }
+  modes.addEventListener("click", markLines);
+  video?.addEventListener("timeupdate", () => {
+    const i = times.findIndex((start, k) => start <= video.currentTime && video.currentTime < times[k + 1]);
+    const next = i < 0 ? times.length - 2 : i;
+    if (next !== playing) { playing = next; markLines(); }
+  });
+  const pace = choice("Pace", [["slow", "Slow"], ["natural", "Natural"], ["quick", "Quick"]], timing.pace);
+  pace.addEventListener("click", () => { timing.pace = pace.dataset.value; sync(); });
+  const pause = el("input", { type: "checkbox", class: "reel-switch", role: "switch", onchange: () => {
+    const i = reviewPosition.index;
+    timing.pauses = pause.checked ? [...timing.pauses, i].sort((a, b) => a - b) : timing.pauses.filter(k => k !== i);
+    sync();
+  } });
+  const emphasis = el("input", { type: "checkbox", class: "reel-switch", role: "switch", onchange: () => {
+    timing.emphasis = emphasis.checked ? reviewPosition.index : null;
+    pictureChange();
+  } });
+  const cover = el("button", { class: "btn secondary", text: "Use as cover", onclick: () => {
+    timing.cover = reviewPosition.index;
+    pictureChange();
+  } });
+  const settings = el("fieldset", { class: "reel-settings" },
+    el("span", { class: "title", text: "Pace" }), pace,
+    el("label", { class: "row" }, "Longer pause", pause),
+    el("label", { class: "row" }, "Emphasise this line", emphasis), cover);
   const writing = () => el("div", { class: "review-text", text: job.writing });
   const review = el("div", { class: "review" },
     el("div", { class: "review-head" }, out),
+    reel && available && reelStage,
     el("div", { class: "review-source" },
       spelling.length > 0 && el("section", { class: "review-spelling" }, spelling),
-      el("section", { class: "review-original" }, el("h2", { class: "title", text: "Your writing" }), writing())),
-    available ? canvas.stage : el("p", { class: "muted", text: "The slide preview will be available after the studio finishes grouping the text." }),
+      reel ? el("section", { class: "reel-source" }, el("h2", { class: "title", text: "Your writing" }), lines) : el("section", { class: "review-original" }, el("h2", { class: "title", text: "Your writing" }), writing())),
+    available ? (!reel && canvas.stage) : el("p", { class: "muted", text: `The ${unit} preview will be available after the studio finishes grouping the text.` }),
     el("div", { class: "review-details" },
       el("div", { class: "row" }, el("span", { class: "title", text: "Paper" }), paper),
-      status, retry, available && retype,
+      status, retry, reel && available && settings, available && retype,
       el("section", { class: "review-caption" },
         el("div", { class: "row" }, el("h2", { class: "title", text: "Caption" }), copyButton(() => caption.value)),
         caption, el("p", { class: "muted", text: "Clear the caption to request a new one." })),
-      !single && job.units.length > 0 && el("details", {}, el("summary", { class: "title", text: "Slide breaks" }),
-        breaksHint, el("p", { class: "muted", text: warning }), board),
-      !single && el("details", {}, el("summary", { class: "title", text: "Ask the studio" }),
+      !single && job.units.length > 0 && el("details", {}, el("summary", { class: "title", text: reel ? "Lines on each screen" : "Slide breaks" }),
+        breaksHint, el("p", { class: "muted", text: warning }), board, reel && reset),
+      !single && !reel && el("details", {}, el("summary", { class: "title", text: "Ask the studio" }),
         studioHint, el("label", { class: "field" }, "Note for the studio", note),
         el("p", { class: "muted", text: job.has_model
           ? "A new note asks the studio to choose breaks again. Manual breaks chosen here take priority."
           : "No model is set. The studio keeps your note, but can’t use it to choose breaks." }), reset),
       job.songs.length > 0 && el("section", { class: "review-songs" }, songsList(job.songs)),
-      el("details", { class: "source-copy" }, el("summary", { class: "title", text: "Your writing" }), writing()),
+      !reel && el("details", { class: "source-copy" }, el("summary", { class: "title", text: "Your writing" }), writing()),
       actions.length > 0 && el("div", { class: "review-actions" }, actions),
-      actions.length > 0 && quoteCardLink(job)));
+      !reel && actions.length > 0 && quoteCardLink(job)));
   review.dispose = () => { clearTimeout(timer); canvas.dispose(); };
 
   function sync() {
@@ -1094,12 +1188,16 @@ async function jobScreen(slug, refresh) {
     breaksHint.hidden = studioHint.hidden = !bodyEdits;
     note.disabled = !!bodyEdits;
     reset.disabled = !!bodyEdits || !!payload.breaks;
+    if (reel) {
+      settings.disabled = regroup || body == null;
+      markLines();
+    }
     for (const button of review.querySelectorAll(".review-actions button, .review-spelling button")) button.disabled = dirty;
     const problem = !title.value.trim() ? "Enter a title." : failure || (pending ? "Updating preview…" : layout);
     save.disabled = saving || !!problem;
     discard.disabled = saving;
     retry.hidden = !failure;
-    message.textContent = saving ? "Saving…" : problem || (regroup ? warning : "");
+    message.textContent = saving ? "Saving…" : problem || (regroup ? warning : reel ? "Redrawing the video takes about 20 seconds." : "");
     status.textContent = !dirty ? problem : regroup && !payload.breaks ? "Automatic breaks appear after saving." : "";
     status.className = dirty || pending || (!failure && layout === "Checking layout…") ? "muted" : "fit-note";
     status.hidden = !status.textContent;
@@ -1108,19 +1206,19 @@ async function jobScreen(slug, refresh) {
   function refreshPreview(delay = 0) {
     const id = ++request;
     clearTimeout(timer);
-    const { title, template, slide_text, breaks, note, reset_breaks } = changes();
+    const { title, template, slide_text, breaks, note, reset_breaks, reel: options } = changes();
     regroup = !!(breaks || note?.trim() || reset_breaks);
     pending = available;
     failure = "";
     sync();
     if (!available) return;
     retype.hidden = body == null || body < 0 || regroup;
-    canvas.stage.inert = true;
+    if (!reel) canvas.stage.inert = true;
     timer = setTimeout(async () => {
       try {
         // A note or automatic reset only takes effect on save. Preview the existing
         // boundaries without the overrides that regrouping will clear.
-        const json = { title, template, slide_text, breaks: breaks || (regroup ? job.starts : undefined) };
+        const json = { title, template, slide_text, breaks: breaks || (regroup ? job.starts : undefined), reel: options };
         const preview = await api(`/api/jobs/${enc(slug)}/preview`, { json });
         if (id !== request || !review.isConnected) return;
         pending = false;
@@ -1155,11 +1253,12 @@ async function jobScreen(slug, refresh) {
       message.textContent = err.message || "Reconnect before saving.";
     }
   }
-  title.oninput = () => refreshPreview(250);
+  title.oninput = () => pictureChange(250);
   note.oninput = () => refreshPreview(250);
   caption.oninput = sync;
-  paper.addEventListener("click", e => { if (e.target.matches("button")) refreshPreview(); });
+  paper.addEventListener("click", e => { if (e.target.matches("button")) pictureChange(); });
   retype.hidden = true;
+  if (reel && available) showLines(job.slide_texts);
   refreshPreview();
   return [review, bar];
 }
@@ -1192,7 +1291,7 @@ async function itemScreen(id) {
   return [
     ...header(item.title, "#/vault", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
     item.video === "reel.mp4"
-      ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.cover, item.approved_at))
+      ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
       : slideStrip("vault", item.id, item.slide_files, item.approved_at),
     item.video === "reel.mp4" ? saveReel(item.id) : el("div", { class: "btns" },
       el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
