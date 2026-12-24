@@ -64,7 +64,7 @@ def add(job, config, today=None):
     slides = _slides(job)
     for png in slides:
         shutil.copyfile(png, tmp / "slides" / png.name)
-    if data.get("content_type") == jobs.REEL:
+    if data.get("content_type") in (jobs.REEL, jobs.SCENE):
         shutil.copyfile(job / "slides" / "reel.mp4", tmp / "slides" / "reel.mp4")
     for f in ("caption.txt", "songs.txt"):
         shutil.copyfile(job / f, tmp / f)

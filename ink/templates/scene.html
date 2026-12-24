@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>scene</title>
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond.ttf") format("truetype"); font-weight: 400 800; font-style: normal; }
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond-Italic.ttf") format("truetype"); font-weight: 400 800; font-style: italic; }
+
+  html, body { margin: 0; background: #000; }
+  .film { position: relative; width: 1080px; height: 1920px; overflow: hidden; font-family: "EB Garamond", Garamond, serif; color: var(--ink); }
+  .film canvas { position: absolute; left: 0; top: 0; }
+
+  /* Instagram covers about the top 14%, the bottom 35% and the right edge. */
+  .frame { position: absolute; left: 110px; width: 790px; top: 290px; height: 940px; display: flex; flex-direction: column; justify-content: center; }
+  .text { margin: 0; line-height: 1.12; text-wrap: balance; }
+  .text span { display: inline-block; white-space: pre; }
+  .text .strong { color: var(--accent); font-style: italic; }
+  .bold .text { font-weight: 750; line-height: 1.02; letter-spacing: -0.015em; }
+  .bold .text .strong { font-style: normal; }
+  .sig { margin: 44px 0 0; font-size: 42px; font-style: italic; }
+  .sig img { display: block; height: 100px; width: auto; max-width: 100%; }
+</style>
+</head>
+<body>
+<div class="film" id="film">
+  <canvas id="view" width="1080" height="1920"></canvas>
+  <div class="frame" id="frame"><p class="text" id="text"></p><p class="sig" id="sig"></p></div>
+</div>
+<script>
+  /* Every frame is worked out from the time alone, so any frame can be drawn in any order and always looks the same.
+     start(film) sets it up, seek(seconds) draws one frame. No timers, no Math.random. Text is only set with textContent. */
+  const W = 1080, H = 1920, TAU = Math.PI * 2, LEAD = 0.12;
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const out = (u) => 1 - (1 - clamp(u)) ** 3;
+  const ease = (u) => { u = clamp(u); return u * u * (3 - 2 * u); };
+  const rnd = (i, k = 1) => { const v = Math.sin(i * 127.1 * k + k * 311.7) * 43758.5453; return v - Math.floor(v); };
+  const curly = (s) => s.replace(/(?<=\p{L})'(?=\p{L})/gu, "’");
+  const canvas = (w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h }).getContext("2d");
+
+  const view = $("view").getContext("2d");
+  const X = canvas(W, H);  // the scene is painted here first, so it can be broken up as a picture
+  const sheet = canvas(1800, 1280);
+
+  function sky(...stops) {
+    const g = X.createLinearGradient(0, 0, 0, H);
+    for (const [at, colour] of stops) g.addColorStop(at, colour);
+    X.fillStyle = g;
+    X.fillRect(0, 0, W, H);
+  }
+  function glow(x, y, r, colour, alpha) {
+    const g = X.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, colour);
+    g.addColorStop(1, colour + "00");
+    X.globalAlpha = alpha;
+    X.fillStyle = g;
+    X.fillRect(x - r, y - r, 2 * r, 2 * r);
+    X.globalAlpha = 1;
+  }
+  function dot(x, y, r, colour, c = X) {
+    c.fillStyle = colour;
+    c.beginPath();
+    c.arc(x, y, r, 0, TAU);
+    c.fill();
+  }
+
+  /* Draws a picture in pieces: torn apart from the moment it breaks, then carried off once the wind takes it. */
+  function pieces(c, picture, x, y, w, h, cols, rows, t, broke, wind) {
+    const cw = w / cols, ch = h / rows, sx = picture.width / w, sy = picture.height / h;
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const n = j * cols + i, go = clamp((t - broke - rnd(n, 2) * 0.5) / 1.2), gap = ease(go) * cw * 0.17;
+      const blown = Math.max(0, t - wind - (1 - i / cols) * 0.5 - rnd(n, 3) * 0.8);
+      const px = x + (i + 0.5) * cw + (i - cols / 2 + 0.5) * gap * 0.5 + (rnd(n) - 0.5) * gap
+        + blown * blown * (110 + rnd(n, 4) * 230) + blown * 60 + Math.sin(blown * 4 + n) * 30 * clamp(blown);
+      const py = y + (j + 0.5) * ch + (j - rows / 2 + 0.5) * gap * 0.5 + (rnd(n, 6) - 0.5) * gap
+        - blown * blown * (30 + rnd(n, 5) * 150) + Math.sin(blown * 5 + n * 2) * 46 * clamp(blown);
+      if (px > W + cw || py < -ch) continue;
+      const tear = (k) => [(rnd(k, 11) - 0.5) * cw * 0.12 * clamp(go * 9), (rnd(k, 12) - 0.5) * cw * 0.12 * clamp(go * 9)];
+      const a = tear(j * (cols + 1) + i), b = tear(j * (cols + 1) + i + 1);
+      const d = tear((j + 1) * (cols + 1) + i + 1), e = tear((j + 1) * (cols + 1) + i);
+      const hw = cw / 2 + 0.6, hh = ch / 2 + 0.6;
+      c.save();
+      c.translate(px, py);
+      c.rotate((rnd(n, 7) - 0.5) * 0.35 * ease(go) + blown * (rnd(n, 8) - 0.5) * 5);
+      c.scale(Math.cos(blown * (3 + rnd(n, 9) * 4)), 1);
+      c.beginPath();
+      c.moveTo(-hw + a[0], -hh + a[1]);
+      c.lineTo(hw + b[0], -hh + b[1]);
+      c.lineTo(hw + d[0], hh + d[1]);
+      c.lineTo(-hw + e[0], hh + e[1]);
+      c.closePath();
+      if (go > 0) {
+        c.shadowColor = "rgba(20,12,5,.4)";
+        c.shadowBlur = 18 * ease(go);
+        c.shadowOffsetY = 10 * ease(go);
+        c.fillStyle = "#000";
+        c.fill();
+        c.shadowColor = "transparent";
+      }
+      c.clip();
+      const m = cw * 0.08;  // the torn edge can reach a little into the next piece
+      c.drawImage(picture, (i * cw - m) * sx, (j * ch - m) * sy, (cw + 2 * m) * sx, (ch + 2 * m) * sy, -cw / 2 - m, -ch / 2 - m, cw + 2 * m, ch + 2 * m);
+      c.restore();
+    }
+  }
+
+  /* The lines of the drawn map: [width, colour, points, dashed]. Fictional coast, river, hills, path and compass. */
+  const MAP = (() => {
+    const f = (n, fn) => Array.from({ length: n + 1 }, (_, i) => fn(i / n)), p = [];
+    p.push([4, "#3B2F22", f(140, (u) => { const a = u * TAU, r = 1 + 0.13 * Math.sin(3 * a + 1) + 0.08 * Math.sin(5 * a) + 0.05 * Math.sin(11 * a); return [Math.cos(a) * 350 * r, Math.sin(a) * 235 * r]; })]);
+    [0.7, 0.45].forEach((k, q) => p.push([1.6, "#9A8560", f(90, (u) => { const a = u * TAU, r = k * (1 + 0.1 * Math.sin(4 * a + q * 2)); return [60 + Math.cos(a) * 230 * r, -40 + Math.sin(a) * 150 * r]; })]));
+    p.push([3, "#4F7285", f(60, (u) => [-120 + u * 150 + Math.sin(u * 9) * 34, -190 + u * 390])]);
+    for (let m = 0; m < 6; m++) p.push([3, "#3B2F22", [[-250 + m * 46, 14 - (m % 2) * 22], [-228 + m * 46, -38 - (m % 2) * 22], [-206 + m * 46, 14 - (m % 2) * 22]]]);
+    p.push([4, "#8E2A1E", f(60, (u) => [-290 + u * 520, 130 - u * 210 + Math.sin(u * 7) * 46]), true]);
+    p.push([6, "#8E2A1E", [[214, -108], [246, -76]]], [6, "#8E2A1E", [[246, -108], [214, -76]]]);
+    p.push([2.5, "#3B2F22", [[330, 170], [330, 250]]], [2.5, "#3B2F22", [[290, 210], [370, 210]]], [2.5, "#3B2F22", [[320, 184], [330, 166], [340, 184]]]);
+    return p;
+  })();
+  function drawSheet(progress) {
+    const c = sheet;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = "#EFE3C8";
+    c.fillRect(0, 0, 1800, 1280);
+    c.setTransform(2, 0, 0, 2, 900, 640);
+    c.lineJoin = c.lineCap = "round";
+    MAP.forEach(([width, colour, pts, dashed], i) => {
+      const u = clamp((progress * (MAP.length + 3) - i) / 4) * (pts.length - 1);
+      if (u <= 0) return;
+      const j = Math.floor(u), r = u - j;
+      c.lineWidth = width;
+      c.strokeStyle = colour;
+      c.setLineDash(dashed ? [14, 14] : []);
+      c.beginPath();
+      c.moveTo(...pts[0]);
+      for (let n = 1; n <= j; n++) c.lineTo(...pts[n]);
+      if (r && pts[j + 1]) c.lineTo(pts[j][0] + (pts[j + 1][0] - pts[j][0]) * r, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * r);
+      c.stroke();
+    });
+    c.setLineDash([]);
+  }
+
+  /* The library. draw paints one frame on X: t is the time, s holds
+     u (0 to 1 through this scene), since (seconds since the line began), line (its number) and, for own, the camera and pieces.
+     ink and accent colour the text, light means the ink is dark, back is what is behind the picture when it breaks.
+     To add one: draw it here, then describe it in SCENES in ink/scene.py. */
+  const SCENES = {
+    rain: { ink: "#EEF1F5", accent: "#F5C56B", back: "#070b14", draw(t) {
+      sky([0, "#0b1220"], [0.6, "#15233a"], [1, "#1d2b40"]);
+      for (let i = 0; i < 16; i++) glow(rnd(i) * W + Math.sin(t * 0.2 + i) * 14, 900 + rnd(i, 2) * 950, 60 + rnd(i, 3) * 150, ["#e9a24a", "#5f8fc9", "#d9634f", "#f3d08a"][i % 4], 0.17 + 0.06 * Math.sin(t * 0.7 + i * 2));
+      X.lineCap = "round";
+      for (let i = 0; i < 150; i++) {
+        const z = rnd(i, 4), length = 30 + z * 70, y = (rnd(i, 5) * 2400 + t * (900 + z * 1100)) % 2300 - 200, x = rnd(i, 6) * 1200 - 60 - y * 0.05;
+        X.strokeStyle = `rgba(190,212,240,${0.07 + z * 0.16})`;
+        X.lineWidth = 1 + z * 2;
+        X.beginPath();
+        X.moveTo(x, y);
+        X.lineTo(x - length * 0.05, y + length);
+        X.stroke();
+      }
+      for (let i = 0; i < 46; i++) {
+        const slides = rnd(i, 9) > 0.72, x = rnd(i, 7) * W, y = (rnd(i, 8) * H + (slides ? t * (50 + rnd(i, 2) * 110) : 0)) % (H + 60), r = 4 + rnd(i, 3) * 9;
+        if (slides) {
+          X.strokeStyle = "rgba(200,220,245,.13)";
+          X.lineWidth = r * 1.1;
+          X.beginPath();
+          X.moveTo(x, y - 190);
+          X.lineTo(x, y);
+          X.stroke();
+        }
+        X.fillStyle = "rgba(205,222,245,.3)";
+        X.beginPath();
+        X.ellipse(x, y, r * 0.85, r, 0, 0, TAU);
+        X.fill();
+        dot(x - r * 0.25, y - r * 0.35, r * 0.2, "rgba(255,255,255,.6)");
+      }
+    } },
+
+    stars: { ink: "#F2EFE7", accent: "#9FC1FF", back: "#020308", draw(t) {
+      sky([0, "#05060d"], [0.55, "#0b1024"], [1, "#17122e"]);
+      glow(780, 1450, 900, "#5b3f9e", 0.5);
+      glow(180, 420, 700, "#1f4a7a", 0.42);
+      for (let i = 0; i < 420; i++) {
+        const z = 1 - (1 - rnd(i, 3) + t * 0.035) % 1, q = 0.18 + z;
+        X.globalAlpha = clamp((1 - z) * 2.4) * (0.55 + 0.45 * Math.sin(t * 2 + i));
+        dot(W / 2 + (rnd(i) - 0.5) * W * 0.9 / q, H / 2 + (rnd(i, 2) - 0.5) * H * 0.9 / q, clamp(1.15 - z) * 3.4, i % 9 ? "#fff" : "#ffd9a0");
+      }
+      X.globalAlpha = 1;
+      const x = 890 - 160 * out(t / 45), y = 1560 - 70 * out(t / 45);
+      glow(x, y, 420, "#7ea2ff", 0.3);
+      const g = X.createRadialGradient(x - 90, y - 90, 20, x, y, 230);
+      g.addColorStop(0, "#c9d8ff");
+      g.addColorStop(0.5, "#5870b8");
+      g.addColorStop(1, "#0c1230");
+      dot(x, y, 210, g);
+    } },
+
+    sunrise: { ink: "#2A1B2E", accent: "#B3282D", back: "#EDCBA4", light: true, draw(t, s) {
+      sky([0, "#F6C9A4"], [0.35, "#FBD9A6"], [0.66, "#FFE9C0"], [0.661, "#D9836C"], [1, "#5B3A63"]);
+      const sun = 1330 - out(s.u) * 150;
+      glow(540, sun, 900, "#fff3c9", 0.9);
+      X.save();
+      X.beginPath();
+      X.rect(0, 0, W, 1268);
+      X.clip();
+      dot(540, sun, 150, "#FFF6DC");
+      X.restore();
+      for (let k = 0; k < 13; k++) {
+        X.fillStyle = `rgba(${88 - k * 3},${52 - k},${98 - k * 2},${0.13 + k * 0.018})`;
+        X.beginPath();
+        X.moveTo(0, H);
+        for (let x = 0; x <= W; x += 24) X.lineTo(x, 1275 + k * k * 4.1 + k * 8 + Math.sin(x * 0.012 / (1 + k * 0.12) + t * (1.1 + k * 0.05) + k * 1.9) * (5 + k * 2.6));
+        X.lineTo(W, H);
+        X.fill();
+      }
+      for (let k = 0; k < 26; k++) {
+        const w = (130 + k * 7) * (0.55 + 0.45 * Math.sin(t * 1.7 + k * 1.3));
+        X.fillStyle = `rgba(255,240,200,${0.5 - k * 0.016})`;
+        X.fillRect(540 - w / 2 + Math.sin(t + k) * 12, 1282 + k * 23, w, 5);
+      }
+    } },
+
+    big: { ink: "#16130E", accent: "#FFFFFF", back: "#A3968A", light: true, bold: true, draw(t, s) {
+      const colours = ["#F2A93B", "#F0694A", "#3FA591", "#8F6FE8"];
+      X.fillStyle = colours[(s.line + 3) % 4];
+      X.fillRect(0, 0, W, H);
+      dot(W, H, 2300 * out(s.since / 0.45), colours[s.line % 4]);
+      X.fillStyle = "rgba(255,255,255,.2)";
+      for (let n = 0; n < 5; n++) {
+        X.save();
+        X.translate(150 + n * 210, 1560 + Math.sin(t * 1.4 + n) * 40);
+        X.rotate(t * 0.5 + n);
+        X.beginPath();
+        if (n % 2) X.rect(-55, -55, 110, 110);
+        else X.arc(0, 0, 64, 0, TAU);
+        X.fill();
+        X.restore();
+      }
+    } },
+
+    map: { ink: "#2A221A", accent: "#8E2A1E", back: "#A98F63", light: true, own: true, draw(t, s) {
+      sky([0, "#D9C9A8"], [0.5, "#CBB88F"], [1, "#A98F63"]);
+      drawSheet(clamp((t - s.begin) / s.drawn));
+      X.save();
+      X.translate(540, 1440);
+      const zoom = 1 + (s.zoom - 1) * 2.2;
+      X.scale(zoom, zoom);
+      X.rotate(-0.05 + 0.03 * clamp(s.u * 2));
+      pieces(X, sheet.canvas, -450, -320, 900, 640, 6, 5, t, s.broke, s.wind);
+      X.restore();
+      for (let i = 0; i < 60; i++) {
+        const gust = Math.max(0, t - s.wind);
+        dot((rnd(i) * W + t * (40 + rnd(i, 3) * 90) + gust * 260) % (W + 40) - 20, (rnd(i, 2) * H - t * 14 * rnd(i, 5) + H * 20) % H, 1.5 + rnd(i, 6) * 3, `rgba(255,248,225,${0.12 + rnd(i, 4) * 0.28})`);
+      }
+      const edge = X.createRadialGradient(540, 900, 600, 540, 960, 1300);
+      edge.addColorStop(0, "rgba(60,35,10,0)");
+      edge.addColorStop(1, "rgba(60,35,10,.38)");
+      X.fillStyle = edge;
+      X.fillRect(0, 0, W, H);
+    } },
+
+    drift: { ink: "#2B2622", accent: "#A2452F", back: "#DACBB9", light: true, draw(t) {
+      sky([0, "#F3E9DB"], [0.6, "#EADCC9"], [1, "#D9C5B2"]);
+      ["#dda58a", "#8fb0b5", "#d8bb7c", "#b79ab8", "#dd9a7a", "#9db59a"].forEach((colour, i) =>
+        glow(W * (0.5 + 0.55 * Math.sin(t * (0.09 + i * 0.013) + i * 2.1)), H * (0.62 + 0.36 * Math.cos(t * (0.07 + i * 0.011) + i * 1.7)), 520 + i * 40, colour, 0.62));
+      for (let i = 0; i < 44; i++) dot((rnd(i) * W + Math.sin(t * 0.3 + i) * 40 + W) % W, (rnd(i, 2) * H - t * (10 + rnd(i, 3) * 26) + H * 20) % H, 2 + rnd(i, 4) * 6, `rgba(255,252,244,${0.25 + rnd(i, 5) * 0.4})`);
+    } },
+  };
+
+  let film = null, beats = [], shown = -1;
+
+  /* Turns each line's movement into what the picture is doing: camera, darkness, pieces. Movements last until changed. */
+  function plan(lines, total) {
+    let now = null;
+    return lines.map((line, i) => {
+      const at = i ? line.at - LEAD : 0, next = lines[i + 1], end = next ? next.at - LEAD : total;
+      const fresh = !now || now.scene !== line.scene || line.move === "draws" && now.move !== "draws"
+        || now.wind < Infinity && line.move !== "scatters";  // nothing is left after the wind, so the picture comes back
+      const was = now;
+      now = fresh ? { scene: line.scene, begin: at, first: i, zoomTo: 1.12, dimTo: 0, broke: Infinity, wind: Infinity } : { ...was };
+      now.move = line.move;
+      now.at = at;
+      now.end = end;
+      now.zoomFrom = now.zoomTo;
+      now.dimFrom = now.dimTo;
+      now.dimTo = line.move === "fades" ? 0.78 : 0;
+      if (line.move === "closer") now.zoomTo = 1.4;
+      if (line.move === "back") now.zoomTo = 1;
+      if (line.move === "breaks") now.broke = Math.min(now.broke, at);
+      if (line.move === "scatters") {
+        now.wind = Math.min(now.wind, at);
+        now.broke = Math.min(now.broke, at);
+      }
+      return now;
+    }).map((b, i, all) => {
+      let last = i;
+      while (all[last + 1] && all[last + 1].begin === b.begin) last++;
+      let busy = b.first;  // the map is being drawn until the first line that does something else
+      while (busy <= last && ["draws", "holds"].includes(all[busy].move)) busy++;
+      const stop = all[last].end;
+      return { ...b, stop, drawn: Math.max(1.2, busy > last ? (stop - b.begin) * 0.7 : all[busy].at - b.begin - 0.3) };
+    });
+  }
+
+  /* Puts a line on screen, one span for each word. */
+  function show(i) {
+    const line = film.lines[i], scene = SCENES[line.scene];
+    const film_ = $("film"), text = $("text"), last = i === film.lines.length - 1;
+    film_.className = scene.bold ? "film bold" : "film";
+    film_.style.setProperty("--ink", scene.ink);
+    film_.style.setProperty("--accent", scene.accent);
+    text.replaceChildren(...line.words.flatMap((w, k) => {
+      const s = document.createElement("span");
+      s.textContent = curly(w.w);
+      if (k === line.strong) s.className = "strong";
+      return [s, w.br ? document.createElement("br") : " "];
+    }));
+    text.style.fontSize = (line.size || 60) + "px";
+    $("sig").replaceChildren();
+    if (last && film.signatureImage) {
+      const img = document.createElement("img");
+      img.src = film.signatureImage;
+      img.alt = "";
+      if (!scene.light) img.style.filter = "invert(1)";
+      $("sig").append(img);
+    } else if (last && film.signature) $("sig").textContent = film.signature;
+    $("sig").hidden = !last || !(film.signature || film.signatureImage);
+    shown = i;
+  }
+
+  /* Sets the film up. Resolves to the numbers of the lines that are too long to fit, which is empty when all is well. */
+  async function start(d) {
+    await Promise.all([document.fonts.load('400 54px "EB Garamond"'), document.fonts.load('italic 400 54px "EB Garamond"')]);
+    film = d;
+    beats = plan(film.lines, film.total);
+    const long = [];
+    film.lines.forEach((line, i) => {
+      let size = SCENES[line.scene].bold ? 140 : 112;
+      for (;; size -= 4) {
+        line.size = size;
+        show(i);
+        const frame = $("frame"), text = $("text"), sig = $("sig").hidden ? 0 : 150;
+        if (text.offsetHeight + sig <= frame.clientHeight && text.scrollWidth <= frame.clientWidth) break;
+        if (size <= 52) { long.push(i); break; }
+      }
+    });
+    shown = -1;
+    await Promise.all([...document.images].map((img) => img.decode().catch(() => {})));
+    seek(0);
+    return long;
+  }
+
+  function seek(t) {
+    let i = 0;
+    film.lines.forEach((l, k) => { if (k && t >= l.at - LEAD) i = k; });
+    if (i !== shown) show(i);
+    const line = film.lines[i], next = film.lines[i + 1], scene = SCENES[line.scene], b = beats[i], since = t - b.at;
+    const zoom = b.zoomFrom + (b.zoomTo - b.zoomFrom) * ease(since / 2.6);
+    const s = { ...b, zoom, since, line: i, u: clamp((t - b.begin) / (b.stop - b.begin)) };
+    X.setTransform(1, 0, 0, 1, 0, 0);
+    if (!scene.own && !scene.bold) X.setTransform(zoom, 0, 0, zoom, W / 2 * (1 - zoom), 1100 * (1 - zoom));
+    scene.draw(t, s);
+    view.setTransform(1, 0, 0, 1, 0, 0);
+    view.globalAlpha = 1;
+    view.fillStyle = scene.back;
+    view.fillRect(0, 0, W, H);
+    view.globalAlpha = i === b.first && b.first === 0 || scene.bold ? 1 : ease((t - b.begin) / 0.7);
+    if (!scene.own && t >= b.broke) pieces(view, X.canvas, 0, 0, W, H, 6, 10, t, b.broke, b.wind);
+    else view.drawImage(X.canvas, 0, 0);
+    view.globalAlpha = 1;
+    const dim = b.dimFrom + (b.dimTo - b.dimFrom) * ease(since / 1.8);
+    if (dim > 0) {
+      view.fillStyle = `rgba(0,0,0,${dim})`;
+      view.fillRect(0, 0, W, H);
+    }
+    const night = scene.light && dim > 0.4;  // dark ink would vanish on a picture that has gone dark
+    $("film").style.setProperty("--ink", night ? "#F4EFE6" : scene.ink);
+    $("film").style.setProperty("--accent", night ? "#F2B880" : scene.accent);
+    const text = $("text"), quick = scene.bold;
+    $("frame").style.opacity = next && !quick ? clamp((next.at - LEAD - t) / 0.25) : 1;
+    line.words.forEach((w, k) => {
+      const u = i === 0 && k === 0 && w.at < 0.2 ? 1 : out((t - w.at + 0.06) / (quick ? 0.18 : 0.45));
+      const span = text.querySelectorAll("span")[k];
+      span.style.opacity = u;
+      span.style.transform = quick ? `scale(${0.7 + 0.3 * u})` : `translateY(${26 * (1 - u)}px)`;
+    });
+    $("sig").style.opacity = clamp((t - line.words[line.words.length - 1].at - 0.5) / 0.6);
+  }
+</script>
+</body>
+</html>

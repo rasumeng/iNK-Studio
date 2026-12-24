@@ -9,15 +9,18 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, extras, llm, look, poem, reel, render
+from ink import card, extras, llm, look, poem, reel, render, scene, voice
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
 DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
+SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last
 OUTPUTS = {
     "analysis": "analysis.json",
     "storyboard": "storyboard.json",
+    "plan": "plan.json",
+    "voice": "voice.json",
     "slides": "slides/01.png",
     "caption": "caption.txt",
     "songs": "songs.txt",
@@ -25,12 +28,14 @@ OUTPUTS = {
 DESIGN_FILES = [PKG / "render.py", PKG / "templates" / "ivory.html"]
 CARD_FILES = [PKG / "card.py"]  # only cards depend on it, so carousels keep their hashes
 REEL_FILES = [PKG / "reel.py", PKG / "templates" / "reel.html"]
+SCENE_FILES = [PKG / "scene.py", PKG / "templates" / "scene.html"]
 LOOK_FILES = [PKG / "look.py", PKG / "templates" / "look.js"]  # only posts the author arranged depend on them
 SONGS = PKG / "data" / "songs.json"
 SMALL_WORDS = {"a", "an", "and", "as", "at", "but", "by", "for", "in", "of", "on", "or", "the", "to", "with"}
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
-CAROUSEL, SINGLE, REEL = "post.carousel.text", "post.single", "post.reel.text"
-TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight"), REEL: ("ivory", "midnight")}
+CAROUSEL, SINGLE, REEL, SCENE = "post.carousel.text", "post.single", "post.reel.text", "post.reel.scene"
+TEMPLATES = {CAROUSEL: ("ivory",), SINGLE: ("ivory", "midnight"), REEL: ("ivory", "midnight"), SCENE: ("ivory",)}
+RECORDING = "voice.wav"
 PAPERS = ("ivory", "midnight")  # what the author can switch any post to while editing
 MAX_CARD = 400
 
@@ -157,7 +162,7 @@ def job_folder(root, slug):
 
 
 def create_job(root, text, title, model, fixes, number=None, content_type=CAROUSEL, template="ivory",
-               account=None):
+               account=None, feel=""):
     if content_type not in TEMPLATES:
         raise ValueError(f"unknown content type '{content_type}'")
     if template not in TEMPLATES[content_type]:
@@ -165,14 +170,17 @@ def create_job(root, text, title, model, fixes, number=None, content_type=CAROUS
     text = _normalise(text)
     if not text.strip():
         raise ValueError("the text is empty")
+    feel = _clean_feel(feel)
+    if feel and content_type != SCENE:
+        raise ValueError("only a generated reel takes a prompt")
     slug = _slug(title)
     if content_type == SINGLE:
         if len(text) > MAX_CARD:
             raise ValueError(f"the card is longer than {MAX_CARD} characters")
         slug += "-card"  # a card made from a poem never collides with the poem
         number = 0  # not numbered, so cards never use up poem numbers
-    elif content_type == REEL:
-        slug += "-reel"
+    elif content_type in (REEL, SCENE):
+        slug += "-reel" if content_type == REEL else "-scene"
         number = 0
     job = Path(root) / slug
     if job.exists():
@@ -186,8 +194,17 @@ def create_job(root, text, title, model, fixes, number=None, content_type=CAROUS
             "approved": False, "done": {}, "written": {}}
     if account:
         data["account"] = account
+    if content_type == SCENE:
+        data["scene"] = {"feel": feel}
     _save(job, data)
     return job
+
+
+def _clean_feel(feel):
+    feel = " ".join(feel.split())
+    if len(feel) > MAX_FEEL:
+        raise ValueError(f"the prompt is longer than {MAX_FEEL} characters")
+    return feel
 
 
 def update_options(job, model=None, fixes=None):
@@ -233,6 +250,13 @@ def _unit_ok(unit, slide=False):
 def _shape_ok(name, obj):
     if not isinstance(obj, dict):
         return False
+    if name == "plan.json":
+        return (isinstance(obj.get("lines"), list) and obj.get("pace") in list(scene.PACES)
+                and all(isinstance(line, dict) and isinstance(line.get("text"), str)
+                        and line.get("scene") in list(scene.SCENES) and line.get("move") in list(scene.MOVES)
+                        and (line.get("strong") is None or type(line["strong"]) is int) for line in obj["lines"]))
+    if name == "voice.json":
+        return isinstance(obj.get("starts"), list)
     if name == "analysis.json":
         return (isinstance(obj.get("units"), list) and all(_unit_ok(u) for u in obj["units"])
                 and isinstance(obj.get("verse"), bool) and isinstance(obj.get("moods"), list)
@@ -274,14 +298,29 @@ def _is_card(data):
 
 
 def _is_reel(data):
-    return data.get("content_type") == REEL
+    """Any vertical video: one line on screen at a time. _is_scene tells the generated ones apart."""
+    return data.get("content_type") in (REEL, SCENE)
+
+
+def _is_scene(data):
+    return data.get("content_type") == SCENE
+
+
+def _stages(data):
+    return SCENE_STAGES if _is_scene(data) else STAGES
 
 
 def is_reel(job):
     return _is_reel(read_job(job))
 
 
+def is_scene(job):
+    return _is_scene(read_job(job))
+
+
 def _design_files(data):
+    if _is_scene(data):
+        return SCENE_FILES
     if _is_reel(data):
         return REEL_FILES
     return DESIGN_FILES + (CARD_FILES if _is_card(data) else []) + (CARD_FILES + LOOK_FILES if _arranged(data) else [])
@@ -307,7 +346,9 @@ def _hashes(job, data, config):
     storyboard = _read_json(job, "storyboard.json") if (job / "storyboard.json").exists() else None
     sig = config.get("signature", "")
     sig_img = _signature_image(config)
+    texts = edit_texts(storyboard, data) if storyboard and _is_scene(data) else None
     return {
+        **(_scene_hashes(job, data, texts) if texts is not None else {"plan": None, "voice": None}),
         "analysis": _json_hash({"text": original, "fixes": data["fixes"]}),
         "storyboard": _json_hash({"units": analysis["units"], "model": data["model"],
                                   **_set(data, "breaks", "note")}) if analysis else None,
@@ -318,7 +359,8 @@ def _hashes(job, data, config):
             "design": [_file_sha(p) for p in _design_files(data)],
             **(_set(data, "template") if _is_card(data) or _is_reel(data) or _arranged(data) else {}),
             **_set(data, "look", "reel"),
-        }) if storyboard else None,
+            **({"film": _scene_film(job, data, texts)} if _is_scene(data) else {}),
+        }) if storyboard and (not _is_scene(data) or (job / "plan.json").exists()) else None,
         "caption": _json_hash({"number": data["number"], "title": data["title"],
                                "quote": analysis["quote"], "signature": sig,
                                **_set(data, "caption"),
@@ -326,6 +368,37 @@ def _hashes(job, data, config):
                                   else {})}) if analysis else None,
         "songs": _json_hash({"moods": analysis["moods"], "songs": _file_sha(SONGS)}) if analysis else None,
     }
+
+
+def _scene_hashes(job, data, texts):
+    wanted = data.get("scene", {})
+    return {"plan": _json_hash({"texts": texts, "model": data["model"], "feel": wanted.get("feel", ""),
+                                "again": wanted.get("again", 0)}),
+            "voice": _json_hash({"texts": texts, "recording": _file_sha(Path(job) / RECORDING)})}
+
+
+def scene_lines(job, data, texts):
+    """The plan with the author's own choices on top, one entry for each line."""
+    lines = scene.fit_lines(_read_json(job, "plan.json")["lines"], texts)
+    chosen = data.get("scene", {}).get("lines", {})
+    return [{**line, **chosen.get(str(i), {})} for i, line in enumerate(lines)]
+
+
+def _scene_voice(job, texts):
+    """The word times of the author's recording, or None when there is none or it was read from other text."""
+    job = Path(job)
+    if not (job / RECORDING).is_file() or not (job / "voice.json").is_file():
+        return None
+    timed = _read_json(job, "voice.json")
+    return timed if [len(s) for s in timed["starts"]] == [len(t.split()) for t in texts] else None
+
+
+def _scene_pace(job, data):
+    return data.get("scene", {}).get("pace") or _read_json(job, "plan.json")["pace"]
+
+
+def _scene_film(job, data, texts, signature="", uri=""):
+    return scene.film(scene_lines(job, data, texts), _scene_pace(job, data), _scene_voice(job, texts), signature, uri)
 
 
 def _current(job, data, stage, digest):
@@ -342,12 +415,22 @@ def _retry(job, data, stage):
         return False
     if stage == "storyboard" and (data.get("slide_text") or data.get("own_slides") or set(data.get("look") or {}) - {"0"}):
         return False  # new breaks would no longer line up with the slides the author retyped or arranged
+    if stage == "voice" and data.get("make"):
+        return False
+    if stage == "plan" and (data.get("make") or data.get("scene", {}).get("lines")):
+        return False  # the author has seen this plan and worked on it
     return _file_sha(Path(job) / OUTPUTS[stage]) == data["written"].get(OUTPUTS[stage])
 
 
 def _stale(job, data, config):
     hashes = _hashes(job, data, config)
-    return [s for s in STAGES if not _current(job, data, s, hashes[s])]
+    return [s for s in _stages(data) if not _current(job, data, s, hashes[s])]
+
+
+def is_planned(job, config):
+    """True for a generated reel with nothing left to do but draw the video."""
+    data = read_job(job)
+    return _is_scene(data) and _stale(Path(job), data, config) == ["slides"]
 
 
 def _backup(path):
@@ -387,17 +470,21 @@ def _done(job, data, ran, stage, digest, out=None, retry=False):
 
 
 def run_job(job, config, on_stage=None):
-    """Run every stale stage. on_stage(name) is called before each stage that runs."""
+    """Run every stale stage. on_stage(name) is called before each stage that runs.
+
+    A generated reel stops at its plan; the video is drawn once make_video() asked for it."""
     job = Path(job)
     sig = config.get("signature", "")
     sig_img = _signature_image(config)
-    for name in ("analysis.json", "storyboard.json"):
+    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json"):
         if (job / name).exists():
             _read_json(job, name)  # hand edits are checked before anything is written
     data = read_job(job)
     ran = []
 
-    for stage in STAGES:
+    for stage in _stages(data):
+        if stage == "slides" and _is_scene(data) and not data.get("make"):
+            continue
         digest = _hashes(job, data, config)[stage]
         if _current(job, data, stage, digest) and not _retry(job, data, stage):
             continue
@@ -433,10 +520,26 @@ def run_job(job, config, on_stage=None):
             slides = _group(units, starts, analysis["verse"])
             out = _put(job, data, "storyboard.json", _dump({"splitter": splitter, "slides": slides}))
             _done(job, data, ran, stage, digest, out, retry=failed)
+        elif stage == "plan":
+            texts = edit_texts(_read_json(job, "storyboard.json"), data)
+            plan, failed = _plan(job, data, texts)
+            out = _put(job, data, "plan.json", _dump(plan))
+            _done(job, data, ran, stage, digest, out, retry=failed)
+        elif stage == "voice":
+            texts, timed = edit_texts(_read_json(job, "storyboard.json"), data), {"starts": []}
+            if (job / RECORDING).is_file():
+                timed = voice.match(texts, voice.listen(job / RECORDING), voice.seconds(job / RECORDING))
+            out = _put(job, data, "voice.json", _dump(timed))
+            _done(job, data, ran, stage, digest, out, retry="matched" in timed and timed["matched"] is None)
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
             slides = final_slides(storyboard, data)
-            if _arranged(data):
+            if _is_scene(data):
+                film = _scene_film(job, data, edit_texts(storyboard, data), sig, _uri(sig_img))
+                sound = job / RECORDING if _scene_voice(job, edit_texts(storyboard, data)) else None
+                scene.render(film, job / "slides", sound)
+                data.pop("make")
+            elif _arranged(data):
                 look.render_look(_pages(data, slides, config), job / "slides", data.get("look"),
                                  data.get("template", "ivory"), single=_is_card(data))
             elif _is_card(data):
@@ -476,7 +579,47 @@ def run_job(job, config, on_stage=None):
             "splitter": storyboard.get("splitter", "rules")}
 
 
-MAX_TITLE, MAX_CAPTION, MAX_NOTE, MAX_SLIDE = 80, 2200, 500, 1200
+def _plan(job, data, texts):
+    """(plan.json, True when the model was asked and failed). New wording keeps the plan of the lines that stayed."""
+    wanted = {"feel": data.get("scene", {}).get("feel", ""), "again": data.get("scene", {}).get("again", 0)}
+    if (Path(job) / "plan.json").exists():
+        old = _read_json(job, "plan.json")
+        lines = scene.fit_lines(old["lines"], texts)
+        same = {line["text"] for line in old["lines"]} & set(texts)
+        if same and lines != old["lines"] and all(old.get(k) == v for k, v in wanted.items()):
+            return {**old, "lines": lines}, False
+    plan = data["model"] and llm.scene_plan(texts, wanted["feel"], data["model"], seed=wanted["again"])
+    by = data["model"] if plan else "rules"
+    plan = plan or scene.plan_by_rules(texts, wanted["feel"])
+    return ({"by": by, **wanted, "scene": plan["scene"], "pace": plan["pace"], "lines": scene.make_lines(texts, plan)},
+            bool(data["model"]) and by == "rules")
+
+
+def make_video(job):
+    """The author is happy with the plan: the next run draws the video."""
+    data = read_job(job)
+    if not _is_scene(data):
+        raise ValueError("only a generated reel is made from a plan")
+    data["make"] = True
+    _save(job, data)
+
+
+def set_recording(job, recording):
+    """The author's reading of the text, or None to take it away. It stays in the job folder."""
+    job = Path(job)
+    data = read_job(job)
+    if not _is_scene(data):
+        raise ValueError("only a generated reel can be read aloud")
+    if recording is None:
+        (job / RECORDING).unlink(missing_ok=True)
+    else:
+        voice.save(recording, job / RECORDING)
+    data["approved"] = False
+    data.pop("make", None)
+    _save(job, data)
+
+
+MAX_TITLE, MAX_CAPTION, MAX_NOTE, MAX_SLIDE, MAX_FEEL = 80, 2200, 500, 1200, 300
 MAX_SLIDES = 19  # Instagram takes 20 images, and the cover is one
 
 
@@ -587,10 +730,36 @@ def _reel_options(options, count):
     return {**options, **({"pauses": sorted(set(pauses))} if "pauses" in options else {})}
 
 
+def _scene_options(now, options, texts):
+    unknown = set(options) - {"feel", "again", "pace", "lines"}
+    if unknown:
+        raise ValueError(f"unknown scene setting: {', '.join(sorted(map(str, unknown)))}")
+    out = dict(now)
+    if "feel" in options:
+        if not isinstance(options["feel"], str):
+            raise ValueError("the prompt must be text")
+        out["feel"] = _clean_feel(options["feel"])
+    if options.get("again") is True:
+        out["again"] = now.get("again", 0) + 1
+    if "pace" in options:
+        if options["pace"] is not None and options["pace"] not in list(scene.PACES):
+            raise ValueError(f"pace must be one of: {', '.join(scene.PACES)}, or empty for the planned one")
+        out["pace"] = options["pace"]
+    if "lines" in options:
+        if not isinstance(options["lines"], dict):
+            raise ValueError("lines must map line numbers to choices")
+        lines = {**now.get("lines", {}), **scene.clean_choices(options["lines"], texts)}
+        out["lines"] = {k: v for k, v in lines.items() if v}
+    return out
+
+
+def _uri(image):
+    return "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode() if image else ""
+
+
 def _pages(data, slides, config):
     """What the page templates draw, one entry per image or per screen of a reel."""
-    image = _signature_image(config)
-    uri = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode() if image else ""
+    uri = _uri(_signature_image(config))
     signature = config.get("signature", "")
     if _is_reel(data):
         return reel.pages(data["title"], slides, signature, uri, data.get("reel", {}).get("emphasis"))
@@ -607,6 +776,10 @@ def preview(job, config, **changes):
     if "breaks" in changes:
         analysis = _read_json(job, "analysis.json")
         storyboard = {"slides": _group(analysis["units"], data["breaks"], analysis["verse"])}
+    if _is_scene(data):
+        texts = edit_texts(storyboard, data)
+        return {"film": _scene_film(job, data, texts, config.get("signature", ""), _uri(_signature_image(config))),
+                "voice": bool(_scene_voice(job, texts)), "slide_texts": texts}
     slides = final_slides(storyboard, data)
     return {"pages": _pages(data, slides, config), "single": _is_card(data),
             "slide_texts": edit_texts(storyboard, data),
@@ -623,12 +796,13 @@ def request_changes(job, **changes):
         raise ValueError("there is nothing to change")
     data.setdefault("requests", []).append(request)
     data["approved"] = False
+    data.pop("make", None)
     _save(job, data)
     return request
 
 
 def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_breaks=False,
-           slide_text=None, slides=None, template=None, look_changes=None, reel_options=None):
+           slide_text=None, slides=None, template=None, look_changes=None, reel_options=None, scene_options=None):
     """Check the author's changes and put them in data. Returns what changed.
 
     The author may retype a slide (slide_text: {slide index: text}, "" to go back to the poem's text);
@@ -641,13 +815,20 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     look_changes is {image index: look}, with 0 the cover (or the card); {} puts a slide back to the standard look.
     A reel has one look, 0, for all its screens.
 
-    reel_options may set a reel's pace, and by screen number (from 0) its pauses, emphasis and cover."""
+    reel_options may set a reel's pace, and by screen number (from 0) its pauses, emphasis and cover.
+
+    scene_options is for a generated reel: its prompt (feel), again to plan it anew, its pace, and lines, the author's
+    own choices by line number. A line the author chose is kept when the rest is planned again."""
     single = _is_card(data)
     if single and (breaks is not None or reset_breaks or note is not None):
         raise ValueError("a card has no slide breaks to change")
     a_reel = _is_reel(data)
     if a_reel and note is not None:
         raise ValueError("a reel shows one line at a time, so there is no note to give")
+    if _is_scene(data) and (template is not None or look_changes or reel_options):
+        raise ValueError("a generated reel is changed through its scenes")
+    if scene_options and not _is_scene(data):
+        raise ValueError("only a generated reel has scenes")
     if reel_options and not a_reel:
         raise ValueError("only a reel has a pace, pauses, emphasis and a cover")
     request = {}
@@ -691,18 +872,23 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
             raise ValueError("change the slides and move the breaks in two separate requests")
         slides = _clean_slides(slides, data)
         storyboard = _read_json(job, "storyboard.json")
+        before = edit_texts(storyboard, data)
         data.pop("slide_text", None)
         data.pop("own_slides", None)
         if slides != edit_texts(storyboard, data):  # the same as the studio's own needs nothing stored
             data["own_slides"] = slides
         request["slides"] = slides
+        if data.get("scene", {}).get("lines"):  # the choices move along with their lines
+            chosen = [{"text": t, "choice": data["scene"]["lines"].get(str(i))} for i, t in enumerate(before)]
+            moved_lines = scene.fit_lines(chosen, slides) if any(c["choice"] for c in chosen) else []
+            data["scene"]["lines"] = {str(i): m["choice"] for i, m in enumerate(moved_lines) if m.get("choice")}
         if data.get("look") and not single and not a_reel:
             data["look"] = {k: v for k, v in data["look"].items() if int(k) <= len(slides)}
         if data.get("reel"):
             data["reel"] = {k: [n for n in v if n < len(slides)] if k == "pauses" else v for k, v in data["reel"].items()
                             if k not in ("emphasis", "cover") or v is None or v < len(slides)}
     count = 0
-    if reel_options or slide_text or look_changes:
+    if reel_options or slide_text or look_changes or scene_options:
         count = len(data.get("own_slides") or _read_json(job, "storyboard.json")["slides"])
     if moved and data.get("reel"):
         data["reel"] = _set(data["reel"], "pace")  # the rest names screens by number, and those just moved
@@ -710,6 +896,14 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     if moved and set(data.get("look") or {}) - {"0"}:
         data["look"] = {k: v for k, v in data["look"].items() if k == "0"}  # the cover does not move
         request["look"] = "cleared after the cover because the breaks moved"
+    if moved and data.get("scene", {}).pop("lines", None):
+        request["scene"] = "choices cleared because the breaks moved"
+    if scene_options:
+        if moved:
+            raise ValueError("move the breaks and change the scenes in two separate requests")
+        texts = data.get("own_slides") or edit_texts(_read_json(job, "storyboard.json"), data)
+        data["scene"] = _scene_options(data.get("scene", {}), scene_options, texts)
+        request["scene"] = dict(scene_options)
     if reel_options:
         if moved:
             raise ValueError("move the breaks and change the reel in two separate requests")
@@ -775,8 +969,9 @@ def status(root, config):
     for job in _job_dirs(root):
         try:
             data = read_job(job)
-            if _stale(job, data, config):
-                state = "needs run"
+            stale = _stale(job, data, config)
+            if stale:
+                state = "planned" if _is_scene(data) and stale == ["slides"] else "needs run"
             else:
                 state = "approved" if data["approved"] else "ready"
             rows.append({"slug": job.name, "title": data["title"], "number": data["number"], "state": state})

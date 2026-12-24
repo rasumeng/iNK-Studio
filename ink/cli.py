@@ -8,8 +8,8 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 
 from ink import vault
-from ink.jobs import (CAROUSEL, REEL, SINGLE, approve, create_job, job_folder, jobs_dir, load_config, read_job, run_job,
-                      status, title_from, update_options)
+from ink.jobs import (CAROUSEL, REEL, SCENE, SINGLE, approve, create_job, job_folder, jobs_dir, load_config, make_video,
+                      read_job, run_job, status, title_from, update_options)
 
 EXPECTED = (OSError, ValueError, PlaywrightError)
 
@@ -43,7 +43,7 @@ def _report(job, result, data):
     model = data["model"]
     if data.get("content_type") == SINGLE:
         print(f"card: {data['template']} paper")
-    elif data.get("content_type") == REEL:
+    elif data.get("content_type") in (REEL, SCENE):
         print(f"reel: {job / 'slides' / 'reel.mp4'}")
     else:
         slides = json.loads((job / "storyboard.json").read_text(encoding="utf-8"))["slides"]
@@ -79,13 +79,18 @@ def _new(args, config):
         model = args.model if args.model is not None else config["model"]
     job = create_job(_root(config), text, args.title or title_from(path), model,
                      dict(args.fix or []), args.number,
-                     content_type=REEL if args.reel else CAROUSEL, template=args.template)
+                     content_type=REEL if args.reel else SCENE if args.scene else CAROUSEL, template=args.template,
+                     feel=args.feel)
+    if args.scene:
+        make_video(job)
     return _execute(job, config, new=True)
 
 
 def _run(args, config):
     job = job_folder(_root(config), args.slug)
     update_options(job, "" if args.rules else args.model, dict(args.fix or []))
+    if read_job(job).get("content_type") == SCENE:
+        make_video(job)
     return _execute(job, config, new=False)
 
 
@@ -114,7 +119,7 @@ def _vault(args, config):
         print("the vault is empty")
     for i in items:
         mark = "posted" if i["posted"] else "waiting"
-        size = {SINGLE: "card", REEL: "reel"}.get(i["content_type"]) or f"{i['slides']} slides"
+        size = {SINGLE: "card", REEL: "reel", SCENE: "reel"}.get(i["content_type"]) or f"{i['slides']} slides"
         print(f"{i['id']}  {mark:<7}  {size}  {i['title']}")
     return 0
 
@@ -134,7 +139,10 @@ def _parser():
     new.add_argument("poem")
     new.add_argument("--title")
     new.add_argument("--number", type=int)
-    new.add_argument("--reel", action="store_true", help="make a silent vertical video instead of slides")
+    kind = new.add_mutually_exclusive_group()
+    kind.add_argument("--reel", action="store_true", help="make a silent vertical video instead of slides")
+    kind.add_argument("--scene", action="store_true", help="make a video with moving pictures drawn by code")
+    new.add_argument("--feel", default="", help='what a --scene video should feel like, such as "a lonely, rainy night"')
     new.add_argument("--template", choices=("ivory", "midnight"), default="ivory", help="paper of a reel")
     group = new.add_mutually_exclusive_group()
     group.add_argument("--model")
