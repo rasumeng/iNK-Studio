@@ -46,7 +46,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/clip.py`, `ink/templates/clip.html`: edited reels (`post.reel.clip`), a video the author recorded. The speech model
   hears the words, the local model names the kind of video, and rules in `clip.py` pick a style and suggest cuts. The job
   stops there until the author presses Make. `shows` are the cards and pictures the author put over it (in `pictures/`);
-  only suggested from a spoken list, never added on their own. `source.video` and `base.mp4` stay in the job folder; the vault gets only the
+  only suggested from a spoken list, never added on their own. `part` is the stretch the author keeps; for a long talk the
+  model suggests moments by sentence number, and all of it stays the default. `source.video` and `base.mp4` stay in the job folder; the vault gets only the
   finished reel. Editing these two files un-approves finished edited reels
 - `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches. Only the search words leave the
   laptop, the key stays in `config.json` (never in a log, error or answer), and the page each came from is saved with the post

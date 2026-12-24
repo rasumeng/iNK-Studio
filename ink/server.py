@@ -28,7 +28,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 13  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 14  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -251,6 +251,7 @@ def _clip_view(job, data, config):
     fixed = data["clip"].get("words", {})
     return {**film, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
+            "moments": heard.get("moments", []), "whole": not data["clip"].get("part"),
             "chosen": data["clip"].get("shows", []), "stock": bool(config.get("pixabay_key")),
             "ideas": clip.ideas([[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]),
             "words": [{"text": fixed.get(str(i), w), "heard": w, "at": at} for i, (w, at) in enumerate(heard["words"])]}

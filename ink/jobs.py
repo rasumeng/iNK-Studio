@@ -602,7 +602,12 @@ def run_job(job, config, on_stage=None):
             heard = _read_json(job, "heard.json")
             kind = data["model"] and llm.video_kind(clip.contact_sheet(job / SOURCE, heard["seconds"]), data["model"])
             style, why = clip.suggest(kind, heard["words"], heard["seconds"])
-            out = _put(job, data, "look.json", _dump({"kind": kind or "", "style": style, "why": why}))
+            words, picks = heard["words"], []
+            if data["model"] and heard["seconds"] > clip.LONG:
+                picks = llm.video_moments([" ".join(w for w, _ in words[a:b + 1]) for a, b in clip.sentences(words)],
+                                          data["model"])
+            out = _put(job, data, "look.json", _dump({"kind": kind or "", "style": style, "why": why,
+                                                      "moments": clip.moments(picks, words, heard["seconds"])}))
             _done(job, data, ran, stage, digest, out, retry=bool(data["model"]) and not kind)
         elif stage == "analysis" and _is_clip(data):
             text = clip.transcript(clip_heard(job), data["clip"])  # as spoken: no spelling is changed in it
@@ -976,6 +981,7 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     own choices by line number. A line the author chose is kept when the rest is planned again.
 
     clip_options is for an edited video: its style, keep (ids of suggested cuts to leave in), captions on or off,
+    part ([start, end] in seconds of the recording, null for all of it), place of the captions (low or high),
     words, the author's corrections by word number, and shows, the whole list of cards and pictures over the video. Apart from these it only has a title and a caption."""
     if clip_options and not _is_clip(data):
         raise ValueError("only an edited video has these settings")

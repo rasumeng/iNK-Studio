@@ -49,6 +49,8 @@ STUTTERS = {"i", "a", "an", "the", "and", "to", "of", "in", "it", "is", "we", "h
             "but", "that", "this", "if", "was", "for", "with", "its", "im"}
 ZOOM = 1.12
 MAX_SHOWS = 30
+LONG = 120  # seconds; a longer recording gets moments suggested, because few people watch that much
+MOMENT = (15, 90)  # seconds a suggested moment may last, before any cut
 MAX_PICTURE = 20_000_000
 COUNTS = {w: n for n, row in enumerate(("1 one first firstly", "2 two second secondly", "3 three third thirdly",
                                         "4 four fourth", "5 five fifth", "6 six sixth", "7 seven seventh",
@@ -113,7 +115,7 @@ def make_base(source, out):
                 "-filter_complex", graph, "-map", "[v]", *(["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0",
                                                              "-ac", 2, "-ar", 48000, "-c:a", "aac", "-b:a", "192k"]
                                                             if info["sound"] else []),
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", 18, "-g", FPS, *CLEAN, tmp)
+                "-c:v", "libx264", "-preset", "superfast", "-crf", 18, "-g", FPS, *CLEAN, tmp)
         os.replace(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)
@@ -313,6 +315,46 @@ def ideas(words):
     return found if len(found) > 1 else []
 
 
+def sentences(words):
+    """[(first word, last word)] of what was said."""
+    out, first = [], 0
+    for i, (word, _) in enumerate(words):
+        if word[-1:] in tuple(".?!") or i == len(words) - 1:
+            out.append((first, i))
+            first = i + 1
+    return out
+
+
+def moments(picks, words, seconds):
+    """[[start, end]] in seconds from the sentences a model picked: whole sentences, no overlap, a watchable length."""
+    said, out = sentences(words), []
+
+    def span(a, b):
+        return [round(max(0, words[said[a][0]][1] - 0.1), 2),
+                round(words[said[b + 1][0]][1] - 0.1 if b + 1 < len(said) else seconds, 2)]
+
+    for first, last in picks:
+        if not 0 <= first <= last < len(said):
+            continue
+        while last > first and span(first, last)[1] - span(first, last)[0] > MOMENT[1]:
+            last -= 1
+        while last + 1 < len(said) and span(first, last)[1] - span(first, last)[0] < MOMENT[0]:
+            last += 1
+        a, b = span(first, last)
+        if MOMENT[0] <= b - a <= MOMENT[1] and all(b <= c or a >= d for c, d in out):
+            out.append([a, b])
+    return out
+
+
+def _part(heard, choices):
+    """(start, end) of the piece of the recording the author wants, without the silence at its edges."""
+    start, end = choices.get("part") or (0, heard["seconds"])
+    if choices.get("part"):
+        start = next((max(start, b - 0.2) for a, b in heard["quiet"] if a <= start < b < end), start)
+        end = next((min(end, a + 0.4) for a, b in heard["quiet"] if start < a < end <= b + 0.15), end)
+    return round(start, 2), round(end, 2)
+
+
 def shown(shows, parts):
     """The author's cards and pictures on the clock of the edited video. One at a time: the next one ends the last."""
     out, total = [], sum(b - a for a, b in parts)
@@ -334,18 +376,21 @@ def plan(heard, choices):
     style = choices.get("style") or heard["style"]
     off = choices.get("keep", [])
     cuts = [{**c, "on": c["id"] not in off} for c in find_cuts(heard, heard["seconds"], style)]
-    parts = kept_parts([c for c in cuts if c["on"]], heard["seconds"])
+    start, end = _part(heard, choices)
+    parts = kept_parts([c for c in cuts if c["on"]] + [{"start": 0, "end": start}, {"start": end, "end": heard["seconds"]}],
+                       heard["seconds"])
     fixed = choices.get("words", {})
     words = [[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]
     return {"style": style, "zoom": STYLES[style]["zoom"], "cuts": cuts, "parts": parts,
             "captions": captions(words, parts, style) if choices.get("captions", True) else [],
-            "shows": shown(choices.get("shows", []), parts),
+            "shows": shown([s for s in choices.get("shows", []) if start <= s["at"] < end], parts),
+            "part": [start, end], "place": choices.get("place", "low"),
             "seconds": round(sum(b - a for a, b in parts) / FPS, 2)}
 
 
 def clean_choices(now, changes, heard):
     """The author's choices, checked."""
-    unknown = set(changes) - {"style", "keep", "words", "captions", "shows"}
+    unknown = set(changes) - {"style", "keep", "words", "captions", "shows", "part", "place"}
     if unknown:
         raise ValueError(f"unknown clip setting: {', '.join(sorted(map(str, unknown)))}")
     out = {**now, **changes}
@@ -353,6 +398,12 @@ def clean_choices(now, changes, heard):
         raise ValueError(f"style must be one of: {', '.join(STYLES)}")
     if not isinstance(out.get("captions", True), bool):
         raise ValueError("captions must be on or off")
+    if out.get("place", "low") not in ("low", "high"):
+        raise ValueError("captions sit low or high")
+    part = out.get("part")
+    if part is not None and not (isinstance(part, list) and len(part) == 2 and all(type(n) in (int, float) for n in part)
+                                 and 0 <= part[0] and part[0] + 1 <= part[1] <= heard["seconds"] + 0.01):
+        raise ValueError("the part must start before it ends, at least a second apart")
     keep = out.get("keep", [])
     if not isinstance(keep, list) or not all(isinstance(k, str) and re.fullmatch(r"[a-z]+-\d+", k) for k in keep):
         raise ValueError("keep must list the cuts to leave in")
@@ -408,26 +459,30 @@ def picture_type(data):
 
 def transcript(heard, choices):
     fixed = choices.get("words", {})
-    return " ".join(filter(None, (fixed.get(str(i), w) for i, (w, _) in enumerate(heard["words"]))))
+    start, end = _part(heard, choices)
+    return " ".join(filter(None, (fixed.get(str(i), w) for i, (w, at) in enumerate(heard["words"]) if start <= at + 0.05 < end)))
 
 
-def _layer(folder, name, spans, total):
+def _layer(folder, name, spans, total, none="none.png"):
     """The ffmpeg list of one see-through layer: which PNG is up when, [(file, start, end)], and nothing in between."""
     at, rows = 0.0, []
     for file, start, end in spans:
         if start > at:
-            rows.append(("none.png", start - at))
+            rows.append((none, start - at))
         rows.append((file, max(0.001, end - start)))
         at = end
-    rows += [("none.png", max(0.1, total - at)), ("none.png", 0.1)]
+    rows += [(none, max(0.1, total - at)), (none, 0.1)]
     listing = folder / name
     listing.write_text("ffconcat version 1.0\n" + "".join(f"file {f}\nduration {d:.3f}\n" for f, d in rows), "utf-8")
     return listing
 
 
 def _layers(film, pictures, folder):
-    """What goes over the video, from the bottom up: pictures, captions, cards. A card hides the captions."""
-    mark, spans = film["style"] == "punchy", {"picture": [], "caption": [], "card": []}
+    """What goes over the video, from the bottom up: pictures, captions, cards. A card hides the captions.
+
+    Returns [(list, how far down it starts)]. Captions are drawn as a strip just tall enough for all of them, because
+    drawing the whole screen for every word took minutes on a long talk."""
+    strip, mark, spans = None, film["style"] == "punchy", {"picture": [], "caption": [], "card": []}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
@@ -437,16 +492,21 @@ def _layers(film, pictures, folder):
             if missing:
                 raise RuntimeError(f"fonts did not load: {missing}")
 
-            def shot(name):
-                page.screenshot(path=str(folder / name), type="png", omit_background=True)
+            def shot(name, area=None):
+                page.screenshot(path=str(folder / name), type="png", omit_background=True, clip=area)
 
             shot("none.png")
+            if film["captions"]:
+                top, bottom = page.evaluate("([style, lines, place]) => captionSpan(style, lines, place)",
+                                            [film["style"], [c["words"] for c in film["captions"]], film["place"]])
+                strip = {"x": 0, "y": top, "width": WIDTH, "height": bottom - top}
+                shot("blank.png", strip)
             for n, line in enumerate(film["captions"]):
                 spots = line["times"] if mark else line["times"][:1]
                 for k, start in enumerate(spots):
-                    page.evaluate("([style, words, now]) => setCaption(style, words, now)",
-                                  [film["style"], line["words"], k if mark else -1])
-                    shot(f"{n}-{k}.png")
+                    page.evaluate("([style, words, now, place]) => setCaption(style, words, now, place)",
+                                  [film["style"], line["words"], k if mark else -1, film["place"]])
+                    shot(f"{n}-{k}.png", strip)
                     spans["caption"].append((f"{n}-{k}.png", start, spots[k + 1] if k + 1 < len(spots) else line["end"]))
             page.evaluate("setCaption('', [], -1)")
             for n, show in enumerate(film["shows"]):
@@ -461,7 +521,8 @@ def _layers(film, pictures, folder):
                 spans[show["kind"]].append((f"show-{n}.png", show["start"], show["end"]))
         finally:
             browser.close()
-    return [_layer(folder, f"{kind}.txt", rows, film["seconds"]) for kind, rows in spans.items() if rows]
+    return [(_layer(folder, f"{kind}.txt", rows, film["seconds"], "blank.png" if kind == "caption" else "none.png"),
+             strip["y"] if kind == "caption" else 0) for kind, rows in spans.items() if rows]
 
 
 def _cut_sound(base, parts, out):
@@ -485,6 +546,14 @@ def _cut_sound(base, parts, out):
             f.writeframes(piece.astype("<i2").tobytes())
 
 
+def _within(spans):
+    """An ffmpeg test for "this frame is in one of these", paired up like a tree: it refuses a sum of over 100 in a row."""
+    tests = [f"between(n,{a},{b - 1})" for a, b in spans]
+    while len(tests) > 1:
+        tests = [f"({'+'.join(tests[i:i + 2])})" for i in range(0, len(tests), 2)]
+    return tests[0]
+
+
 def render(base, film, sound, out_dir):
     """Writes 01.png (the cover) and reel.mp4 from plan(). A failure leaves the old files as they were."""
     out_dir = Path(out_dir)
@@ -494,42 +563,44 @@ def render(base, film, sound, out_dir):
         pictures = Path(base).with_name("pictures")
         layers = _layers(film, pictures, tmp)
         inserts = [s for s in film["shows"] if s["kind"] == "clip"]
-        keep = "+".join(f"between(n,{a},{b - 1})" for a, b in film["parts"])
+        first, last = film["parts"][0][0], film["parts"][-1][1]  # only this stretch is read, not all of a long recording
+        keep = _within([(a - first, b - first) for a, b in film["parts"]])
         graph = f"[0:v]select='{keep}',setpts=N/{FPS}/TB[cut];"
         if film["zoom"] and len(film["parts"]) > 1:
             at, near = 0, []
             for k, (a, b) in enumerate(film["parts"]):
                 if k % 2:
-                    near.append(f"between(n,{at},{at + b - a - 1})")
+                    near.append((at, at + b - a))
                 at += b - a
             # Zoomed towards the upper middle, where a face usually is.
             graph += (f"[cut]split[a][b];[b]scale={round(WIDTH * ZOOM / 2) * 2}:-2,"
                       f"crop={WIDTH}:{HEIGHT}:(iw-ow)/2:(ih-oh)*0.3[near];"
-                      f"[a][near]overlay=enable='{'+'.join(near)}'[cut2];")
+                      f"[a][near]overlay=enable='{_within(near)}'[cut2];")
         else:
             graph += "[cut]null[cut2];"
         n = 0
         for n, s in enumerate(inserts, 1):  # under the captions; one that is too short holds its last frame
             graph += (f"[{n}:v]setpts=PTS-STARTPTS+{s['start']:.4f}/TB[l{n}];[cut{n + 1}][l{n}]overlay=eof_action=repeat:"
                       f"enable='between(n,{round(s['start'] * FPS)},{round(s['end'] * FPS) - 1})'[cut{n + 2}];")
-        for n in range(len(inserts) + 1, len(inserts) + len(layers) + 1):
-            graph += f"[{n}:v]fps={FPS},format=rgba[l{n}];[cut{n + 1}][l{n}]overlay=eof_action=pass[cut{n + 2}];"
+        for n, (_, down) in enumerate(layers, len(inserts) + 1):
+            graph += f"[{n}:v]fps={FPS},format=rgba[l{n}];[cut{n + 1}][l{n}]overlay=0:{down}:eof_action=pass[cut{n + 2}];"
         graph += f"[cut{n + 2}]format=yuv420p[v]"
         script = tmp / "graph.txt"
         script.write_text(graph, "utf-8")  # a long list of cuts would not fit on a Windows command line
         if sound:
             _cut_sound(base, film["parts"], tmp / "sound.wav")
         video = tmp / "reel.mp4"
-        _ffmpeg("-i", base, *(a for s in inserts for a in ("-i", pictures / s["picture"])),
-                *(a for one in layers for a in ("-f", "concat", "-i", one)),
+        _ffmpeg("-ss", max(0, first - 0.25) / FPS, "-t", (last - first + 1) / FPS, "-i", base, *(a for s in inserts for a in ("-i", pictures / s["picture"])),
+                *(a for one, _ in layers for a in ("-f", "concat", "-i", one)),
                 *(["-i", tmp / "sound.wav"] if sound else []),
                 "-/filter_complex", script, "-map", "[v]",
                 *(["-map", f"{n + 1}:a:0", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", 48000, "-c:a", "aac", "-b:a", "192k"]
                   if sound else []),
                 "-frames:v", sum(b - a for a, b in film["parts"]),
-                "-c:v", "libx264", "-preset", "medium", "-crf", 19, *CLEAN, video)
-        first = film["captions"][0]["end"] - 0.1 if film["captions"] else film["seconds"] / 2
-        _ffmpeg("-ss", max(0, first), "-i", video, "-frames:v", 1, tmp / "cover.png")
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, "-maxrate", "8M", "-bufsize", "16M",
+                *CLEAN, video)
+        cover = film["captions"][0]["end"] - 0.1 if film["captions"] else film["seconds"] / 2
+        _ffmpeg("-ss", max(0, cover), "-i", video, "-frames:v", 1, tmp / "cover.png")
         part = out_dir / "reel.mp4.tmp"
         shutil.copyfile(video, part)
         os.replace(part, out_dir / "reel.mp4")
