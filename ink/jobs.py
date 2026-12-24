@@ -1029,6 +1029,8 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
         if len(caption) > MAX_CAPTION:
             raise ValueError(f"the caption is longer than Instagram's {MAX_CAPTION} characters")
         data["caption"] = request["caption"] = caption  # empty means: write it for me again
+        if not caption:
+            data["done"].pop("caption", None)  # also when the last one was the model's, which looks unchanged
     if note is not None:
         note = note.strip()
         if len(note) > MAX_NOTE:

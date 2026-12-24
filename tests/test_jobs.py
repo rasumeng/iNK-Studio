@@ -556,6 +556,9 @@ def test_caption_uses_the_model_line_else_the_quote(fakes, root):
     fakes["line"] = LINE
     assert run(job)["ran"] == ["caption"] and LINE in caption_of(job)  # asked again
 
+    jobs.request_changes(job, caption="")  # not happy with the model's own line either
+    assert run(job)["ran"] == ["caption"]
+
 
 def test_job_without_the_new_keys_keeps_its_hashes(fakes, root):
     job = make(root, model="llama")
