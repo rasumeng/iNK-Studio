@@ -18,8 +18,9 @@ from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import ClientDisconnect
 
 from ink import clip, jobs, llm, poem, profile, reel, scene, vault, voice
 
@@ -502,11 +503,14 @@ def create_app(config=None, run=None, token=None, pairing=None):
         with tempfile.TemporaryDirectory(dir=root, prefix=".upload-", ignore_cleanup_errors=True) as tmp:
             path, size = Path(tmp) / "video", 0
             with path.open("wb") as f:
-                async for part in request.stream():
-                    size += len(part)
-                    if size > clip.MAX_BYTES:
-                        raise HTTPException(413, "that video is too large")
-                    await run_in_threadpool(f.write, part)
+                try:
+                    async for part in request.stream():
+                        size += len(part)
+                        if size > clip.MAX_BYTES:
+                            raise HTTPException(413, "that video is too large")
+                        await run_in_threadpool(f.write, part)
+                except ClientDisconnect:  # the author pressed Cancel; nobody is left to answer
+                    return Response(status_code=499)
             try:
                 job = await run_in_threadpool(jobs.create_clip, root, path, title, config.get("model", ""), account)
             except ValueError as e:

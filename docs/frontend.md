@@ -96,8 +96,8 @@ Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one r
 |---|---|---|---|---|---|
 | 41 | Photo dump|Later|Import, reorder, crop and review gallery|Multi-select photos, drag or move buttons|Handle missing media |
 | 42 | Image design|Later|Photo import, crop and text overlay|Touch crop and text sheet|Separate from existing quote cards |
-| 43 | Reel setup|Text reels built (`#/reel`); clips later|Turn any text into a reel|Paste text, pick paper|First line previewed at 9:16 |
-| 44 | Reel editor|Text reels built (the review screen); clips later|Watch and edit in place|Video or Edit, lines, pace, pauses, cover|One arrangement for all screens |
+| 43 | Reel setup|Text, generated and edited reels built (`#/reel`)|Turn any text into a reel|Paste text, pick paper|First line previewed at 9:16 |
+| 44 | Reel editor|Built (the review screen; `clips.js` for recorded videos)|Watch and edit in place|Video or Edit, lines, pace, pauses, cover|One arrangement for all screens |
 | 45 | Video delivery|Later|Render progress and MP4 review|Preview and save video|Retry interrupted render |
 | 46 | Brand profiles|Later|Per-account visual style and caption voice|Profile presets|Keep author text protected |
 | 47 | Linked publishing|Later|Connect, choose destination, preview, confirm, receipt|Authorization return and explicit confirmation|Revoked access and duplicate prevention |

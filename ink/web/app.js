@@ -7,6 +7,8 @@ const PLATFORMS = [["instagram", "Instagram"], ["tiktok", "TikTok"]];
 const MAX_CARD = 400;  // same limit as MAX_CARD on the laptop
 const REEL = "post.reel.text";
 const SCENE = "post.reel.scene";
+const CLIP = "post.reel.clip";
+const CLIP_STAGES = ["listen", "look", "analysis", "caption", "songs", "slides"];
 const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
@@ -35,7 +37,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 9;
+const API_VERSION = 11;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -78,8 +80,9 @@ function slideUrl(kind, id, name, rev) {
 function percent(job) {
   const p = job.progress || {};
   if (job.state === "queued") return 4;
-  const i = STAGES.indexOf(p.stage);
-  return i < 0 ? 8 : Math.round(((i + 0.5) / STAGES.length) * 100);
+  const stages = job.content_type === CLIP ? CLIP_STAGES : STAGES;
+  const i = stages.indexOf(p.stage);
+  return i < 0 ? 8 : Math.round(((i + 0.5) / stages.length) * 100);
 }
 
 const STATE_TEXT = {
@@ -95,7 +98,7 @@ const STATE_TEXT = {
 
 function isCard(post) { return post.content_type === "post.single"; }
 
-function isReel(post) { return post.content_type === REEL || post.content_type === SCENE; }
+function isReel(post) { return [REEL, SCENE, CLIP].includes(post.content_type); }
 
 function slideCount(post, n) { return isReel(post) ? "Reel" : isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
 
@@ -364,10 +367,10 @@ function choice(label, options, value) {
 function platformName(id) { return (PLATFORMS.find(([p]) => p === id) || [id, id])[1]; }
 
 // Filled in after the screen is drawn, so writing never waits for the laptop.
-function accountField(saved) {
+function accountField(saved, signal) {
   const select = el("select", { class: "text", id: "account" });
   const field = el("label", { class: "field", for: "account", hidden: true }, "For", select);
-  api("/api/profile").then((profile) => {
+  api("/api/profile", { signal }).then((profile) => {
     if (profile.accounts.length < 2) return;
     select.append(...profile.accounts.map((a) => el("option", { value: a.id, text: `${a.name} · ${platformName(a.platform)}` })));
     select.value = profile.accounts.some(a => a.id === saved) ? saved : profile.default;
@@ -966,7 +969,7 @@ function reelPlayer(src, poster) {
     el("video", { src, poster, controls: true, playsinline: true, preload: "metadata", "aria-label": "Reel video" }));
 }
 
-function saveReel(id, voiced) {
+function saveReel(id, voiced, recorded) {
   const href = `/api/vault/${enc(id)}/video`;
   const filename = "ink-reel.mp4";
   const download = el("a", { class: "btn secondary", href, download: filename, text: "Save video" });
@@ -990,7 +993,7 @@ function saveReel(id, voiced) {
     download.click();
   } });
   return el("div", { class: "types" },
-    el("p", { class: "muted", text: voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
+    el("p", { class: "muted", text: recorded ? "Save your edited video to your device." : voiced ? "Your voice is in the video. In Instagram you can add a quiet song under it." : "Silent on purpose. Add a song in Instagram." }),
     navigator.canShare && navigator.share ? save : download);
 }
 
@@ -1016,7 +1019,7 @@ async function jobScreen(slug, refresh, editing = false) {
       class: "btn", type: "button", text: "Run again",
       onclick: async () => { await api(`/api/jobs/${enc(slug)}/run`, { method: "POST" }); render(true); },
     });
-    if (job.state === "needs run") return [...out, rerun];
+    if (job.state === "needs run") return [...out, job.clip?.problem && el("p", { role: "alert", text: job.clip.problem }), rerun];
     spelling.push(el("div", { class: "card hl" },
       el("span", { class: "warn", text: "It stopped with an error" }),
       el("span", { class: "small", text: job.progress?.error || "No details" }), rerun));
@@ -1071,6 +1074,7 @@ async function jobScreen(slug, refresh, editing = false) {
   const caption = el("textarea", { class: "caption", "aria-label": "Caption", maxlength: 2200, rows: 5 });
   caption.value = job.caption || "";
   if (job.content_type === SCENE) return sceneScreen(job, out, spelling, actions, title, caption, editing);
+  if (job.content_type === CLIP) return clipScreen(job, out, spelling, actions, title, caption, editing);
   const paper = choice("Paper", PAPERS, job.template || "ivory");
   const note = el("textarea", { class: "poem small-text", "aria-label": "Note for the studio", maxlength: 500,
     placeholder: "For example, give the last line its own slide" });
@@ -1480,7 +1484,7 @@ async function itemScreen(id) {
     item.video === "reel.mp4"
       ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
       : slideStrip("vault", item.id, item.slide_files, item.approved_at),
-    item.video === "reel.mp4" ? saveReel(item.id, item.voice) : el("div", { class: "btns" },
+    item.video === "reel.mp4" ? saveReel(item.id, item.voice, item.content_type === CLIP) : el("div", { class: "btns" },
       el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
@@ -1628,6 +1632,7 @@ async function render(keepScroll) {
     draft.inert = true;
   }
   clearTimeout(refreshTimer);
+  if (!keepScroll || serverOutdated) view.querySelector(".clip-screen")?.dispose();
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
   if (serverOutdated) {  // drawn without taking a turn, so it never cancels a render already on its way
@@ -1648,6 +1653,7 @@ async function render(keepScroll) {
     else if (name === "projects") nodes = await homeScreen(keepScroll, true);
     else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
     else if (name === "compose") nodes = compositionScreen(false);
+    else if (name === "reel" && id === "edit") nodes = clipUpload();
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "profile") nodes = await profileScreen();
@@ -1665,9 +1671,11 @@ async function render(keepScroll) {
         el("button", { class: "btn", type: "button", text: "Try again", onclick: () => render() })];
     }
   }
-  if (mine !== renderToken) return; // a newer render started while this one waited
-  if (keepScroll && dirtyReview()) return;
-  view.querySelector(".review")?.dispose();
+  if (mine !== renderToken || (keepScroll && dirtyReview())) {
+    nodes.forEach(node => node?.dispose?.());
+    return;
+  }
+  view.querySelector(".review, .clip-screen")?.dispose();
   const y = window.scrollY;
   view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .template-detail")));
   view.replaceChildren(...nodes.flat().filter(Boolean));

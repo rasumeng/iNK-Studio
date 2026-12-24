@@ -17,7 +17,8 @@ function reelEntry(id) {
       el("strong", { class: "title", text: name }), el("span", { class: "muted", text: description }));
     return [...header("Reels", "#/new"), el("div", { class: "scene-grid" },
       door("generate", "Generate", "Your words over moving pictures drawn by code", "night"),
-      door("text", "Plain text", "One line at a time on paper", "paper"))];
+      door("text", "Plain text", "One line at a time on paper", "paper"),
+      door("edit", "Edit a video", "Cuts, captions and styles for a video you recorded", "recorded"))];
   }
   const key = "ink-scene-draft", draft = readDraft(key);
   const title = el("input", { class: "text", maxlength: 80, value: draft.title || "" });
