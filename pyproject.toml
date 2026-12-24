@@ -12,7 +12,8 @@ dependencies = ["playwright>=1.66", "codespell>=2.4", "pyspellchecker>=0.9", "fa
 
 [project.optional-dependencies]
 dev = ["pytest", "httpx"]
-voice = ["onnx-asr[cpu,hub]>=0.7"]  # times the words of a recorded voice
+# times the words of a voice, and reads text aloud
+voice = ["onnx-asr[cpu,hub]>=0.7", "pocket-tts>=4,<5", "tokenizers<1"]
 
 [project.scripts]
 ink = "ink.cli:main"

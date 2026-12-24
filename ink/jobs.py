@@ -9,7 +9,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, extras, llm, look, poem, reel, render, scene, voice
+from ink import card, extras, llm, look, poem, reel, render, scene, speak, voice
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
@@ -374,7 +374,8 @@ def _scene_hashes(job, data, texts):
     wanted = data.get("scene", {})
     return {"plan": _json_hash({"texts": texts, "model": data["model"], "feel": wanted.get("feel", ""),
                                 "again": wanted.get("again", 0)}),
-            "voice": _json_hash({"texts": texts, "recording": _file_sha(Path(job) / RECORDING)})}
+            "voice": _json_hash({"texts": texts, **({"speaker": data["speaker"]} if data.get("speaker") else
+                                                    {"recording": _file_sha(Path(job) / RECORDING)})})}
 
 
 def scene_lines(job, data, texts):
@@ -415,8 +416,8 @@ def _retry(job, data, stage):
         return False
     if stage == "storyboard" and (data.get("slide_text") or data.get("own_slides") or set(data.get("look") or {}) - {"0"}):
         return False  # new breaks would no longer line up with the slides the author retyped or arranged
-    if stage == "voice" and data.get("make"):
-        return False
+    if stage == "voice" and (data.get("make") or (Path(job) / "slides" / "reel.mp4").exists()):
+        return False  # a finished video keeps the voice it was made with
     if stage == "plan" and (data.get("make") or data.get("scene", {}).get("lines")):
         return False  # the author has seen this plan and worked on it
     return _file_sha(Path(job) / OUTPUTS[stage]) == data["written"].get(OUTPUTS[stage])
@@ -527,10 +528,13 @@ def run_job(job, config, on_stage=None):
             _done(job, data, ran, stage, digest, out, retry=failed)
         elif stage == "voice":
             texts, timed = edit_texts(_read_json(job, "storyboard.json"), data), {"starts": []}
+            if data.get("speaker"):
+                _speak(job, texts, data["speaker"])
             if (job / RECORDING).is_file():
                 timed = voice.match(texts, voice.listen(job / RECORDING), voice.seconds(job / RECORDING))
             out = _put(job, data, "voice.json", _dump(timed))
-            _done(job, data, ran, stage, digest, out, retry="matched" in timed and timed["matched"] is None)
+            failed = timed["matched"] is None if "matched" in timed else bool(data.get("speaker"))
+            _done(job, data, ran, stage, digest, out, retry=failed)
         elif stage == "slides":
             storyboard = _read_json(job, "storyboard.json")
             slides = final_slides(storyboard, data)
@@ -595,6 +599,20 @@ def _plan(job, data, texts):
             bool(data["model"]) and by == "rules")
 
 
+def _speak(job, texts, who):
+    """The computer voice's reading, or no recording when it could not be made: the reel still works silent."""
+    path = Path(job) / RECORDING
+    path.unlink(missing_ok=True)
+    try:
+        speak.read(texts, who, path)
+        if voice.seconds(path) + 0.8 > scene.MAX_SECONDS:
+            path.unlink()
+            print(f"the reading is longer than {scene.MAX_SECONDS} seconds, so the reel has no voice")
+    except Exception as e:  # not installed, no internet for the first download, out of memory
+        print(f"the computer voice could not read this: {e}")
+        path.unlink(missing_ok=True)
+
+
 def make_video(job):
     """The author is happy with the plan: the next run draws the video."""
     data = read_job(job)
@@ -604,16 +622,24 @@ def make_video(job):
     _save(job, data)
 
 
-def set_recording(job, recording):
-    """The author's reading of the text, or None to take it away. It stays in the job folder."""
+def set_recording(job, recording, speaker=None):
+    """The author's reading of the text, or None to take it away. It stays in the job folder.
+
+    With a speaker instead, the next run has that computer voice read it, again whenever the text changes."""
     job = Path(job)
     data = read_job(job)
     if not _is_scene(data):
         raise ValueError("only a generated reel can be read aloud")
+    if speaker is not None and speaker not in speak.VOICES:
+        raise ValueError("unknown voice")
     if recording is None:
         (job / RECORDING).unlink(missing_ok=True)
     else:
         voice.save(recording, job / RECORDING)
+    data.pop("speaker", None)
+    if speaker:
+        data["speaker"] = speaker
+        data["done"].pop("voice", None)  # picking it again makes a new reading
     data["approved"] = False
     data.pop("make", None)
     _save(job, data)
