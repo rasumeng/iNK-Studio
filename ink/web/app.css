@@ -662,3 +662,71 @@ main:has(.review) { max-width: none; margin-top: 8px; }
   .scene-review > :last-child { grid-column: 2; grid-row: 2; }
   .scene-frame { width: min(100%, 38vh); }
 }
+
+/* Recorded videos */
+.door-art.recorded {
+  background: radial-gradient(circle at 34% 40%, #ffdeaa 0 14%, transparent 14.5%),
+    linear-gradient(153deg, transparent 50%, #975f62 50% 62%, #29253c 62%), #d69c82;
+}
+.door-art.recorded::after { content: ""; border: 16px solid transparent; border-left: 25px solid white; margin-left: 20px; }
+.clip-upload [hidden], .clip-screen .btns[hidden] { display: none; }
+.clip-upload input[type=file], .clip-upload progress { width: 100%; min-width: 0; accent-color: var(--accent); }
+.clip-upload input[type=file] { font: 15px var(--sans); color: var(--ink); text-transform: none; letter-spacing: normal; }
+.clip-upload input::file-selector-button {
+  min-height: 48px; padding: 0 16px; margin-right: 12px; background: var(--accent-bg);
+  border: 1px solid var(--accent); border-radius: 12px; color: var(--accent); cursor: pointer;
+}
+.clip-upload .btn, .clip-correction .btn { background: var(--accent); color: var(--bg); }
+.clip-player { background: var(--chip); padding: 14px; border-radius: var(--radius); }
+.clip-player .scene-frame { width: min(100%, 20svh); border-radius: 6px; box-shadow: 0 4px 14px #0002; }
+.clip-player video { width: 100%; height: 100%; transform-origin: 50% 30%; }
+.clip-player .row { margin-top: 10px; gap: 8px; }
+.clip-player button { width: 68px; padding: 0; }
+.clip-details, .clip-section { grid-template-columns: minmax(0, 1fr); }
+.clip-section { display: grid; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+.clip-section [role=switch] { display: flex; align-items: center; gap: 8px; padding: 0 4px; border: none; }
+.clip-section [role=switch]::after {
+  content: ""; width: 38px; height: 22px; border-radius: 15px;
+  background: radial-gradient(circle at 11px center, var(--bg) 7px, transparent 8px) var(--muted);
+}
+.clip-section [aria-checked=true]::after {
+  background: radial-gradient(circle at 27px center, var(--bg) 7px, transparent 8px) var(--accent);
+}
+.clip-styles { display: flex; flex-wrap: wrap; gap: 6px; }
+.clip-styles .chip { flex: 1 0 auto; padding: 4px 9px; border-radius: 10px; }
+.clip-styles small { display: block; font-size: 11px; }
+.clip-styles [aria-pressed=true] { background: var(--accent-bg); color: var(--accent); border-color: currentColor; font-weight: 600; }
+.clip-flow { display: flex; flex-wrap: wrap; gap: 4px 2px; padding: 6px; margin: -6px; max-height: 44svh; overflow: auto; }
+.clip-flow button {
+  font: 21px/1.2 var(--serif); padding: 4px 5px; min-width: 44px; min-height: 44px; max-width: 100%;
+  background: transparent; border: 0; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; scroll-margin: 8px;
+}
+.clip-flow .omitted { color: var(--muted); text-decoration: underline dotted; }
+.clip-flow [data-cut] { color: var(--accent); background: var(--accent-bg); font: 13px var(--sans); padding: 4px 9px; }
+.clip-flow [aria-pressed=false] { background: transparent; border: 1px dashed var(--border); }
+.clip-flow [aria-pressed=true] { text-decoration: line-through 2px; }
+.clip-flow .spoken[aria-pressed=true] { font: 21px var(--serif); }
+.clip-flow button:hover { background: var(--chip); }
+.clip-correction { color: var(--ink); background: var(--bg); border: none; border-radius: 16px; padding: 22px; width: min(90%, 380px); }
+.clip-correction::backdrop { background: #0007; }
+.clip-correction .btn { flex: 1; }
+.clip-actions { display: flex; flex-wrap: wrap; order: 1; }
+.clip-actions:has(> p:empty + [hidden]:last-child) { display: none; }
+.clip-actions p { width: 100%; }
+.clip-details > .row .btn { width: auto; padding: 0 6px; border: none; color: var(--accent); }
+.clip-details .clip-flow button { scroll-margin: 8px; }
+.clip-actions .btn { flex: 1; }
+@media (min-width: 800px) {
+  .scene-grid:has(.recorded) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  main:has(.review.clip-screen) { max-width: 1140px; }
+  .review.clip-screen { grid-template-columns: minmax(0, 42fr) minmax(0, 58fr); gap: 16px 5%; }
+  .clip-screen > .clip-player { top: 16px; padding: 22px; }
+  .clip-player .scene-frame { width: min(100%, 35svh); }
+}
+@media (max-width: 799px) {
+  .review.clip-screen { display: flex; }
+  .clip-styles .chip { flex: 1 0 26%; }
+  .clip-flow button { font-size: 19px; }
+}
+/* Without this a dark page paints the see-through caption layer white. */
+.clip-player iframe { color-scheme: light; }

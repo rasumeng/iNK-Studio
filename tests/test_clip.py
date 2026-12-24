@@ -1,0 +1,176 @@
+import json
+import subprocess
+
+import pytest
+
+from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
+from test_reel import _has_ffmpeg
+from test_server import client, settle  # noqa: F401  (fixture)
+
+from ink import clip, jobs, llm, reel, vault, voice
+
+SAID = "So um, here is is my tip. Plant them deep. I went I went home. Very very happy."
+# One word every 0.4 seconds, with a 2-second silence before "Plant" (word 7).
+WORDS = [[w, round(1 + i * 0.4 + (2 if i >= 7 else 0), 2)] for i, w in enumerate(SAID.split())]
+HEARD = {"words": WORDS, "quiet": [[0.0, 1.0], [3.8, 5.8], [10.0, 12.0]], "seconds": 12.0, "sound": True,
+         "kind": "talking", "style": "clean", "why": "you talk at an everyday pace"}
+
+
+def test_cuts_are_pauses_fillers_and_restarts_but_not_meant_repeats():
+    cuts = clip.find_cuts(HEARD, 12.0, "clean")
+    assert [(c["kind"], c["text"]) for c in cuts] == [
+        ("start", ""), ("filler", "um,"), ("repeat", "is"), ("pause", ""), ("repeat", "I went"), ("end", "")]
+    assert [c["kind"] for c in clip.find_cuts(HEARD, 12.0, "story")] == ["start", "pause", "end"]
+    assert clip.find_cuts(HEARD, 12.0, "scenes") == []
+    # the same moment has the same id in every style, so a cut the author refused stays refused
+    assert {c["id"] for c in clip.find_cuts(HEARD, 12.0, "story")} <= {c["id"] for c in cuts}
+
+
+def test_captions_follow_the_edited_clock():
+    film = clip.plan(HEARD, {"style": "clean"})
+    shown = [w for line in film["captions"] for w in line["words"]]
+    assert " ".join(shown) == "So here is my tip. Plant them deep. I went home. Very very happy."
+    times = [t for line in film["captions"] for t in line["times"]]
+    assert times == sorted(times) and times[0] < 0.4 and times[-1] < film["seconds"] < 9
+    assert all(a["end"] <= b["times"][0] for a, b in zip(film["captions"], film["captions"][1:]))
+    everything = clip.plan(HEARD, {"style": "clean", "keep": [c["id"] for c in film["cuts"]]})
+    assert everything["seconds"] == 12.0 and not any(c["on"] for c in everything["cuts"])
+
+
+def test_no_word_is_left_alone_on_the_last_line():
+    words = [[w, i * 0.3] for i, w in enumerate("one two three four five six seven eight nine.".split())]
+    assert [len(c["words"]) for c in clip.captions(words, [(0, 300)], "clean")] == [4, 5]
+
+
+def test_the_style_fits_the_video():
+    def many(n):
+        return [["word", 0.0]] * n
+    assert clip.suggest("talking", many(200), 60)[0] == "punchy"
+    assert clip.suggest("talking", many(140), 60)[0] == "clean"
+    assert clip.suggest("talking", many(80), 60)[0] == "story"
+    assert clip.suggest("screen", many(200), 60)[0] == clip.suggest("doing", [], 60)[0] == "walkthrough"
+    assert clip.suggest("scenery", [], 60)[0] == "scenes"
+    assert clip.suggest(None, many(140), 60)[0] == "clean"  # no model
+
+
+@pytest.mark.parametrize("bad", [{"style": "loud"}, {"keep": "all"}, {"words": {"99": "x"}}, {"words": {"0": 5}},
+                                 {"captions": "yes"}, {"speed": 2}])
+def test_bad_choices_are_refused(bad):
+    with pytest.raises(ValueError):
+        clip.clean_choices({}, bad, HEARD)
+
+
+def test_corrected_words_can_be_taken_back():
+    once = clip.clean_choices({}, {"words": {"6": "trick.", "0": ""}}, HEARD)
+    assert clip.transcript(HEARD, once).startswith("um, here is is my trick.")
+    assert clip.clean_choices(once, {"words": {"6": None, "0": None}}, HEARD)["words"] == {}
+
+
+def test_a_word_put_inside_the_silence_before_it_moves_to_its_sound():
+    assert clip._snap(5.5, [(3.8, 5.8)]) == 5.8
+    assert clip._snap(3.9, [(3.8, 5.8)]) == 3.9  # too far away to be the same word
+
+
+@pytest.fixture
+def studio(fakes, monkeypatch):
+    """Everything but ffmpeg, the speech model and the browser."""
+    state = {"kind": "talking", "made": []}
+
+    def render(base, film, sound, out_dir):
+        out_dir.mkdir(exist_ok=True)
+        (out_dir / "01.png").write_bytes(b"png")
+        (out_dir / "reel.mp4").write_bytes(b"mp4")
+        state["made"].append(film)
+
+    def make_base(source, out):
+        out.write_bytes(b"base")
+        return {"seconds": 12.0, "sound": True, "hdr": False}
+
+    def probe(path):
+        if path.read_bytes() != b"a video":
+            raise ValueError("that file is not a video the studio can read")
+
+    monkeypatch.setattr(clip, "probe", probe)
+    monkeypatch.setattr(clip, "make_base", make_base)
+    monkeypatch.setattr(clip, "hear", lambda base, info: {"words": WORDS, "quiet": HEARD["quiet"]})
+    monkeypatch.setattr(clip, "contact_sheet", lambda source, seconds: b"jpeg")
+    monkeypatch.setattr(clip, "render", render)
+    monkeypatch.setattr(llm, "video_kind", lambda picture, model: state["kind"])
+    return state
+
+
+def test_an_uploaded_video_from_plan_to_vault(client, studio, root):
+    assert client.post("/api/clips", content=b"not one").status_code == 400
+    view = client.post("/api/clips?title=My tip", content=b"a video").json()
+    assert client.post("/api/clips?title=My tip", content=b"a video").json()["slug"] == "my-tip-clip-2"
+    settle(client)
+    url = f"/api/jobs/{view['slug']}"
+    view = client.get(url).json()
+    assert view["state"] == "planned" and view["video"] == "" and studio["made"] == []  # nothing is made unasked
+    assert view["clip"]["suggested"] == "story" and "slowly" in view["clip"]["why"] and len(view["clip"]["cuts"]) == 3
+    client.post(f"{url}/changes", json={"clip": {"style": "clean"}})
+    settle(client)
+    view = client.get(url).json()
+    assert view["clip"]["suggested"] == "story" and len(view["clip"]["cuts"]) == 6
+    assert (root / view["slug"] / jobs.SOURCE).read_bytes() == b"a video"
+    assert not list(root.glob(".upload-*"))
+
+    um = next(c["id"] for c in view["clip"]["cuts"] if c["kind"] == "filler")
+    assert client.post(f"{url}/preview", json={"clip": {"keep": [um]}}).json()["film"]["seconds"] > view["clip"]["seconds"]
+    assert client.post(f"{url}/changes", json={"template": "midnight"}).status_code == 400
+    client.post(f"{url}/changes", json={"clip": {"keep": [um], "words": {"6": "trick."}}})
+    settle(client)
+    assert client.post(f"{url}/make").status_code == 200
+    settle(client)
+    assert client.get(url).json()["state"] == "ready"
+    assert "um," in [w for c in studio["made"][0]["captions"] for w in c["words"]]
+
+    item = client.post(f"{url}/approve").json()
+    folder = vault.vault_dir({}) / item["id"]
+    assert item["video"] == "reel.mp4"
+    assert "trick." in (folder / "poem.txt").read_text("utf-8")
+    assert not [f for f in folder.rglob("*") if f.name in (jobs.SOURCE, jobs.BASE)]  # the recording stays home
+
+
+def test_without_an_answer_from_the_model_it_is_asked_again_until_the_author_edits(studio, root, tmp_path):
+    video = tmp_path / "v"
+    video.write_bytes(b"a video")
+    studio["kind"] = None
+    job = jobs.create_clip(root, video, "Walk", "m")
+    jobs.run_job(job, cfg())
+    studio["kind"] = "screen"
+    assert "look" in jobs.run_job(job, cfg())["ran"]
+    assert jobs.clip_heard(job)["style"] == "walkthrough"
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg is not installed")
+@pytest.mark.parametrize("size", ["320x240", "270x480"])
+def test_a_real_edit_is_cut_to_the_frame_and_carries_no_metadata(tmp_path, monkeypatch, size):
+    pytest.importorskip("numpy")
+    source, base = tmp_path / "in.mov", tmp_path / "base.mp4"
+    clip._ffmpeg("-f", "lavfi", "-i", f"testsrc=size={size}:rate=25:duration=4", "-f", "lavfi", "-i",
+                 "sine=440:duration=4", "-metadata", "title=secret place", "-shortest", source)
+    before = source.read_bytes()
+    info = clip.make_base(source, base)
+    heard = {"words": [["Hello", 0.5], ["there.", 0.9], ["Bye.", 3.0]], "quiet": [[1.3, 3.0]], "style": "punchy",
+             "seconds": info["seconds"]}
+    film = clip.plan(heard, {})
+    clip.render(base, film, True, tmp_path / "slides")
+    video = tmp_path / "slides" / "reel.mp4"
+    probe = reel.find_ffmpeg().replace("ffmpeg", "ffprobe")
+    streams = json.loads(subprocess.run([probe, "-v", "error", "-show_streams", "-of", "json", str(video)],
+                                        capture_output=True, check=True).stdout)["streams"]
+    frames = sum(b - a for a, b in film["parts"])
+    assert [(s["codec_type"], s.get("width"), s.get("height")) for s in streams] == [
+        ("video", 1080, 1920), ("audio", None, None)]
+    assert int(streams[0]["nb_frames"]) == frames < 90
+    assert abs(float(streams[1]["duration"]) - frames / 30) < 0.05
+    assert not any(tag in video.read_bytes() for tag in (b"secret", b"x264", b"Lavc", b"Lavf"))
+    assert source.read_bytes() == before
+
+
+def test_only_real_videos_are_opened(tmp_path):
+    playlist = tmp_path / "video"
+    playlist.write_text("ffconcat version 1.0\nfile C:/secret.mp4\n")
+    with pytest.raises(ValueError, match="not a video"):
+        clip.probe(playlist)

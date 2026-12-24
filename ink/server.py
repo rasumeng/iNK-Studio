@@ -11,24 +11,28 @@ import json
 import queue
 import secrets
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import ClientDisconnect
 
-from ink import jobs, llm, poem, profile, reel, scene, speak, vault, voice
+from ink import clip, jobs, llm, poem, profile, reel, scene, speak, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 10  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 11  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
+    "listen": "Listening to your video",
+    "look": "Working out what kind of video it is",
     "analysis": "Checking spelling",
     "storyboard": "Choosing slide breaks",
     "plan": "Planning the scenes",
@@ -170,7 +174,7 @@ def job_view(job, config, worker):
             analysis = {}
     slides = sorted(p.name for p in (job / "slides").glob("*.png")) if (job / "slides").is_dir() else []
     video = "reel.mp4" if (job / "slides" / "reel.mp4").is_file() else ""
-    if video and data.get("content_type") == jobs.SCENE and jobs.is_planned(job, config):
+    if video and jobs.has_plan(data) and jobs.is_planned(job, config):
         video = ""  # it was drawn from an earlier plan
     busy = progress.get("state") in ("queued", "running")
     try:
@@ -204,6 +208,7 @@ def job_view(job, config, worker):
         "fixed": analysis.get("fixed", []),
         "unsure": unsure,
         **({"scene": _scene_view(job, data, config)} if data.get("content_type") == jobs.SCENE and not busy else {}),
+        **({"clip": _clip_view(job, data)} if data.get("content_type") == jobs.CLIP and not busy else {}),
         "slides": slides if not busy else [],
         "slide_rev": _rev(job / "slides", slides + [video] * bool(video)) if not busy else "",
         "video": video if not busy else "",
@@ -234,6 +239,19 @@ def _scene_view(job, data, config):
             "speaker": data.get("speaker"),  # with no voice, the computer voice could not read it
             "voice": {"seconds": heard["seconds"], "matched": heard["matched"],
                       "poor": heard["matched"] is not None and heard["matched"] < voice.GOOD_MATCH} if heard else None}
+
+
+def _clip_view(job, data):
+    """An edited video: what was heard, the suggested style and cuts, and the author's own choices."""
+    try:
+        heard = jobs.clip_heard(job)
+        film = clip.plan(heard, data["clip"])
+    except (OSError, ValueError) as e:
+        return {"problem": str(e), "words": [], "cuts": [], "captions": [], "parts": []}
+    fixed = data["clip"].get("words", {})
+    return {**film, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
+            "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
+            "words": [{"text": fixed.get(str(i), w), "heard": w, "at": at} for i, (w, at) in enumerate(heard["words"])]}
 
 
 def _layout(job, data, config):
@@ -434,7 +452,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
             if payload.get(key) is not None:
                 if not isinstance(payload[key], kind):
                     raise HTTPException(400, f"{key} has the wrong type")
-                fields[{"look": "look_changes", "reel": "reel_options", "scene": "scene_options"}.get(key, key)] = payload[key]
+                fields[{"look": "look_changes", "reel": "reel_options", "scene": "scene_options",
+                         "clip": "clip_options"}.get(key, key)] = payload[key]
         return fields
 
     @app.post("/api/jobs/{slug}/preview")
@@ -444,7 +463,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
         if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
             raise HTTPException(409, "still working on it")
         fields = _changes(payload, title=str, breaks=list, slide_text=dict, slides=list, template=str, look=dict,
-                          reel=dict, scene=dict)
+                          reel=dict, scene=dict, clip=dict)
         try:
             return jobs.preview(job, config, **fields)
         except FileNotFoundError:
@@ -458,7 +477,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
         if worker.progress.get(slug, {}).get("state") in ("queued", "running"):
             raise HTTPException(409, "still working on it")
         fields = _changes(payload, title=str, caption=str, note=str, breaks=list, slide_text=dict, slides=list,
-                          template=str, look=dict, reel=dict, scene=dict)
+                          template=str, look=dict, reel=dict, scene=dict, clip=dict)
         try:
             jobs.request_changes(job, reset_breaks=payload.get("reset_breaks") is True, **fields)
         except ValueError as e:
@@ -472,6 +491,42 @@ def create_app(config=None, run=None, token=None, pairing=None):
         return {"scenes": [{"id": k, "name": v[0], "fits": v[1]} for k, v in scene.SCENES.items()],
                 "moves": [{"id": k, "name": v[0]} for k, v in scene.MOVES.items()], "paces": list(scene.PACES),
                 "voices": [{"id": k, **v} for k, v in speak.VOICES.items()] if speak.installed() else []}
+
+    @app.get("/api/clip-styles")
+    def clip_styles():
+        """The editing styles an uploaded video can have."""
+        return {"styles": [{"id": k, "name": s["name"], "about": s["about"]} for k, s in clip.STYLES.items()]}
+
+    @app.post("/api/clips")
+    async def new_clip(request: Request, title: str = "", account: str | None = None):
+        """A recorded video, sent as the plain body."""
+        account = _account_for({"account": account})
+        # Kept next to the jobs, so moving it into its job folder is instant.
+        with tempfile.TemporaryDirectory(dir=root, prefix=".upload-", ignore_cleanup_errors=True) as tmp:
+            path, size = Path(tmp) / "video", 0
+            with path.open("wb") as f:
+                try:
+                    async for part in request.stream():
+                        size += len(part)
+                        if size > clip.MAX_BYTES:
+                            raise HTTPException(413, "that video is too large")
+                        await run_in_threadpool(f.write, part)
+                except ClientDisconnect:  # the author pressed Cancel; nobody is left to answer
+                    return Response(status_code=499)
+            try:
+                job = await run_in_threadpool(jobs.create_clip, root, path, title, config.get("model", ""), account)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return await run_in_threadpool(job_view, job, config, worker)
+
+    @app.get("/api/jobs/{slug}/source")
+    def clip_source(slug: str):
+        """The whole recording as the editor plays it, before any cut."""
+        path = _job(slug) / jobs.BASE
+        if not path.is_file():
+            raise HTTPException(404, "no video")
+        return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "private, no-cache"})
 
     @app.post("/api/jobs/{slug}/make")
     def make(slug: str):
@@ -629,6 +684,11 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def scene_page():
         """The page a generated reel is drawn from, so the plan can be watched before the video is made."""
         return FileResponse(DESIGN / "scene.html", media_type="text/html")
+
+    @app.get("/template/clip.html")
+    def clip_page():
+        """The captions of an edited video, drawn over the recording in the editor."""
+        return FileResponse(DESIGN / "clip.html", media_type="text/html")
 
     def _template(name):
         html = (DESIGN / name).read_text(encoding="utf-8")

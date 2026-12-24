@@ -36,6 +36,10 @@ add a pause, emphasise a line and pick the cover. Add the song in Instagram. Ree
 winget install Gyan.FFmpeg
 ```
 
+**Edited reels** start from a video you recorded. In the app, open Create, Reels, Edit a video. The studio hears the words
+(this needs the `[voice]` install), works out what kind of video it is, and suggests a style and cuts. You can switch
+off any cut, correct the captions and try another style before it makes the reel. Your original is never changed.
+
 **Generated reels** put your words over moving pictures drawn by code: rain, stars, a sunrise, bright type, a paper map or
 a soft drift. Say what it should feel like, and the model (or simple rules) plans a picture and a movement for each line.
 Watch the plan, change any line, then make the video. You can record yourself reading it, or pick a computer voice, and

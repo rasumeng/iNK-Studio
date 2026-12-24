@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>captions</title>
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond.ttf") format("truetype"); font-weight: 400 800; font-style: normal; }
+  html, body { margin: 0; background: transparent; }
+  /* Instagram covers about the top 14% and bottom 35%, so captions end at 1248px. The right side holds its buttons. */
+  .frame { position: relative; width: 1080px; height: 1920px; overflow: hidden; }
+  .caption {
+    position: absolute; left: 110px; right: 110px; bottom: 680px; margin: 0; text-align: center; text-wrap: balance;
+    overflow-wrap: anywhere; color: #fff; font: 700 58px/1.25 "Segoe UI", system-ui, sans-serif;
+    paint-order: stroke fill; -webkit-text-stroke: 10px rgb(0 0 0 / 0.75); text-shadow: 0 4px 18px rgb(0 0 0 / 0.5);
+  }
+  .punchy { font-size: 104px; line-height: 1.08; font-weight: 800; -webkit-text-stroke-width: 16px; }
+  .punchy .now { color: #FFD84D; }
+  .story { font: 600 66px/1.2 "EB Garamond", serif; -webkit-text-stroke-width: 8px; }
+</style>
+</head>
+<body>
+<div class="frame"><p class="caption" id="caption"></p></div>
+<script>
+  // Text is only ever set with textContent. now is the word being said, or -1 for none.
+  function setCaption(style, words, now) {
+    const caption = document.getElementById("caption");
+    caption.className = "caption " + style;
+    caption.replaceChildren(...words.flatMap((word, i) => {
+      const span = document.createElement("span");
+      span.textContent = word;
+      if (i === now) span.className = "now";
+      return i ? [" ", span] : [span];
+    }));
+  }
+</script>
+</body>
+</html>
