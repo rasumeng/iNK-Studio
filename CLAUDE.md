@@ -17,8 +17,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - Accounts on the Profile page are labels only: no sign-in. Handles live in `<jobs>/profile.json` and leave the
   laptop only through the `/api/profile` endpoints, never in a job, vault or export.
 - An edit (`jobs.request_changes`) may set the title, the caption, where slides break, the paper, how a slide is
-  arranged (`look`), or a note the model reads for breaks. The author may also retype a slide
-  (`slide_text`): that text is used exactly as typed and only redraws the slides. Nothing automatic
+  arranged (`look`), or a note the model reads for breaks. The author may also write the slides
+  themselves (`slides`, saved as `own_slides`): that text is used exactly as typed and only redraws the slides. Nothing automatic
   ever changes the poem's words.
 - Nothing posts on its own. `ink approve` only marks a job as approved.
 - It must work with no model. A failed or invalid model answer falls back to the rules; the job can still be
@@ -41,6 +41,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/look.py`, `ink/templates/look.js`: the author's arrangement of a slide (move, resize, align, hide, paper).
   `look.js` also runs in the editor's live preview (`/template/slide.html`), so preview and PNG match. Only arranged
   posts are hashed with these files
+- `ink/templates/edit.js`: typing and dragging on the slide in the live preview. The renderer never loads it and nothing
+  is hashed with it, so put editor-only code there, not in `look.js`
 - `ink/profile.py`: account labels
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command

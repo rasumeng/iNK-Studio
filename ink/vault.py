@@ -70,7 +70,7 @@ def add(job, config, today=None):
         shutil.copyfile(job / f, tmp / f)
     analysis = json.loads((job / "analysis.json").read_text(encoding="utf-8"))
     poem_text = analysis["text"]
-    if data.get("slide_text"):  # retyped slides: keep the text as it was posted
+    if data.get("slide_text") or data.get("own_slides"):  # retyped slides: keep the text as it was posted
         board = jobs._read_json(job, "storyboard.json")
         poem_text = "\n\n".join(jobs.units_text(s) for s in jobs.final_slides(board, data)) + "\n"
     (tmp / "poem.txt").write_text(poem_text, encoding="utf-8", newline="\n")
