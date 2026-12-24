@@ -18,6 +18,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\ink new poem.txt --model qwen3.5:4b   # slide breaks by a local Ollama model
 .venv\Scripts\ink run my-poem                       # rerun what changed after you edit a file
 .venv\Scripts\ink new tips.txt --reel               # a silent vertical video, one line at a time
+.venv\Scripts\ink new tips.txt --scene --feel "a rainy night"   # moving pictures drawn by code
 .venv\Scripts\ink status
 .venv\Scripts\ink approve my-poem                   # marks it approved and copies it to the vault
 .venv\Scripts\ink vault                             # list what is in the vault
@@ -33,6 +34,15 @@ add a pause, emphasise a line and pick the cover. Add the song in Instagram. Ree
 
 ```powershell
 winget install Gyan.FFmpeg
+```
+
+**Generated reels** put your words over moving pictures drawn by code: rain, stars, a sunrise, bright type, a paper map or
+a soft drift. Say what it should feel like, and the model (or simple rules) plans a picture and a movement for each line.
+Watch the plan, change any line, then make the video. You can record yourself reading it, and the words appear as you
+say them. To time them exactly, install the speech model's package; it downloads about 700 MB the first time it is used:
+
+```powershell
+.venv\Scripts\python -m pip install "onnx-asr[cpu,hub]"
 ```
 
 With a model set, new posts get one short reflective line in the caption, written by the model and checked so it
