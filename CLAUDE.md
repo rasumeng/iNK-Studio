@@ -12,8 +12,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - **Never commit private content**: poems, the signature, account handles. They live in the jobs folder
   (default `~/ink-jobs`, outside the repo) and in gitignored `config.json`. Tests use text written for the tests.
 - **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
-- Songs are titles only. Never download or bundle audio; reels have no sound track. Spotify links are search links made on the phone;
-  `songs.txt` stays titles only.
+- Songs are titles only. Never download or bundle audio. The only sound a reel may carry is a reading of its own text:
+  the author's recording, kept in the job folder as `voice.wav`; the vault gets only the finished video. Spotify links are
+  search links made on the phone; `songs.txt` stays titles only.
 - Accounts on the Profile page are labels only: no sign-in. Handles live in `<jobs>/profile.json` and leave the
   laptop only through the `/api/profile` endpoints, never in a job, vault or export.
 - An edit (`jobs.request_changes`) may set the title, the caption, where slides break, the paper, how a slide is
@@ -38,6 +39,10 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/render.py`, `ink/templates/ivory.html`: slides to PNG
 - `ink/card.py`: quote cards (`post.single`), Ivory or Midnight
 - `ink/reel.py`, `ink/templates/reel.html`: text reels (`post.reel.text`), a silent MP4 made with ffmpeg; the cover is `01.png`
+- `ink/scene.py`, `ink/templates/scene.html`: generated reels (`post.reel.scene`), pictures drawn by code. The model picks
+  scenes and movements from the menu in `scene.py` and never writes code. The job stops at `plan.json` until the author
+  presses Make. Editing these two files un-approves finished generated reels
+- `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)
 - `ink/look.py`, `ink/templates/look.js`: the author's arrangement of a slide (move, resize, align, hide, paper).
   `look.js` also runs in the editor's live preview (`/template/slide.html`), so preview and PNG match. Only arranged
   posts are hashed with these files
