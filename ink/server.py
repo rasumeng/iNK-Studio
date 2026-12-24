@@ -22,13 +22,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, llm, poem, profile, reel, scene, speak, vault, voice
+from ink import clip, jobs, llm, poem, profile, reel, scene, speak, stock, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 12  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 13  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -208,7 +208,7 @@ def job_view(job, config, worker):
         "fixed": analysis.get("fixed", []),
         "unsure": unsure,
         **({"scene": _scene_view(job, data, config)} if data.get("content_type") == jobs.SCENE and not busy else {}),
-        **({"clip": _clip_view(job, data)} if data.get("content_type") == jobs.CLIP and not busy else {}),
+        **({"clip": _clip_view(job, data, config)} if data.get("content_type") == jobs.CLIP and not busy else {}),
         "slides": slides if not busy else [],
         "slide_rev": _rev(job / "slides", slides + [video] * bool(video)) if not busy else "",
         "video": video if not busy else "",
@@ -241,7 +241,7 @@ def _scene_view(job, data, config):
                       "poor": heard["matched"] is not None and heard["matched"] < voice.GOOD_MATCH} if heard else None}
 
 
-def _clip_view(job, data):
+def _clip_view(job, data, config):
     """An edited video: what was heard, the suggested style and cuts, and the author's own choices."""
     try:
         heard = jobs.clip_heard(job)
@@ -251,7 +251,7 @@ def _clip_view(job, data):
     fixed = data["clip"].get("words", {})
     return {**film, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
-            "chosen": data["clip"].get("shows", []),
+            "chosen": data["clip"].get("shows", []), "stock": bool(config.get("pixabay_key")),
             "ideas": clip.ideas([[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]),
             "words": [{"text": fixed.get(str(i), w), "heard": w, "at": at} for i, (w, at) in enumerate(heard["words"])]}
 
@@ -541,6 +541,27 @@ def create_app(config=None, run=None, token=None, pairing=None):
         try:
             return {"picture": await run_in_threadpool(jobs.add_picture, job, bytes(data))}
         except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/api/stock/search")
+    def stock_search(payload: dict = Body(...)):
+        """Free pictures or clips for the words the author typed. Posted, so the words stay out of addresses."""
+        words, page = payload.get("words"), payload.get("page", 1)
+        if not isinstance(words, str) or type(page) is not int:
+            raise HTTPException(400, "words and page have the wrong type")
+        try:
+            return stock.search(config.get("pixabay_key", ""), payload.get("kind"), words, page)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.post("/api/jobs/{slug}/stock")
+    def stock_pick(slug: str, payload: dict = Body(...)):
+        """Download one search result into the job. It shows once a change names it."""
+        job, kind = _job(slug), payload.get("kind")
+        try:
+            data, page = stock.fetch(kind, payload.get("id") if type(payload.get("id")) is int else None)
+            return {"picture": jobs.add_picture(job, data, moving=kind == "clip", source=page)}
+        except (ValueError, RuntimeError) as e:
             raise HTTPException(400, str(e)) from None
 
     @app.get("/api/jobs/{slug}/pictures/{name}")

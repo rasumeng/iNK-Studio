@@ -1,13 +1,14 @@
-"""The `ink` command: new, run, status, approve, vault, serve."""
+"""The `ink` command: new, run, status, approve, vault, pixabay, serve."""
 
 import argparse
+import getpass
 import json
 import sys
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
 
-from ink import vault
+from ink import jobs, stock, vault
 from ink.jobs import (CAROUSEL, CLIP, REEL, SCENE, SINGLE, approve, create_job, job_folder, jobs_dir, load_config,
                       make_video, read_job, run_job, status, title_from, update_options)
 
@@ -124,6 +125,18 @@ def _vault(args, config):
     return 0
 
 
+def _pixabay(args, config):
+    """Checks the key with one search and saves it in config.json, which git ignores."""
+    print("Your key is on https://pixabay.com/api/docs/ once you are signed in, in the box next to \"key\".")
+    key = getpass.getpass("Paste it here and press Enter (nothing shows while you paste): ").strip()
+    stock.search(key, "picture", "flower")
+    path = jobs.ROOT / "config.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    path.write_text(json.dumps({**saved, "pixabay_key": key}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("It works and is saved. Restart ink serve to search free pictures and clips.")
+    return 0
+
+
 def _serve(args, config):
     from ink.server import serve
 
@@ -165,6 +178,8 @@ def _parser():
     approve_p.set_defaults(handler=_approve)
 
     sub.add_parser("vault", help="list approved posts in the vault").set_defaults(handler=_vault)
+
+    sub.add_parser("pixabay", help="save your free Pixabay key, to search pictures and clips").set_defaults(handler=_pixabay)
 
     serve_p = sub.add_parser("serve", help="run the local server and phone app")
     serve_p.add_argument("--host", default="127.0.0.1")

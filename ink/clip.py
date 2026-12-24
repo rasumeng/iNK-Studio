@@ -120,6 +120,19 @@ def make_base(source, out):
     return info
 
 
+def make_insert(source, out):
+    """A clip to show over the video: silent, upright, filling the screen, and no longer than a show can stay."""
+    probe(source)
+    tmp = Path(out).with_name("insert.tmp.mp4")
+    try:
+        _ffmpeg("-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", source, "-t", 8, "-an", "-vf",
+                f"fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},setsar=1,"
+                "format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, "-g", FPS, *CLEAN, tmp)
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def contact_sheet(source, seconds):
     """Four moments of the recording in one JPEG, two by two, for the model to look at."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -366,8 +379,9 @@ def _clean_show(show, seconds):
     if not all(type(n) in (int, float) for n in (at, long)) or not (0 <= at < seconds and 1 <= long <= 8):
         raise ValueError("a card or picture starts inside the video and stays 1 to 8 seconds")
     out = {"kind": show.get("kind"), "at": round(at, 2), "seconds": round(long, 1)}
-    if out["kind"] == "picture":
-        if not re.fullmatch(r"[0-9a-f]{16}\.(jpg|png|webp)", str(show.get("picture"))):
+    if out["kind"] in ("picture", "clip"):
+        ending = "mp4" if out["kind"] == "clip" else "(jpg|png|webp)"
+        if not re.fullmatch(rf"[0-9a-f]{{16}}\.{ending}", str(show.get("picture"))):
             raise ValueError("choose a picture first")
         return {**out, "picture": show["picture"]}
     text, mark = show.get("text", ""), show.get("mark", "")
@@ -434,6 +448,8 @@ def _layers(film, pictures, folder):
                     spans["caption"].append((f"{n}-{k}.png", start, spots[k + 1] if k + 1 < len(spots) else line["end"]))
             page.evaluate("setCaption('', [], -1)")
             for n, show in enumerate(film["shows"]):
+                if show["kind"] == "clip":  # moves, so render() lays it in itself
+                    continue
                 url = (Path(pictures) / show["picture"]).resolve().as_uri() if show["kind"] == "picture" else ""
                 if not page.evaluate("([style, show, url]) => setShow(style, show, url)", [film["style"], show, url]):
                     raise RuntimeError("one of the pictures could not be opened: take it out or choose another")
@@ -473,7 +489,9 @@ def render(base, film, sound, out_dir):
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        layers = _layers(film, Path(base).with_name("pictures"), tmp)
+        pictures = Path(base).with_name("pictures")
+        layers = _layers(film, pictures, tmp)
+        inserts = [s for s in film["shows"] if s["kind"] == "clip"]
         keep = "+".join(f"between(n,{a},{b - 1})" for a, b in film["parts"])
         graph = f"[0:v]select='{keep}',setpts=N/{FPS}/TB[cut];"
         if film["zoom"] and len(film["parts"]) > 1:
@@ -488,18 +506,23 @@ def render(base, film, sound, out_dir):
                       f"[a][near]overlay=enable='{'+'.join(near)}'[cut2];")
         else:
             graph += "[cut]null[cut2];"
-        for n in range(1, len(layers) + 1):
+        n = 0
+        for n, s in enumerate(inserts, 1):  # under the captions; one that is too short holds its last frame
+            graph += (f"[{n}:v]setpts=PTS-STARTPTS+{s['start']:.4f}/TB[l{n}];[cut{n + 1}][l{n}]overlay=eof_action=repeat:"
+                      f"enable='between(n,{round(s['start'] * FPS)},{round(s['end'] * FPS) - 1})'[cut{n + 2}];")
+        for n in range(len(inserts) + 1, len(inserts) + len(layers) + 1):
             graph += f"[{n}:v]fps={FPS},format=rgba[l{n}];[cut{n + 1}][l{n}]overlay=eof_action=pass[cut{n + 2}];"
-        graph += f"[cut{len(layers) + 2}]format=yuv420p[v]"
+        graph += f"[cut{n + 2}]format=yuv420p[v]"
         script = tmp / "graph.txt"
         script.write_text(graph, "utf-8")  # a long list of cuts would not fit on a Windows command line
         if sound:
             _cut_sound(base, film["parts"], tmp / "sound.wav")
         video = tmp / "reel.mp4"
-        _ffmpeg("-i", base, *(a for one in layers for a in ("-f", "concat", "-i", one)),
+        _ffmpeg("-i", base, *(a for s in inserts for a in ("-i", pictures / s["picture"])),
+                *(a for one in layers for a in ("-f", "concat", "-i", one)),
                 *(["-i", tmp / "sound.wav"] if sound else []),
                 "-/filter_complex", script, "-map", "[v]",
-                *(["-map", f"{len(layers) + 1}:a:0", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", 48000, "-c:a", "aac", "-b:a", "192k"]
+                *(["-map", f"{n + 1}:a:0", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", 48000, "-c:a", "aac", "-b:a", "192k"]
                   if sound else []),
                 "-frames:v", sum(b - a for a, b in film["parts"]),
                 "-c:v", "libx264", "-preset", "medium", "-crf", 19, *CLEAN, video)

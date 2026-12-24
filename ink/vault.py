@@ -83,6 +83,7 @@ def add(job, config, today=None):
         **({"account": data["account"]} if data.get("account") else {}),
         # The video carries a reading: the author's own, or a computer voice, which Instagram wants labelled as AI.
         **({"voice": "computer" if data.get("speaker") else True} if (job / jobs.RECORDING).is_file() else {}),
+        **({"sources": jobs.sources(job)} if jobs.sources(job) else {}),
         "slides": len(slides),
         "source_job": job.name,
         "fixes_applied": analysis.get("fixed", []),

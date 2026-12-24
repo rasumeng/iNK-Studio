@@ -13,7 +13,7 @@ from ink import card, clip, extras, llm, look, poem, reel, render, scene, speak,
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
-DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": ""}
+DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": "", "pixabay_key": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last
 CLIP_STAGES = ["listen", "look", "analysis", "caption", "songs", "slides"]
@@ -228,14 +228,39 @@ def create_clip(root, video, title, model, account=None):
     return job
 
 
-def add_picture(job, data):
-    """Keep a picture for an edited video in its job folder. Returns the name clip_options refer to it by."""
+def add_picture(job, data, moving=False, source=""):
+    """Keep a picture, or a moving clip, for an edited video in its job folder, with the web page it came from.
+
+    Returns the name clip_options refer to it by."""
     if not _is_clip(read_job(job)):
         raise ValueError("only an edited video has pictures")
-    name = f"{hashlib.sha256(data).hexdigest()[:16]}.{clip.picture_type(data)}"
-    (Path(job) / "pictures").mkdir(exist_ok=True)
-    (Path(job) / "pictures" / name).write_bytes(data)  # shortcut: one taken out again stays on disk with the job
+    folder = Path(job) / "pictures"
+    name = f"{hashlib.sha256(data).hexdigest()[:16]}.{'mp4' if moving else clip.picture_type(data)}"
+    folder.mkdir(exist_ok=True)
+    if moving and not (folder / name).exists():
+        raw = folder / "raw.tmp"
+        try:
+            raw.write_bytes(data)
+            clip.make_insert(raw, folder / name)
+        finally:
+            raw.unlink(missing_ok=True)
+    elif not moving:
+        (folder / name).write_bytes(data)  # shortcut: one taken out again stays on disk with the job
+    if source:
+        _write(folder / "sources.json", _dump({**_picture_sources(job), name: source}))
     return name
+
+
+def _picture_sources(job):
+    path = Path(job) / "pictures" / "sources.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def sources(job):
+    """The web pages of the free pictures and clips in the video."""
+    found = _picture_sources(job)
+    return sorted({found[s["picture"]] for s in read_job(job).get("clip", {}).get("shows", [])
+                   if s.get("picture") in found})
 
 
 def _clean_feel(feel):
@@ -973,7 +998,7 @@ def _apply(job, data, title=None, breaks=None, caption=None, note=None, reset_br
     if clip_options:
         data["clip"] = clip.clean_choices(data["clip"], clip_options, clip_heard(job))
         if any(not (Path(job) / "pictures" / s["picture"]).is_file() for s in data["clip"].get("shows", [])
-               if s["kind"] == "picture"):
+               if s["kind"] != "card"):
             raise ValueError("that picture is not on the laptop any more: add it again")
         request["clip"] = dict(clip_options)
     if template is not None:
