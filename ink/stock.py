@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 
 API = {"picture": "https://pixabay.com/api/", "clip": "https://pixabay.com/api/videos/"}
-HOST = "cdn.pixabay.com"
+HOSTS = ("pixabay.com", "cdn.pixabay.com")  # pictures come from the first, clips from the second
 KEEP = 24 * 3600  # Pixabay asks for answers to be kept a day
 MAX_CLIP = 200_000_000
 _answers, _hits = {}, {}  # shortcut: forgotten when the server stops; save them if the 100 searches a minute ever run out
@@ -28,7 +28,7 @@ def _get(url, limit):
 
 def _ours(url):
     parts = urllib.parse.urlsplit(url if isinstance(url, str) else "")
-    return parts.scheme == "https" and parts.hostname == HOST
+    return parts.scheme == "https" and parts.hostname in HOSTS
 
 
 def search(key, kind, words, page=1):
@@ -42,7 +42,7 @@ def search(key, kind, words, page=1):
     if asked in _answers and now - _answers[asked][0] < KEEP:
         return _answers[asked][1]
     query = {"key": key, "q": words, "safesearch": "true", "per_page": 24, "page": page,
-             **({"orientation": "vertical"} if kind == "picture" else {})}
+             **({"orientation": "vertical", "image_type": "photo"} if kind == "picture" else {})}
     try:
         found = json.loads(_get(API[kind] + "?" + urllib.parse.urlencode(query), 5_000_000))
     except urllib.error.HTTPError as e:  # never repeat the address: it holds the key

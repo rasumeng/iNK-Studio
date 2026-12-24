@@ -96,7 +96,7 @@ function clipPlayer(base, fps, onTime) {
     const now = line && film.style === "punchy" ? line.times.findLastIndex(t => t <= time) : -1;
     if (line === lastLine && now === lastWord) return;
     if (frame.contentWindow?.setCaption) {
-      frame.contentWindow.setCaption(film.style, line?.words || [], now);
+      frame.contentWindow.setCaption(film.style, line?.words || [], now, film.place);
       lastLine = line;
       lastWord = now;
     }
@@ -181,6 +181,44 @@ function clipPlayer(base, fps, onTime) {
     video.removeAttribute("src");
     video.load();
   } };
+}
+
+// Which part of the recording becomes the reel. Suggested moments are shown by the words they open with.
+function clipPart(clip, changes, preview, player) {
+  const list = el("div", { class: "clip-parts", role: "group", "aria-label": "Part of the video" });
+  let film;
+  const start = sceneButton("Start here", () => set([player.position(), film.part[1]]));
+  const end = sceneButton("End here", () => set([film.part[0], player.position()]));
+  const node = el("section", { class: "clip-section" }, el("h2", { class: "title", text: "Which part?" }),
+    clip.moments.length ? el("p", { class: "muted", text: "Post the whole talk, or pull out a moment that could stand on its own." }) : null,
+    list, el("div", { class: "btns" }, start, end),
+    el("p", { class: "muted", text: "Move the player, then press Start here or End here." + (clip.words.length ? " Or tap a word below." : "") }));
+  function set(part) {
+    changes.part = part;
+    player.jump(0);
+    preview();
+  }
+  function option(part, name, words) {
+    const on = part ? !whole() && Math.abs(chosen()[0] - part[0]) < 0.02 && Math.abs(chosen()[1] - part[1]) < 0.02 : whole();
+    const button = el("button", { class: "clip-part", type: "button", "aria-pressed": String(on), onclick: () => set(part) },
+      el("strong", { text: name }), words ? el("span", { text: words }) : null);
+    list.append(button);
+    return on;
+  }
+  let saved = clip.whole ? null : clip.part;
+  const chosen = () => "part" in changes ? changes.part : saved;
+  const whole = () => !chosen();
+  function update(next) {
+    film = next;
+    list.replaceChildren();
+    let known = option(null, "All of it, " + clipTime(clip.original_seconds));
+    for (const part of clip.moments) {
+      const words = clip.words.filter(w => w.at >= part[0] && w.at < part[1]).slice(0, 14).map(w => w.text).join(" ");
+      known = option(part, clipTime(part[0]) + ", " + clipTime(part[1] - part[0]) + " long", "“" + words + "…”") || known;
+    }
+    if (!known) option(chosen(), "Your part, " + clipTime(film.part[0]) + " to " + clipTime(film.part[1]));
+  }
+  return { node, update, set, part: () => film.part };
 }
 
 function clipShows(clip, changes, preview, player, base, signal) {
@@ -372,7 +410,7 @@ function clipShows(clip, changes, preview, player, base, signal) {
     const items = chosen();
     const room = 30 - items.length;
     card.disabled = picture.disabled = !room;
-    const unused = clip.ideas.filter(idea => !items.some(s => s.kind === "card" && Math.abs(s.at - idea.at) < 0.0051));
+    const unused = clip.ideas.filter(idea => idea.at >= film.part[0] && idea.at < film.part[1] && !items.some(s => s.kind === "card" && Math.abs(s.at - idea.at) < 0.0051));
     ideas.replaceChildren();
     if (unused.length && room) {
       const all = sceneButton("Add all", () => change([...items, ...unused]));
@@ -390,7 +428,7 @@ function clipShows(clip, changes, preview, player, base, signal) {
     for (const item of [...items].sort((a, b) => a.at - b.at).reverse()) {
       const index = remaining.findLastIndex(s => Math.abs(s.at - item.at) < 0.0051);
       const show = index < 0 ? null : remaining.splice(index, 1)[0];
-      const cut = item.at * clip.fps >= film.parts.at(-1)[1] - 0.5;
+      const cut = item.at < film.part[0] || item.at * clip.fps >= film.parts.at(-1)[1] - 0.5;
       const timing = show ? clipTime(show.start) + " for " + +(show.end - show.start).toFixed(2) + " s" :
         cut ? "This part of the video was cut." : "Another card or picture starts here.";
       const jump = sceneButton("", () => player.jump(show.start));
@@ -411,7 +449,7 @@ function clipShows(clip, changes, preview, player, base, signal) {
   return { node, position, open, update(next) { film = next; render(); } };
 }
 
-function clipTranscript(clip, changes, preview, pause, shows) {
+function clipTranscript(clip, changes, preview, pause, shows, part) {
   const summary = el("strong", { class: "title", role: "status" });
   if (!clip.words.length) return { node: el("p", { class: "muted", text: "No words were heard." }), update() {} };
 
@@ -436,7 +474,16 @@ function clipTranscript(clip, changes, preview, pause, shows) {
   }
   const hereTools = el("div", { class: "btns" },
     sceneButton("Card here", () => here("card")), sceneButton("Picture here", () => here("picture")));
-  dialog.querySelector("form").append(hereTools);
+  const startHere = sceneButton("Start here", () => {
+    dialog.close();
+    part.set([Math.max(0, clip.words[editing].at - 0.1), part.part()[1]]);
+  });
+  const endHere = sceneButton("End here", () => {
+    dialog.close();
+    const next = clip.words[editing + 1];
+    part.set([part.part()[0], next ? next.at - 0.05 : clip.original_seconds]);
+  });
+  dialog.querySelector("form").append(hereTools, el("div", { class: "btns" }, startHere, endHere));
   let editing, active, cuts = [], style, groups;
   const buttons = clip.words.map(({ text, heard }, i) =>
     el("button", { type: "button", tabindex: -1, "data-index": i, text: text || heard, class: text ? "" : "omitted" }));
@@ -474,6 +521,8 @@ function clipTranscript(clip, changes, preview, pause, shows) {
       return;
     }
     pause();
+    startHere.disabled = clip.words[editing].at + 1.2 > part.part()[1];
+    endHere.disabled = clip.words[editing].at < part.part()[0] + 1;
     hereTools.hidden = (changes.shows ?? clip.chosen).length >= 30;
     editing = +button.dataset.index;
     heard.textContent = "Heard “" + clip.words[editing].heard + "”";
@@ -532,7 +581,10 @@ function clipTranscript(clip, changes, preview, pause, shows) {
     style = film.style;
     cuts.forEach(showCut);
     if (!active || active.hidden || !flow.contains(active)) select(flow.querySelector("button:not([hidden])"));
-    const count = cuts.filter(c => c.on).length;
+    const [from, to] = film.part;
+    buttons.forEach((button, i) => button.classList.toggle("outside", clip.words[i].at + 0.05 < from || clip.words[i].at + 0.05 >= to));
+    for (const cut of cuts) groups.get(cut.id).button.classList.toggle("outside", cut.end <= from || cut.start >= to);
+    const count = cuts.filter(c => c.on && c.end > from && c.start < to).length;
     summary.textContent = count + (count === 1 ? " cut, " : " cuts, ") + clipTime(clip.original_seconds) + " becomes " + clipTime(film.seconds);
     tools.hidden = !cuts.length;
     hint.textContent = (cuts.length ? "Tap a cut to keep it or cut it again. " : "") + "Tap a word to fix its caption.";
@@ -612,7 +664,15 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     player = clipPlayer(base, clip.fps, time => shows.position(time));
     const shows = clipShows(clip, changes, preview, player, base, signal);
     root.append(player.node);
-    const transcript = clipTranscript(clip, changes, preview, player.pause, shows);
+    const part = clipPart(clip, changes, preview, player);
+    const transcript = clipTranscript(clip, changes, preview, player.pause, shows, part);
+    const high = sceneButton("Captions at the top", () => {
+      changes.place = (changes.place ?? clip.place) === "high" ? "low" : "high";
+      high.setAttribute("aria-checked", String(changes.place === "high"));
+      preview();
+    });
+    high.setAttribute("role", "switch");
+    high.setAttribute("aria-checked", String(clip.place === "high"));
     const menu = el("div", { class: "clip-styles", role: "group", "aria-label": "Style" });
     const about = el("p", { class: "muted" });
     const toggle = sceneButton("Captions", () => {
@@ -648,7 +708,9 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
 
     function display(film) {
       player.update(film);
+      part.update(film);
       shows.update(film);
+      high.hidden = !film.captions.length;
       transcript.update(film);
     }
     async function preview() {
@@ -663,9 +725,10 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       } catch (err) { if (!signal.aborted) message.textContent = err.message; }
     }
     display(clip);
-    details.append(el("section", { class: "clip-section" },
+    details.append(part.node, el("section", { class: "clip-section" },
       el("div", { class: "row" }, el("h2", { class: "title", text: "Style" }), clip.words.length ? toggle : null),
-      menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." })), shows.node, transcript.node);
+      menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." }),
+      el("div", { class: "row" }, high)), shows.node, transcript.node);
     if (editing && job.video) details.append(el("a", { class: "back", href: link, text: "Back to the video" }));
     save.className = "btn secondary";
     footer.append(sceneButton("Make the reel", () => submit(true), true));

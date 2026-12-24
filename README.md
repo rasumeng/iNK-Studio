@@ -38,7 +38,8 @@ winget install Gyan.FFmpeg
 
 **Edited reels** start from a video you recorded. In the app, open Create, Reels, Edit a video. The studio hears the words
 (this needs the `[voice]` install), works out what kind of video it is, and suggests a style and cuts. You can switch
-off any cut, correct the captions and try another style before it makes the reel. Your original is never changed. You can also show a card or your own picture for a few
+off any cut, correct the captions and try another style before it makes the reel. Your original is never changed. From a long
+talk you can keep everything, or one of the moments it suggests. You can also show a card or your own picture for a few
 seconds at any word; when you say a list ("First, … Second, …"), it suggests a card for each point.
 To search free pictures and clips too, make a free [Pixabay](https://pixabay.com/api/docs/) account and run `ink pixabay`
 once. It asks for your key and saves it in `config.json`. Only your search words go to Pixabay.

@@ -13,6 +13,7 @@
     overflow-wrap: anywhere; color: #fff; font: 700 58px/1.25 "Segoe UI", system-ui, sans-serif;
     paint-order: stroke fill; -webkit-text-stroke: 10px rgb(0 0 0 / 0.75); text-shadow: 0 4px 18px rgb(0 0 0 / 0.5);
   }
+  .caption.high { top: 270px; bottom: auto; }  /* for a face low in the picture */
   .punchy { font-size: 104px; line-height: 1.08; font-weight: 800; -webkit-text-stroke-width: 16px; }
   .punchy .now { color: #FFD84D; }
   /* A picture sits under the captions, a card over them. */
@@ -43,15 +44,28 @@
 </div>
 <script>
   // Text is only ever set with textContent. now is the word being said, or -1 for none.
-  function setCaption(style, words, now) {
+  function setCaption(style, words, now, place) {
     const caption = document.getElementById("caption");
-    caption.className = "caption " + style;
+    caption.className = `caption ${style} ${place}`;
     caption.replaceChildren(...words.flatMap((word, i) => {
       const span = document.createElement("span");
       span.textContent = word;
       if (i === now) span.className = "now";
       return i ? [" ", span] : [span];
     }));
+  }
+  // The top and bottom of the space all these captions need, as even numbers inside the frame. Leaves no caption on screen.
+  function captionSpan(style, lines, place) {
+    const caption = document.getElementById("caption");
+    let top = 1920, bottom = 0;
+    for (const words of lines) {
+      setCaption(style, words, -1, place);
+      const box = caption.getBoundingClientRect();
+      top = Math.min(top, box.top);
+      bottom = Math.max(bottom, box.bottom);
+    }
+    setCaption("", [], -1, "");
+    return [Math.max(0, Math.floor(top / 2) * 2 - 40), Math.min(1920, Math.ceil(bottom / 2) * 2 + 40)];
   }
   // show is one of plan()'s shows, or null for none; url is where its picture is. False if the picture can't be opened.
   async function setShow(style, show, url) {

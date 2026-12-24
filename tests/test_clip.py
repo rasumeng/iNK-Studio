@@ -26,6 +26,36 @@ def test_cuts_are_pauses_fillers_and_restarts_but_not_meant_repeats():
     assert {c["id"] for c in clip.find_cuts(HEARD, 12.0, "story")} <= {c["id"] for c in cuts}
 
 
+def test_only_the_chosen_part_is_in_the_video():
+    card = {"kind": "card", "text": "Hi", "mark": "", "seconds": 1}
+    choices = clip.clean_choices({}, {"part": [3.9, 6.9], "shows": [{**card, "at": 1}, {**card, "at": 6.2}]}, HEARD)
+    film = clip.plan(HEARD, choices)
+    assert [w for c in film["captions"] for w in c["words"]] == ["Plant", "them", "deep."]
+    assert film["part"] == [5.6, 6.9] and film["seconds"] < 1.4 and [s["at"] for s in film["shows"]] == [6.2]
+    assert clip.transcript(HEARD, choices) == "Plant them deep."
+    whole = clip.clean_choices(choices, {"part": None}, HEARD)
+    assert clip.plan(HEARD, whole)["part"] == [0, 12.0]
+
+
+def test_moments_are_whole_sentences_of_a_watchable_length():
+    words = [[w, i * 1.0] for i, w in enumerate(["a", "b", "c", "d."] * 50)]  # 50 sentences of 4 seconds
+    assert clip.moments([(5, 11), (10, 14), (20, 20), (30, 49), (60, 70), (4, 2)], words, 200.0) == [
+        [19.9, 47.9], [79.9, 95.9], [119.9, 200.0]]
+
+
+def test_a_long_video_gets_moments_from_the_model(studio, root, tmp_path, monkeypatch):
+    long = [[w, i * 1.0] for i, w in enumerate(["a", "b", "c", "d."] * 50)]
+    monkeypatch.setattr(clip, "make_base", lambda s, o: o.write_bytes(b"x") and {"seconds": 200.0, "sound": True})
+    monkeypatch.setattr(clip, "hear", lambda base, info: {"words": long, "quiet": []})
+    monkeypatch.setattr(llm, "_chat", lambda *a, **k: '{"moments": [{"about": "x", "first": 6, "last": 12}]}')
+    (tmp_path / "v").write_bytes(b"a video")
+    job = jobs.create_clip(root, tmp_path / "v", "Long", "m")
+    jobs.run_job(job, cfg())
+    assert jobs.clip_heard(job)["moments"] == [[19.9, 47.9]]
+    monkeypatch.setattr(llm, "_chat", lambda *a, **k: "not json")
+    assert llm.video_moments(["Hello."] * 9, "m") == []
+
+
 def test_a_word_said_twice_on_purpose_stays():
     said = "I know you, you know me. How calm do you have to be to be happy? And and I went."
     heard = {"words": [[w, i * 0.4] for i, w in enumerate(said.split())], "quiet": []}
@@ -60,7 +90,8 @@ def test_the_style_fits_the_video():
 
 
 @pytest.mark.parametrize("bad", [{"style": "loud"}, {"keep": "all"}, {"words": {"99": "x"}}, {"words": {"0": 5}},
-                                 {"captions": "yes"}, {"speed": 2}])
+                                 {"captions": "yes"}, {"speed": 2}, {"part": [5, 3]}, {"part": [0, 99]}, {"part": [0]},
+                                 {"place": "left"}])
 def test_bad_choices_are_refused(bad):
     with pytest.raises(ValueError):
         clip.clean_choices({}, bad, HEARD)
@@ -249,7 +280,7 @@ def test_a_real_edit_is_cut_to_the_frame_and_carries_no_metadata(tmp_path, monke
 
 CDN = "https://cdn.pixabay.com/"
 FOUND = {"totalHits": 30, "hits": [
-    {"id": 7, "pageURL": "https://pixabay.com/photos/x-7/", "tags": "rain", "largeImageURL": CDN + "7.png",
+    {"id": 7, "pageURL": "https://pixabay.com/photos/x-7/", "tags": "rain", "largeImageURL": "https://pixabay.com/get/7.png",
      "webformatURL": CDN + "7_640.png"},
     {"id": 8, "pageURL": "p", "tags": "", "largeImageURL": "https://elsewhere.test/8.png", "webformatURL": CDN + "8.png"}]}
 
@@ -313,8 +344,35 @@ def test_a_refused_key_is_not_saved_or_shown(pixabay, monkeypatch, tmp_path, cap
     assert json.loads((tmp_path / "config.json").read_text()) == {"signature": "x", "pixabay_key": "s3cret"}
 
 
+@pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg is not installed")
+def test_a_long_talk_with_hundreds_of_cuts_can_be_made(tmp_path):
+    base = tmp_path / "base.mp4"
+    clip._ffmpeg("-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:duration=40", "-c:v", "libx264", "-preset",
+                 "ultrafast", "-g", 30, base)
+    parts = [(i * 4, i * 4 + 1) for i in range(300)]
+    film = {"style": "punchy", "zoom": True, "parts": parts, "captions": [], "shows": [], "seconds": 10.0, "place": "low"}
+    clip.render(base, film, False, tmp_path / "slides")
+    seen = clip._ffmpeg("-i", tmp_path / "slides" / "reel.mp4", "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-")
+    assert len(seen) == 300
+
+
 def test_only_real_videos_are_opened(tmp_path):
     playlist = tmp_path / "video"
     playlist.write_text("ffconcat version 1.0\nfile C:/secret.mp4\n")
     with pytest.raises(ValueError, match="not a video"):
         clip.probe(playlist)
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg is not installed")
+def test_a_part_from_the_middle_starts_on_its_own_first_frame(tmp_path):
+    pytest.importorskip("numpy")
+    base = tmp_path / "base.mp4"  # frame n is as bright as n, so the picture says which frame it is
+    clip._ffmpeg("-f", "lavfi", "-i", "color=black:size=1080x1920:rate=30:duration=6", "-vf",
+                 "geq=lum='16+N':cb=128:cr=128", "-c:v", "libx264", "-preset", "ultrafast", "-crf", 5, "-g", 30, *clip.CLEAN, base)
+    film = clip.plan({"words": [], "quiet": [], "style": "clean", "seconds": 6.0}, {"part": [2.5, 4.5]})
+    assert film["parts"] == [(75, 135)]
+    clip.render(base, film, False, tmp_path / "slides")
+    light = clip._ffmpeg("-i", tmp_path / "slides" / "reel.mp4", "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-")
+    assert len(light) == 60
+    seen = clip._ffmpeg("-i", base, "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-")
+    assert abs(light[0] - seen[75]) <= 1 and abs(light[-1] - seen[134]) <= 1 and seen[134] - seen[75] > 50
