@@ -38,7 +38,8 @@ winget install Gyan.FFmpeg
 
 **Edited reels** start from a video you recorded. In the app, open Create, Reels, Edit a video. The studio hears the words
 (this needs the `[voice]` install), works out what kind of video it is, and suggests a style and cuts. You can switch
-off any cut, correct the captions and try another style before it makes the reel. Your original is never changed.
+off any cut, correct the captions and try another style before it makes the reel. Your original is never changed. You can also show a card or your own picture for a few
+seconds at any word; when you say a list ("First, … Second, …"), it suggests a card for each point.
 
 **Generated reels** put your words over moving pictures drawn by code: rain, stars, a sunrise, bright type, a paper map or
 a soft drift. Say what it should feel like, and the model (or simple rules) plans a picture and a movement for each line.

@@ -710,6 +710,15 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 .clip-correction { color: var(--ink); background: var(--bg); border: none; border-radius: 16px; padding: 22px; width: min(90%, 380px); }
 .clip-correction::backdrop { background: #0007; }
 .clip-correction .btn { flex: 1; }
+.clip-shows .chip, .clip-correction .chip, .clip-correction input { min-height: 44px; padding-inline: 10px; }
+.clip-correction input[type=file] { width: 100%; min-width: 0; font: 15px var(--sans); padding: 0; }
+.clip-correction input::file-selector-button { min-height: 44px; }
+.clip-show-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.clip-show-row > :first-child:not(b), .clip-show-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.clip-show-row b { color: var(--accent); font: 28px var(--serif); min-width: 1em; }
+.clip-jump { min-height: 44px; text-align: left; background: transparent; border: none; padding: 0; cursor: pointer; }
+.clip-jump img { width: 44px; height: 56px; object-fit: cover; border-radius: 5px; }
+.clip-jump small { display: block; color: var(--muted); font: 13px var(--sans); }
 .clip-actions { display: flex; flex-wrap: wrap; order: 1; }
 .clip-actions:has(> p:empty + [hidden]:last-child) { display: none; }
 .clip-actions p { width: 100%; }
