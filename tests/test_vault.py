@@ -30,6 +30,9 @@ def test_add_copies_an_approved_job(fakes, root, tmp_path):
     assert not list((tmp_path / "vault").glob("*.partial"))
     index = vault.list_items(tmp_path / "vault")
     assert [i["id"] for i in index] == [folder.name] and index[0]["cover"] == "01.png"
+    listed = tmp_path / "vault" / vault.INDEX
+    listed.write_text(json.dumps([{k: v for k, v in index[0].items() if k != "source_job"}]), encoding="utf-8")
+    assert vault.list_items(tmp_path / "vault")[0]["source_job"] == job.name  # an older index is made again
 
 
 def test_add_refuses_unapproved_or_stale_jobs(fakes, root):
