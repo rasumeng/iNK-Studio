@@ -32,8 +32,22 @@ function wordFormats() {
   ];
 }
 
+const WORDS_DRAFT = "ink-words-draft";
+
+function useWords(text, style = "btn secondary") {
+  if (typeof text !== "string" || !text.trim()) return null;
+  return el("button", { type: "button", class: style, text: "Use these words", onclick() {
+    const draft = readDraft(WORDS_DRAFT);
+    if (draft.text !== text) {
+      if ((draft.text || draft.title) && !confirm("Replace your draft in Words?")) return;
+      sessionStorage.setItem(WORDS_DRAFT, JSON.stringify({ text }));
+    }
+    location.hash = "#/words";
+  } });
+}
+
 function wordsScreen() {
-  const key = "ink-words-draft", draft = readDraft(key);
+  const key = WORDS_DRAFT, draft = readDraft(key);
   const text = el("textarea", { class: "poem", rows: 5, placeholder: "Write or paste your text here" });
   text.value = draft.text || "";
   const title = el("input", { class: "text", maxlength: 80, value: draft.title || "", placeholder: "Use the first line" });

@@ -383,16 +383,24 @@ async function libraryScreen(refresh) {
     el("h1", { class: "prompt" }, "Your ", el("em", {}, "library")), controls, list)];
 }
 
+// The end of a draft's own screen, away from the buttons used every time.
 function deleteDraft(job) {
+  const done = job.state === "ready" || job.state === "approved";
+  const writing = job.content_type === CLIP ? clipWriting(job.clip)
+    : job.own_text && job.slide_texts?.length ? job.slide_texts.join("\n\n") : job.writing;
   const problem = el("div", { role: "alert" });
   const cancel = el("button", { class: "chip", text: "Cancel", onclick: () => dialog.close() });
   const remove = el("button", { class: "btn", text: "Delete", onclick: async () => {
     cancel.disabled = remove.disabled = true;
     problem.textContent = "";
+    // The laptop cannot delete a video that this page is still reading.
+    const videos = [...view.querySelectorAll("video[src]")].map(video => [video, video.src]);
+    for (const [video] of videos) { video.removeAttribute("src"); video.load(); }
     try {
       await api("/api/jobs/" + enc(job.slug), { method: "DELETE" });
     } catch (err) {
       problem.textContent = err.message;
+      for (const [video, src] of videos) video.src = src;
       cancel.disabled = remove.disabled = false;
       cancel.focus();
       return;
@@ -411,7 +419,7 @@ function deleteDraft(job) {
       el("div", { text: "This deletes " + job.title + " and any unsaved edits. Anything in the vault stays." +
         (job.content_type === CLIP && !job.from ? " Any clips you made stay too." : "") }),
       problem, el("div", { class: "btns" }, cancel, remove)));
-  return el("footer", { class: "draft-end" },
+  return el("footer", { class: "draft-end" }, done && useWords(writing, "back"),
     el("button", { class: "back", text: "Delete", onclick: () => dialog.showModal() }), dialog);
 }
 
@@ -1084,7 +1092,7 @@ async function jobScreen(slug, refresh, page) {
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
   const nodes = await jobContent(job, page);
-  return [...nodes, deleteDraft(job)];
+  return job.clip?.only_clips && page === "whole" ? nodes : [...nodes, deleteDraft(job)];
 }
 
 function jobContent(job, page) {
@@ -1567,6 +1575,7 @@ async function itemScreen(id) {
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
     copyButton(item.caption),
+    useWords(item.text),
     songsList(item.songs),
     el("button", {
       class: "btn secondary", type: "button", text: item.posted ? "Mark as not posted" : "Mark as posted",

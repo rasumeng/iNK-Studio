@@ -672,7 +672,11 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 .live-panel :focus-visible, .video-source :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
 .clip-player { background: var(--chip); padding: 14px; border-radius: var(--radius); }
 .clip-player .scene-frame { width: min(100%, 20svh); border-radius: 6px; box-shadow: 0 4px 14px #0002; }
-.clip-player video { width: 100%; height: 100%; transform-origin: 50% 30%; }
+.clip-player video { width: 100%; height: 100%; transform-origin: center; }
+.clip-player input { min-width: 44px; min-height: 44px; }
+.clip-player > .muted { font-size: 13px; margin-top: 6px; }
+.clip-section > [role=switch] { justify-content: space-between; text-align: left; }
+.clip-section [role=switch]::after { flex-shrink: 0; }
 .clip-player .row { margin-top: 10px; gap: 8px; }
 .clip-player button { width: 68px; padding: 0; }
 .clip-details, .clip-section { grid-template-columns: minmax(0, 1fr); }
