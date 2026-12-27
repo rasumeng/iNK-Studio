@@ -9,17 +9,18 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, clip, extras, llm, look, poem, reel, render, scene, speak, voice
+from ink import card, clip, extras, llm, look, moments, poem, reel, render, scene, speak, voice
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
 DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": "", "pixabay_key": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last
-CLIP_STAGES = ["listen", "look", "analysis", "caption", "songs", "slides"]
+CLIP_STAGES = ["listen", "look", "finds", "analysis", "caption", "songs", "slides"]
 OUTPUTS = {
     "listen": "heard.json",
     "look": "look.json",
+    "finds": "finds.json",
     "analysis": "analysis.json",
     "storyboard": "storyboard.json",
     "plan": "plan.json",
@@ -44,6 +45,7 @@ RECORDING = "voice.wav"
 SOURCE, BASE = "source.video", "base.mp4"  # what the author uploaded, and the same video made vertical and plain
 PAPERS = ("ivory", "midnight")  # what the author can switch any post to while editing
 MAX_CARD = 400
+MAX_CLIPS = 20  # made in one go
 
 
 def load_config():
@@ -223,9 +225,124 @@ def create_clip(root, video, title, model, account=None):
     replace(video, job / SOURCE)
     _write(job / "original.txt", "")  # the words come from the video
     _save(job, {"title": title, "number": 0, "model": model, "fixes": {}, "content_type": CLIP, "template": "ivory",
-                "source": digest, "clip": {}, "approved": False, "done": {}, "written": {},
+                "source": digest, "clip": {}, "clipping": True, "approved": False, "done": {}, "written": {},
                 **({"account": account} if account else {})})
     return job
+
+
+def find_clips(job):
+    """Look for clips in a video from before the studio did so by itself. The next run finds them."""
+    data = read_job(job)
+    if not _is_clip(data) or data.get("from"):
+        raise ValueError("clips are found in a whole recording")
+    data["clipping"] = True
+    _save(job, data)
+
+
+def _part_key(part):
+    return f"{part[0]:.2f}-{part[1]:.2f}"
+
+
+def pick_clip(job, part, pick):
+    """Remember that the author keeps or skips a clip (None: undecided again). It stays on the laptop."""
+    if pick not in ("keep", "skip", None):
+        raise ValueError("a clip is kept or skipped")
+    data = read_job(job)
+    if _part_key(part) not in [_part_key(c["part"]) for c in clips(job)]:
+        raise ValueError("there is no such clip")
+    picks = {**data.get("picks", {}), _part_key(part): pick}
+    data["picks"] = {k: v for k, v in picks.items() if v}
+    _save(job, data)
+
+
+def clips(job):
+    """The clips of a recording, best first, then the author's own: [{"part", "why", "pick", "job"}].
+
+    job is the folder of a clip the author has made or opened, or None."""
+    job = Path(job)
+    data = read_job(job)
+    found = _read_json(job, "finds.json")["clips"] if data.get("clipping") and (job / "finds.json").exists() else []
+    rows = [{"part": [c["start"], c["end"]], "why": c.get("why", "")} for c in found]
+    opened = {_part_key(c["part"]): c for c in data.get("clips", []) if (job.parent / c["job"] / "job.json").is_file()}
+    known = {_part_key(r["part"]) for r in rows}
+    rows += [{"part": c["part"], "why": ""} for key, c in opened.items() if key not in known]
+    return [{**r, "pick": data.get("picks", {}).get(_part_key(r["part"])),
+             "job": opened.get(_part_key(r["part"]), {}).get("job")} for r in rows]
+
+
+def make_clips(job, parts, make=True):
+    """A post of its own for each part of a recording, with the recording's style and corrected words. Returns the folders.
+
+    A clip is a normal edited video that starts from what was already heard. With make, the next run draws it."""
+    job = Path(job)
+    data = read_job(job)
+    if not _is_clip(data) or data.get("from"):
+        raise ValueError("clips are made from a whole recording")
+    if not (job / "heard.json").exists() or not (job / "look.json").exists():
+        raise ValueError("this video has not been listened to yet")
+    if not parts or len(parts) > MAX_CLIPS:
+        raise ValueError(f"choose 1 to {MAX_CLIPS} clips")
+    heard = clip_heard(job)
+    choices = [clip.clean_choices(data["clip"], {"part": part}, heard) for part in parts]  # all are checked first
+    if any(c["part"] is None for c in choices):
+        raise ValueError("a clip starts and ends somewhere in the video")
+    opened = {_part_key(c["part"]): c["job"] for c in clips(job) if c["job"]}
+    out = []
+    for chosen in choices:
+        key = _part_key(chosen["part"])
+        if key not in opened:
+            opened[key] = _new_clip(job, data, heard, chosen).name
+            data.setdefault("clips", []).append({"job": opened[key], "part": chosen["part"]})
+            _save(job, data)
+        folder = job.parent / opened[key]
+        if make and not (folder / "slides" / "reel.mp4").exists():
+            make_video(folder)
+        if folder not in out:
+            out.append(folder)
+    return out
+
+
+def _new_clip(job, data, heard, chosen):
+    start, end = chosen["part"]
+    if chosen.get("shows"):
+        chosen["shows"] = [s for s in chosen["shows"] if start <= s["at"] < end]
+    said = [w for w in clip.transcript(heard, chosen).split()]
+    while said and clip._plain(said[0]) in clip.FILLERS:
+        said.pop(0)
+    title = ""
+    for word in said:  # its own opening words, up to the end of the first sentence
+        if len(title) + len(word) >= 60:
+            break
+        title = f"{title} {word}".strip()
+        if word[-1:] in tuple(".?!"):
+            break
+    title = title.rstrip(".,;:") or data["title"]
+    slug, n = _slug(title) + "-clip", 1
+    folder = job.parent / slug
+    while folder.exists():
+        n += 1
+        folder = job.parent / f"{slug}-{n}"
+    folder.mkdir()
+    names = [SOURCE, BASE, "heard.json", "look.json", "original.txt"]
+    if chosen.get("shows") and (job / "pictures").is_dir():
+        (folder / "pictures").mkdir()
+        names += [f"pictures/{p.name}" for p in (job / "pictures").iterdir() if p.is_file()]
+    for name in names:
+        _share(job / name, folder / name)
+    _save(folder, {"title": title, "number": 0, "model": data["model"], "fixes": {}, "content_type": CLIP,
+                   "template": "ivory", "source": data["source"], "clip": chosen, "from": job.name, "approved": False,
+                   "done": {k: v for k, v in data["done"].items() if k in ("listen", "look")},
+                   "written": {k: v for k, v in data["written"].items() if k in ("heard.json", "look.json")},
+                   **({"account": data["account"]} if data.get("account") else {})})
+    return folder
+
+
+def _share(file, other):
+    """The same file in a second folder, without using the space twice. Files here are replaced, never written into."""
+    try:
+        os.link(file, other)
+    except OSError:  # another drive, or a disk that cannot
+        shutil.copyfile(file, other)
 
 
 def add_picture(job, data, moving=False, source=""):
@@ -322,6 +439,9 @@ def _shape_ok(name, obj):
         return isinstance(obj.get("words"), list) and isinstance(obj.get("quiet"), list) and "seconds" in obj
     if name == "look.json":
         return obj.get("style") in list(clip.STYLES) and isinstance(obj.get("why"), str)
+    if name == "finds.json":
+        return isinstance(obj.get("clips"), list) and all(
+            isinstance(c, dict) and all(type(c.get(k)) in (int, float) for k in ("start", "end")) for c in obj["clips"])
     if name == "voice.json":
         return isinstance(obj.get("starts"), list)
     if name == "analysis.json":
@@ -383,7 +503,10 @@ def has_plan(data):
 
 
 def _stages(data):
-    return CLIP_STAGES if _is_clip(data) else SCENE_STAGES if _is_scene(data) else STAGES
+    if _is_clip(data):
+        # Videos from before clips look for them only once the author asks, so finished ones stay approved.
+        return [s for s in CLIP_STAGES if s != "finds" or data.get("clipping")]
+    return SCENE_STAGES if _is_scene(data) else STAGES
 
 
 def is_reel(job):
@@ -457,6 +580,7 @@ def _clip_hashes(job, data, config):
     return {
         "listen": _json_hash({"source": data["source"], "ears": 2}),  # a new number listens again to videos heard before
         "look": _json_hash({"source": data["source"]}) if listened else None,
+        "finds": _json_hash({"words": heard["words"]}) if heard else None,
         "analysis": _json_hash({"text": clip.transcript(heard, data["clip"])}) if heard else None,
         "caption": _json_hash({"title": data["title"], "signature": config.get("signature", ""), **_set(data, "caption"),
                                "line": [data["model"], analysis["text"]] if _asks_line(data) else None}) if analysis else None,
@@ -519,6 +643,8 @@ def _retry(job, data, stage):
         return False  # new breaks would no longer line up with the slides the author retyped or arranged
     if stage == "look" and (data.get("make") or data.get("clip")):
         return False  # the author has started editing in the suggested style
+    if stage == "finds" and (data.get("picks") or data.get("clips")):
+        return False  # the author has been through these
     if stage == "voice" and (data.get("make") or (Path(job) / "slides" / "reel.mp4").exists()):
         return False  # a finished video keeps the voice it was made with
     if stage == "plan" and (data.get("make") or data.get("scene", {}).get("lines")):
@@ -567,7 +693,8 @@ def _done(job, data, ran, stage, digest, out=None, retry=False):
         record["out"] = out
     if retry:
         record["retry"] = True
-    if not retry or data["done"].get(stage) != record:  # failing again the same way changed nothing
+    # Finding clips leaves the video itself as it was.
+    if stage != "finds" and (not retry or data["done"].get(stage) != record):  # failing again the same way changed nothing
         data["approved"] = False
     data["done"][stage] = record
     _save(job, data)
@@ -580,7 +707,7 @@ def run_job(job, config, on_stage=None):
     job = Path(job)
     sig = config.get("signature", "")
     sig_img = _signature_image(config)
-    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json", "heard.json", "look.json"):
+    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json", "heard.json", "look.json", "finds.json"):
         if (job / name).exists():
             _read_json(job, name)  # hand edits are checked before anything is written
     data = read_job(job)
@@ -602,13 +729,12 @@ def run_job(job, config, on_stage=None):
             heard = _read_json(job, "heard.json")
             kind = data["model"] and llm.video_kind(clip.contact_sheet(job / SOURCE, heard["seconds"]), data["model"])
             style, why = clip.suggest(kind, heard["words"], heard["seconds"])
-            words, picks = heard["words"], []
-            if data["model"] and heard["seconds"] > clip.LONG:
-                picks = llm.video_moments([" ".join(w for w, _ in words[a:b + 1]) for a, b in clip.sentences(words)],
-                                          data["model"])
-            out = _put(job, data, "look.json", _dump({"kind": kind or "", "style": style, "why": why,
-                                                      "moments": clip.moments(picks, words, heard["seconds"])}))
+            out = _put(job, data, "look.json", _dump({"kind": kind or "", "style": style, "why": why}))
             _done(job, data, ran, stage, digest, out, retry=bool(data["model"]) and not kind)
+        elif stage == "finds":
+            heard = _read_json(job, "heard.json")
+            found, failed = moments.find(heard["words"], heard["seconds"], data["model"])
+            _done(job, data, ran, stage, digest, _put(job, data, "finds.json", _dump({"clips": found})), retry=failed)
         elif stage == "analysis" and _is_clip(data):
             text = clip.transcript(clip_heard(job), data["clip"])  # as spoken: no spelling is changed in it
             out = _put(job, data, "analysis.json", _dump({

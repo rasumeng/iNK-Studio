@@ -74,19 +74,6 @@ def test_moments_are_whole_sentences_of_a_watchable_length():
         [19.9, 47.9], [79.9, 95.9], [119.9, 200.0]]
 
 
-def test_a_long_video_gets_moments_from_the_model(studio, root, tmp_path, monkeypatch):
-    long = [[w, i * 1.0] for i, w in enumerate(["a", "b", "c", "d."] * 50)]
-    monkeypatch.setattr(clip, "make_base", lambda s, o: o.write_bytes(b"x") and {"seconds": 200.0, "sound": True})
-    monkeypatch.setattr(clip, "hear", lambda base, info: {"words": long, "quiet": []})
-    monkeypatch.setattr(llm, "_chat", lambda *a, **k: '{"moments": [{"about": "x", "first": 6, "last": 12}]}')
-    (tmp_path / "v").write_bytes(b"a video")
-    job = jobs.create_clip(root, tmp_path / "v", "Long", "m")
-    jobs.run_job(job, cfg())
-    assert jobs.clip_heard(job)["moments"] == [[19.9, 47.9]]
-    monkeypatch.setattr(llm, "_chat", lambda *a, **k: "not json")
-    assert llm.video_moments(["Hello."] * 9, "m") == []
-
-
 def test_a_word_said_twice_on_purpose_stays():
     said = "I know you, you know me. How calm do you have to be to be happy? And and I went."
     heard = {"words": [[w, i * 0.4] for i, w in enumerate(said.split())], "quiet": []}
