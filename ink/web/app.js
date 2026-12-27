@@ -1660,9 +1660,9 @@ async function render(keepScroll) {
     else if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
     else if (name === "words") nodes = wordsScreen();
     else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
-    else if (name === "live") nodes = header("Live recording is coming soon.", "#/home");
+    else if (name === "live") nodes = liveScreen();
     else if (name === "compose") nodes = compositionScreen(false);
-    else if (name === "video" || (name === "reel" && id === "edit")) nodes = clipUpload();
+    else if (name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen();
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "settings" || name === "profile") nodes = await profileScreen();
@@ -1700,7 +1700,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   connectEvents();
   // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
-  if (!/^(compose|card|reel|account|words|video)/.test(route)) render(true);
+  if (!/^(compose|card|reel|account|words|video|live)/.test(route)) render(true);
 });
 
 applyTheme();

@@ -653,6 +653,30 @@ main:has(.review) { max-width: none; margin-top: 8px; }
   border: 1px solid var(--accent); border-radius: 12px; color: var(--accent); cursor: pointer;
 }
 .clip-upload .btn, .clip-correction .btn { background: var(--accent); color: var(--bg); }
+.video-source { overflow-wrap: anywhere; }
+.video-choice { width: 100%; text-align: left; cursor: pointer; gap: 4px; font: 16px var(--sans); }
+.video-choice strong { max-width: 100%; }
+.video-choice:hover, .video-choice:focus-visible { border-color: var(--accent); background: var(--accent-bg); }
+.clip-upload { padding: 20px; border-radius: var(--radius); background: var(--chip); }
+.clip-upload label:has(input[type=file]) { font: 500 26px var(--serif); color: var(--ink); text-transform: none; letter-spacing: normal; }
+.video-source p, .live-panel p, .live-panel ol { margin: 0; }
+.video-source p:empty, .live-panel [hidden], .live-panel p:empty, .live-panel ol:empty { display: none; }
+.video-source [role=alert], .live-panel [role=alert] { color: var(--accent); }
+.live-panel { text-align: center; }
+.live-panel h2, .video-source h2 { margin: 0; font: 500 26px/1.2 var(--serif); }
+.live-clock { font: 500 52px/1 var(--serif); font-variant-numeric: tabular-nums; }
+.live-panel .live-mark {
+  justify-self: center; width: clamp(200px, 62vw, 268px); aspect-ratio: 1; border-radius: 50%;
+  background: var(--accent); color: var(--bg); font: 600 32px/1.05 var(--serif);
+  padding: 0 40px; text-wrap: balance; touch-action: manipulation;
+}
+.live-mark:active, .live-mark:disabled { background: var(--ink); opacity: 1; }
+.live-panel [role=status] { min-height: 24px; color: var(--accent); }
+.live-panel [role=status]:empty { display: block; }
+.live-panel ol { list-style: none; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.live-panel li { padding: 6px 12px; background: var(--chip); border-radius: 20px; }
+.live-panel section { border-block: 1px solid var(--line); padding: 24px 0; }
+.live-panel :focus-visible, .video-source :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
 .clip-player { background: var(--chip); padding: 14px; border-radius: var(--radius); }
 .clip-player .scene-frame { width: min(100%, 20svh); border-radius: 6px; box-shadow: 0 4px 14px #0002; }
 .clip-player video { width: 100%; height: 100%; transform-origin: 50% 30%; }
