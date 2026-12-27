@@ -12,10 +12,10 @@ function feelField(value) {
 
 function reelEntry(id) {
   if (id !== "generate") {
-    const door = (path, name, description, art) => el("a", { class: "card", href: "#/reel/" + path },
+    const door = (path, name, description, art) => el("a", { class: "card", href: path === "edit" ? "#/video" : "#/reel/" + path },
       el("span", { class: "door-art " + art, "aria-hidden": "true", text: art === "paper" ? "Aa" : "" }),
       el("strong", { class: "title", text: name }), el("span", { class: "muted", text: description }));
-    return [...header("Reels", "#/new"), el("div", { class: "scene-grid" },
+    return [...header("Reels", "#/home"), el("div", { class: "scene-grid" },
       door("generate", "Generate", "Your words over moving pictures drawn by code", "night"),
       door("text", "Plain text", "One line at a time on paper", "paper"),
       door("edit", "Edit a video", "Cuts, captions and styles for a video you recorded", "recorded"))];

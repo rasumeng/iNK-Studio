@@ -59,7 +59,7 @@ function clipUpload() {
     xhr.send(video);
   }
   form.dispose = () => { life.abort(); request?.abort(); };
-  return [...header("Edit a video", "#/reel"), form];
+  return [...header("Edit a video", route === "video" ? "#/home" : "#/reel"), form];
 }
 
 function clipTime(seconds) {

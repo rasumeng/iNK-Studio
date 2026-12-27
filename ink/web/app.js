@@ -248,7 +248,7 @@ function connectEvents() {
   events.onerror = () => setOnline(false, "Reconnecting…");
   events.onmessage = () => {
     // Redraw screens that show progress; never the compose box, so typing is not lost.
-    if (/^(home|projects|job)/.test(route)) {
+    if (/^(home|new|projects|library|making|job)/.test(route)) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => render(true), 250);
     }
@@ -274,106 +274,6 @@ function changed(key, data, refresh) {
   if (refresh && lastData[key] === text) throw new Unchanged();
   lastData[key] = text;
 }
-
-function formatChooser() {
-  return [
-    el("h1", { class: "prompt" }, "What are you ", el("em", {}, "making?")),
-    el("div", { class: "formats" }, ["Single image", "Carousel", "Photo dump", "Reel"].map(name => {
-      const href = name === "Reel" ? "#/reel" : name === "Carousel" ? "#/compose" : name === "Single image" ? "#/templates/single" : null;
-      return el(href ? "a" : "div", {
-        class: "format", href, "aria-disabled": href ? null : "true",
-      }, el("div", { class: "art" }),
-        el("div", { class: "format-label" }, name,
-          href ? el("span", { "aria-hidden": "true", text: "↗" })
-            : el("span", { class: "later", text: "Coming soon" })));
-    })),
-  ];
-}
-
-// Samples are fictional posts exported by the same renderers as finished work.
-const TEMPLATES = [
-  ...PAPERS.map(([id, name]) => ({
-    id, name, format: "single", label: "Single image",
-    description: id === "ivory" ? "Dark type on warm, textured paper." : "Warm white type on charcoal paper.",
-    samples: [[id, "I left the window open for the sound of rain."]],
-  })),
-  {
-    id: "carousel", name: "Ivory", format: "carousel", label: "Carousel",
-    description: "A title page followed by numbered slides on warm ivory paper.",
-    samples: [
-      ["carousel-0", "The quiet hour"],
-      ["carousel-1", "Before the city wakes, the bakery lights up."],
-      ["carousel-2", "A little square of gold at the end of the street."],
-    ],
-  },
-];
-
-function sampleImage([file, text]) {
-  return el("img", { src: `/static/sample-${file}.jpg`, alt: text, width: 1080, height: 1350 });
-}
-
-function templatesScreen(filter, id) {
-  const filters = [["all", "All"], ["single", "Single image"], ["carousel", "Carousel"]];
-  if (!filters.some(([key]) => key === filter)) filter = "all";
-  const matches = TEMPLATES.filter(t => filter === "all" || t.format === filter);
-  const selected = matches.find(t => t.id === id);
-  if (selected) return templateDetail(selected, filter);
-  return [
-    el("h1", { class: "prompt" }, "Choose a ", el("em", {}, "template")),
-    el("nav", { class: "chips template-filters", "aria-label": "Filter by format" },
-      filters.map(([key, label]) => el("a", {
-        class: "chip", href: `#/templates/${key}`, text: label,
-        "aria-current": key === filter ? "true" : null,
-      }))),
-    el("div", { class: "template-grid" }, matches.map(t =>
-      el("a", { class: "template-tile", href: `#/templates/${filter}/${t.id}`,
-        "aria-label": `Preview ${t.name} · ${t.label}` },
-        el("div", { class: "paper-stage", "aria-hidden": "true" }, sampleImage(t.samples[0])),
-        el("div", { class: "row" }, el("strong", { text: t.name }), el("span", { text: "↗" })),
-        el("span", { class: "small", text: t.label })))),
-  ];
-}
-
-function templateDetail(template, filter) {
-  const { name, label, samples, format, id } = template;
-  const track = el("div", { class: "sample-track" }, samples.map(sampleImage));
-  const counter = el("span", { role: "status" });
-  const index = () => Math.round(track.scrollLeft / track.clientWidth) || 0;
-  const arrow = (step, text, title) => el("button", {
-    class: "icon-btn", type: "button", text, "aria-label": title,
-    onclick: () => { track.scrollLeft = (index() + step) * track.clientWidth; },
-  });
-  const prev = arrow(-1, "←", "Previous slide");
-  const next = arrow(1, "→", "Next slide");
-  function update() {
-    const i = index();
-    counter.textContent = `${i + 1} / ${samples.length}`;
-    prev.disabled = i === 0;
-    next.disabled = i === samples.length - 1;
-  }
-  track.addEventListener("scroll", update);
-  update();
-  const use = el("a", {
-    class: "btn use-template", text: "Use template →",
-    href: format === "single" ? "#/card" : "#/compose",
-    onclick: () => {
-      if (format === "single") {
-        sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ ...readDraft(CARD_DRAFT), template: id }));
-      }
-    },
-  });
-  return [
-    el("a", { class: "back", href: `#/templates/${filter}`, text: "← Templates" }),
-    el("section", { class: "template-detail" },
-      el("div", { class: "sample-stage" }, track,
-        samples.length > 1 && el("div", { class: "sample-controls" }, prev, counter, next)),
-      el("div", { class: "template-info" },
-        el("span", { class: "small", text: `${label} · 4:5` }),
-        el("h1", { class: "prompt", text: name }),
-        el("p", { text: template.description }), use)),
-  ];
-}
-
 
 function projectCard(project) {
   const saved = !!project.id;
@@ -402,19 +302,21 @@ function projectCard(project) {
       busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
 
-async function homeScreen(refresh, all = false) {
+// Seconds: a draft says when it last changed, a vault item when it was approved.
+const madeAt = item => item.changed || Date.parse(item.approved_at) / 1000 || 0;
+
+async function libraryScreen(refresh) {
   const [jobs, items] = await Promise.all([api("/api/jobs"), api("/api/vault")]);
-  changed(all ? "projects" : "home", [jobs, items], refresh);
+  changed("projects", [jobs, items], refresh);
   const projects = [...jobs.filter(j => j.state !== "approved"), ...items]
-    .sort((a, b) => b.number - a.number);
+    .sort((a, b) => madeAt(b) - madeAt(a));
   return [
-    ...(all ? [] : formatChooser()),
-    el("section", { class: all ? "library" : "recent" },
+    el("section", { class: "library" },
       el("div", { class: "row" },
-        el(all ? "h1" : "h2", { text: all ? "Projects" : "Recent projects" }),
-        el("a", { href: all ? "#/vault" : "#/projects", text: all ? "Open Vault →" : "View all →" })),
+        el("h1", { text: "Projects" }),
+        el("a", { href: "#/library/approved", text: "Open Vault →" })),
       projects.length
-        ? el("div", { class: "projects" }, (all ? projects : projects.slice(0, 4)).map(projectCard))
+        ? el("div", { class: "projects" }, projects.map(projectCard))
         : el("div", { class: "start" },
             el("p", { text: "Your projects will appear here." }),
             el("a", { href: "#/compose", text: "Start a carousel →" }))),
@@ -452,11 +354,11 @@ function choice(label, options, value) {
 function platformName(id) { return (PLATFORMS.find(([p]) => p === id) || [id, id])[1]; }
 
 // Filled in after the screen is drawn, so writing never waits for the laptop.
-function accountField(saved, signal) {
+function accountField(saved, signal, minimum = 2) {
   const select = el("select", { class: "text", id: "account" });
   const field = el("label", { class: "field", for: "account", hidden: true }, "For", select);
   api("/api/profile", { signal }).then((profile) => {
-    if (profile.accounts.length < 2) return;
+    if (profile.accounts.length < minimum) return;
     select.append(...profile.accounts.map((a) => el("option", { value: a.id, text: `${a.name} · ${platformName(a.platform)}` })));
     select.value = profile.accounts.some(a => a.id === saved) ? saved : profile.default;
     field.hidden = false;
@@ -589,7 +491,7 @@ function compositionScreen(single, reel = false) {
   const actions = el("div", { class: "writing-actions" }, submissionError,
     el("p", { class: "muted", text: "Only spelling is corrected. You review every change." }), go);
   return [
-    el("a", { class: "back", href: single ? "#/templates/single" : "#/new", text: single ? "← Templates" : "← Create" }),
+    el("a", { class: "back", href: "#/words", text: "‹ Words" }),
     reel ? el("h1", { class: "prompt", text: "From text" }) : el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
     el("form", { class: reel ? "composition reel-compose" : "composition", onsubmit: submit }, editor, preview, actions),
   ];
@@ -1165,7 +1067,7 @@ async function jobScreen(slug, refresh, page) {
   } else if (job.state === "needs you") {
     spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${reel ? "video is" : isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
-    actions.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
+    actions.push(el("a", { class: "btn secondary", href: "#/library/approved", text: "Open the vault" }));
   }
   const single = isCard(job);
   const title = el("input", { "aria-label": "Post title", maxlength: 80, value: job.title });
@@ -1570,7 +1472,7 @@ async function vaultScreen() {
     onclick: () => { vaultFilter = id; render(); },
   });
   return [
-    ...header("Vault", null, "Everything you approved, kept on the laptop."),
+    ...header("Vault", "#/library", "Everything you approved, kept on the laptop."),
     el("div", { class: "chips" }, chip("all", "All"), chip("waiting", "Not posted"), chip("posted", "Posted")),
     shown.length ? el("div", { class: "grid" }, shown.map(tile)) : el("p", { class: "empty", text: "Nothing here yet." }),
   ];
@@ -1580,7 +1482,7 @@ async function itemScreen(id) {
   const item = await api(`/api/vault/${enc(id)}`);
   const label = item.number ? `ink-${String(item.number).padStart(3, "0")}` : "ink-card";
   return [
-    ...header(item.title, "#/vault", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
+    ...header(item.title, "#/library/approved", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
     item.video === "reel.mp4"
       ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
       : slideStrip("vault", item.id, item.slide_files, item.approved_at),
@@ -1733,7 +1635,7 @@ async function render(keepScroll) {
     draft.inert = true;
   }
   clearTimeout(refreshTimer);
-  const list = view.querySelector(".clip-list");
+  const list = view.querySelector(".clip-list, .making-list");
   if (keepScroll && list && !serverOutdated && location.hash === "#/" + route) return list.refresh();
   if (!keepScroll || serverOutdated) view.querySelector(".clip-screen")?.dispose();
   route = (location.hash || "#/home").slice(2);
@@ -1743,28 +1645,31 @@ async function render(keepScroll) {
     return;
   }
   const mine = ++renderToken;
+  const activeTab = ["library", "projects", "vault", "job"].includes(name) ? "library"
+    : ["settings", "profile", "account"].includes(name) ? "settings" : "home";
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card" || name === "reel")) || (tab === "home" && name === "job") || (tab === "profile" && name === "account");
+    const on = tab === activeTab;
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   let nodes;
   try {
     const id = arg ? decodeURIComponent(arg) : "";
-    if (name === "new") nodes = [...formatChooser(), el("a", { class: "back", href: "#/templates", text: "Browse templates →" })];
-    else if (name === "projects") nodes = await homeScreen(keepScroll, true);
-    else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
+    if (name === "library" && id === "approved") nodes = await vaultScreen();
+    else if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
+    else if (name === "words") nodes = wordsScreen();
+    else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
+    else if (name === "live") nodes = header("Live recording is coming soon.", "#/home");
     else if (name === "compose") nodes = compositionScreen(false);
-    else if (name === "reel" && id === "edit") nodes = clipUpload();
+    else if (name === "video" || (name === "reel" && id === "edit")) nodes = clipUpload();
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
-    else if (name === "profile") nodes = await profileScreen();
+    else if (name === "settings" || name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll, route.split("/")[2]);
     else if (name === "vault" && id) nodes = await itemScreen(id);
-    else if (name === "vault") nodes = await vaultScreen();
-    else nodes = await homeScreen(keepScroll);
+    else nodes = await startScreen(keepScroll);
   } catch (err) {
     if (err instanceof Unchanged) return;
     if (err instanceof NotPaired) nodes = pairScreen();
@@ -1780,9 +1685,13 @@ async function render(keepScroll) {
   }
   view.querySelector(".review, .clip-screen")?.dispose();
   const y = window.scrollY;
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .template-detail")));
+  const focused = keepScroll && view.querySelector(".opening, .library") && view.querySelector("a:focus")?.href;
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
-  if (keepScroll) window.scrollTo(0, y);
+  if (keepScroll) {
+    if (focused) Array.from(view.querySelectorAll("a")).find(a => a.href === focused)?.focus({ preventScroll: true });
+    window.scrollTo(0, y);
+  }
   else { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
 }
 
@@ -1791,10 +1700,10 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   connectEvents();
   // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
-  if (!/^(compose|card|reel|account)/.test(route)) render(true);
+  if (!/^(compose|card|reel|account|words|video)/.test(route)) render(true);
 });
 
 applyTheme();
 connectEvents();
 checkServer().then(() => render());
-startNotifications().then(() => { if (/^(profile|job)/.test(route)) { delete lastData[route]; render(true); } });
+startNotifications().then(() => { if (/^(profile|settings|job)/.test(route)) { delete lastData[route]; render(true); } });

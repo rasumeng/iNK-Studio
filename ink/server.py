@@ -265,6 +265,7 @@ def job_view(job, config, worker):
         "slug": job.name,
         "title": data["title"],
         "number": data["number"],
+        "changed": (job / "job.json").stat().st_mtime,  # cards and videos have no number to sort by
         "content_type": data.get("content_type", "post.carousel.text"),
         "template": data.get("template", "ivory"),
         "account": profile.account_name(job.parent, data.get("account")),

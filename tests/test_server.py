@@ -78,6 +78,7 @@ def test_poem_to_vault(client):
     settle(client)
     job = client.get(f"/api/jobs/{slug}").json()
     assert job["state"] == "needs you" and job["unsure"][0]["word"] == "wrod"
+    assert abs(job["changed"] - time.time()) < 300
     assert client.post(f"/api/jobs/{slug}/approve").status_code == 409
 
     r = client.post(f"/api/jobs/{slug}/fixes", json={"fixes": {"wrod": "word"}})
