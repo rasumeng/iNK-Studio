@@ -37,7 +37,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 14;
+const API_VERSION = 15;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -144,6 +144,91 @@ document.getElementById("theme").addEventListener("click", () => {
   applyTheme();
 });
 window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+// ---------- notifications ----------
+
+const canNotify = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+let pushOn = false;  // this device gets notifications
+let pushKey = null;  // the laptop's public key; empty when the package is missing there
+
+function urlBytes(text) {
+  return Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+}
+
+async function pushDevice(create) {
+  pushKey ||= (await api("/api/notify")).key;
+  if (!pushKey) throw new Error(notifyProblem());
+  await navigator.serviceWorker.register("/sw.js");
+  const { pushManager } = await navigator.serviceWorker.ready;
+  let device = await pushManager.getSubscription();
+  const key = urlBytes(pushKey), had = device && new Uint8Array(device.options.applicationServerKey || []);
+  if (device && had.join() !== key.join()) {  // signed up with an earlier key, which the laptop no longer has
+    await device.unsubscribe();
+    device = null;
+  }
+  return device || (create ? pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }) : null);
+}
+
+// Browsers and phones drop a sign-up now and then, so it is renewed each time the app opens.
+async function startNotifications() {
+  if (!canNotify) return;
+  try {
+    pushKey = (await api("/api/notify")).key;
+    const wanted = localStorage.getItem("ink-notify") === "on" && Notification.permission === "granted";
+    if (!pushKey || !wanted) return;
+    await api("/api/notify", { json: { device: await pushDevice(true) } });
+    pushOn = true;
+  } catch { /* the Profile page shows it as off, and it can be turned on there */ }
+}
+
+// Must run straight from a tap: iPhones only ask for permission then.
+async function notifyOn() {
+  if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are blocked for iNK Studio on this device");
+  await api("/api/notify", { json: { device: await pushDevice(true), hello: true } });
+  localStorage.setItem("ink-notify", "on");
+  pushOn = true;
+}
+
+async function notifyOff() {
+  const device = await pushDevice(false);
+  if (device) {
+    await api("/api/notify/off", { json: { endpoint: device.endpoint } });
+    await device.unsubscribe();
+  }
+  localStorage.removeItem("ink-notify");
+  pushOn = false;
+}
+
+// Why this device cannot get notifications yet, or "".
+function notifyProblem() {
+  if (!canNotify) {
+    return /iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone
+      ? "On an iPhone, open the studio from its Home Screen icon first. To add it, tap Share in Safari, then Add to Home Screen."
+      : "This browser cannot show notifications.";
+  }
+  if (Notification.permission === "denied") return "Notifications are blocked for iNK Studio. Allow them in this device’s settings, then come back.";
+  if (pushKey === "") return "The laptop needs one more package. In the studio’s folder, run  .venv\\Scripts\\python -m pip install -e .  and restart ink serve.";
+  return "";
+}
+
+function notifyControls() {
+  const problem = notifyProblem();
+  const button = (text, second, fn) => el("button", { class: "btn" + (second ? " secondary" : ""), type: "button", text,
+    onclick: e => act(e.currentTarget, async () => { await fn(); render(true); }) });
+  return [
+    el("h2", { class: "label", text: "Notifications" }),
+    el("p", { class: "muted", text: problem || (pushOn
+      ? "On for this device. You hear when something that took a while is ready, needs you or has stopped."
+      : "Hear when something that takes a while is ready, needs you or has stopped, even with the studio closed on this device.") }),
+    problem ? null : pushOn ? button("Turn off on this device", true, notifyOff) : button("Turn on notifications", false, notifyOn),
+  ];
+}
+
+if (canNotify) {
+  navigator.serviceWorker.addEventListener("message", e => {
+    if (typeof e.data?.open === "string" && e.data.open.startsWith("/#/")) location.hash = e.data.open.slice(1);
+  });
+}
 
 // ---------- live updates ----------
 
@@ -1014,7 +1099,12 @@ async function jobScreen(slug, refresh, page) {
     out.push(el("div", { class: "card", role: "status" },
       el("span", { class: "title", text: busyLabel(job) }),
       el("div", { class: "bar" }, el("div", { style: `width:${percent(job)}%` })),
-      el("span", { class: "small", text: "You can leave this screen. It keeps going on the laptop." })));
+      el("span", { class: "small", text: pushOn ? "You can leave this screen. You’ll get a notification if it takes a while."
+        : "You can leave this screen. It keeps going on the laptop." })));
+    if (!pushOn && !notifyProblem()) {
+      out.push(el("button", { class: "btn secondary", type: "button", text: "Tell me when it’s done",
+        onclick: e => act(e.currentTarget, async () => { await notifyOn(); delete lastData[`job/${slug}`]; render(true); }) }));
+    } else if (!pushOn) out.push(el("a", { class: "back", href: "#/profile", text: "Get told when it’s done →" }));
     return out;
   }
 
@@ -1515,6 +1605,7 @@ async function profileScreen() {
   return [
     ...header("Profile", null, "Kept on your laptop. Handles never go on a slide, a caption or a song list."),
     ...appearanceControls(),
+    ...notifyControls(),
     el("h2", { class: "label", text: "Accounts" }),
     profile.accounts.length
       ? el("div", { class: "types" }, profile.accounts.map((a) => el("a", { class: "type", href: `#/account/${enc(a.id)}` },
@@ -1706,3 +1797,4 @@ document.addEventListener("visibilitychange", () => {
 applyTheme();
 connectEvents();
 checkServer().then(() => render());
+startNotifications().then(() => { if (/^(profile|job)/.test(route)) { delete lastData[route]; render(true); } });

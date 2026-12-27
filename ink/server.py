@@ -22,13 +22,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, llm, moments, poem, profile, reel, scene, speak, stock, vault, voice
+from ink import clip, jobs, llm, moments, notify, poem, profile, reel, scene, speak, stock, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 14  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 15  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -56,6 +56,26 @@ def load_token(root):
     token = secrets.token_urlsafe(32)
     path.write_text(token + "\n", encoding="utf-8")
     return token
+
+
+UNFINISHED = ".unfinished.json"  # in the jobs folder: what is queued or running now
+
+
+def unfinished(root, config):
+    """The jobs that were cut short when the studio last closed."""
+    try:
+        names = json.loads((Path(root) / UNFINISHED).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found = []
+    for name in names if isinstance(names, list) else []:
+        try:
+            job = jobs.job_folder(root, name)
+            if not jobs.is_current(job, config):
+                found.append({"slug": job.name, "title": jobs.read_job(job)["title"]})
+        except (OSError, ValueError, TypeError):
+            continue
+    return found
 
 
 PAIR_TTL = 600  # seconds a pairing code stays valid
@@ -94,9 +114,12 @@ to get a new QR code, then scan it again.</p></body>"""
 class Worker:
     """Runs one job at a time, so the GPU and Chromium are never shared."""
 
-    def __init__(self, config, run=None):
+    def __init__(self, config, run=None, on_finish=None):
         self.config = config
         self.run = run or jobs.run_job
+        self.on_finish = on_finish  # called with (folders, batch, seconds) once a whole batch is done
+        self.batches = {}  # name -> {"open": slugs still to do, "done": folders, "since": time}
+        self.batch_of = {}  # slug -> name
         self.queue = queue.Queue()
         self.progress = {}  # slug -> {"state", "stage", "label", "error", "updated"}
         self.version = 0
@@ -111,12 +134,39 @@ class Worker:
             self.version += 1
             self.changed.notify_all()
 
-    def submit(self, job):
-        job = Path(job)
-        if self.progress.get(job.name, {}).get("state") in ("queued", "running"):
-            return
-        self._set(job.name, state="queued", stage=None, label="Queued", error=None)
-        self.queue.put(job)
+    def submit(self, *folders, batch=None):
+        """Queue jobs. Those with the same batch count as one thing: it is finished when all of them are."""
+        with self.changed:
+            new = [Path(job) for job in folders
+                   if self.progress.get(Path(job).name, {}).get("state") not in ("queued", "running")]
+            for job in new:
+                name = f"batch {batch}" if batch else job.name
+                self.batch_of[job.name] = name
+                self.batches.setdefault(name, {"open": set(), "done": [], "since": time.monotonic()})["open"].add(job.name)
+                self._set(job.name, state="queued", stage=None, label="Queued", error=None)
+            self._note_open()
+        for job in new:
+            self.queue.put(job)
+
+    def _note_open(self):
+        """Keep the names of unfinished jobs, so that the next start knows what closing the studio cut short."""
+        try:
+            jobs._write(jobs.jobs_dir(self.config) / UNFINISHED, jobs._dump(sorted(self.batch_of)))
+        except OSError:
+            pass
+
+    def _close(self, job):
+        """Take a job off its batch. Returns what on_finish needs once that was the last one."""
+        with self.changed:
+            name = self.batch_of.pop(job.name)
+            batch = self.batches[name]
+            batch["open"].discard(job.name)
+            batch["done"].append(job)
+            self._note_open()
+            if batch["open"]:
+                return None
+            del self.batches[name]
+        return batch["done"], name.removeprefix("batch ") if name != job.name else None, time.monotonic() - batch["since"]
 
     def wait_change(self, version, timeout):
         with self.changed:
@@ -140,11 +190,17 @@ class Worker:
                     self._set(slug, stage=stage, label=label)
 
                 self.run(job, self.config, on_stage=on_stage)
-                self._set(slug, state="done", stage=None, label="Done")
+                end = {"state": "done", "label": "Done"}
             except Exception as e:  # report every failure to the phone instead of dying
-                self._set(slug, state="error", stage=None, label="Failed", error=str(e))
-            finally:
-                self.queue.task_done()
+                end = {"state": "error", "label": "Failed", "error": str(e)}
+            finished = self._close(job)  # before the job can be queued again
+            self._set(slug, stage=None, **end)
+            try:
+                if finished and self.on_finish:
+                    self.on_finish(*finished)
+            except Exception as e:  # a missed notification must never stop the queue
+                print(f"A notification was not sent: {e}", file=sys.stderr)
+            self.queue.task_done()
 
 
 def _read_text(path):
@@ -318,9 +374,23 @@ def create_app(config=None, run=None, token=None, pairing=None):
     root.mkdir(parents=True, exist_ok=True)
     vroot = vault.vault_dir(config)
     token = token or load_token(root)
-    worker = Worker(config, run)
+    push = notify.Push(root, token)
+
+    def tell(folders, batch, seconds):
+        if seconds < notify.SLOW or not push.devices():
+            return
+        posts = [job_view(job, config, worker) for job in folders]
+        recording = {"slug": batch, "title": jobs.read_job(root / batch)["title"]} if batch else None
+        push.tell(notify.finished(posts, recording))
+
+    cut_short = unfinished(root, config)
+    worker = Worker(config, run, tell)
+    if cut_short:
+        push.tell(notify.interrupted(cut_short))
+        worker.submit()  # forget them, so that this is said once
     app = FastAPI(title="iNK Studio", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.worker = worker
+    app.state.push = push
     app.state.token = token
     pairing = pairing or Pairing()
     clips_lock = threading.Lock()
@@ -422,6 +492,34 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.post("/api/profile/default")
     def set_default(payload: dict = Body(...)):
         return _profile(profile.set_default, payload.get("id"))
+
+    @app.get("/api/notify")
+    def notify_key():
+        """What a browser needs to sign up. No key means the package is not installed on the laptop."""
+        return {"key": push.key() if notify.installed() else ""}
+
+    @app.post("/api/notify")
+    def notify_on(payload: dict = Body(...)):
+        """Notify this device from now on. With hello it gets one now, which shows that it works."""
+        if not notify.installed():
+            raise HTTPException(409, "notifications are not installed on the laptop yet")
+        try:
+            device = push.add(payload.get("device"))
+            if payload.get("hello") is True and not push.send(device, notify.HELLO):
+                push.remove(device["endpoint"])
+                raise HTTPException(502, "the laptop could not reach the push service; check its internet connection")
+        except notify.Refused as e:
+            push.remove(device["endpoint"])
+            raise HTTPException(502, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        return {"on": True}
+
+    @app.post("/api/notify/off")
+    def notify_off(payload: dict = Body(...)):
+        if notify.installed():
+            push.remove(payload.get("endpoint"))
+        return {"on": False}
 
     @app.get("/api/jobs")
     def list_jobs():
@@ -573,8 +671,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
                 made = jobs.make_clips(job, parts, make)
             except ValueError as e:
                 raise HTTPException(400, str(e)) from None
-        for one in made:
-            worker.submit(one)
+        worker.submit(*made, batch=job.name)
         return {**_clips_view(job, config, worker), "jobs": [one.name for one in made]}
 
     @app.post("/api/jobs/{slug}/clips/pick")
@@ -804,6 +901,11 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.get("/")
     def index():
         return FileResponse(WEB / "index.html", media_type="text/html")
+
+    @app.get("/sw.js")
+    def service_worker():
+        """Shows the notifications. Served from the top, because a worker only covers the pages below it."""
+        return FileResponse(WEB / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
     @app.get("/template/slide.html")
     def slide_page():

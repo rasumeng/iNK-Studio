@@ -91,6 +91,14 @@ Start `ink serve` on the laptop and open the iNK icon on the phone. To pair anot
 Enter in the `ink serve` window for a new QR code. With a model set, it also starts Ollama if that is not
 running, and leaves it on when you stop the studio.
 
+**Notifications**
+
+Open the studio from its Home Screen icon, then turn them on under Profile, or tap "Tell me when it's done" while something
+is being made. It works in a browser on the laptop too; each device is turned on by itself. You hear when something that
+took more than 20 seconds is ready, needs you or has stopped. Clips made together are one notification.
+
+If you installed the studio before it had notifications, run `.venv\Scripts\python -m pip install -e .` once and restart `ink serve`.
+
 **Why this is safe**
 
 - The studio only listens on the laptop itself. `tailscale serve` passes on traffic from your own
@@ -100,6 +108,9 @@ running, and leaves it on when you stop the studio.
   10 minutes, so a photo of an old QR code is useless.
 - Pairing leaves a cookie on the phone that only this site can read. To unpair every device, delete
   `ink-jobs\.server-token` and restart `ink serve`.
+
+- A notification travels through the push service of the phone or browser (Apple, Google, Mozilla or Microsoft). It is encrypted
+  for your device first, so that service cannot read it, and it holds only a title.
 
 Use `ink serve --no-tailscale` to keep the studio on the laptop only.
 
