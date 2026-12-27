@@ -49,6 +49,8 @@ FILLERS = {"um", "umm", "uh", "uhh", "uhm", "er", "erm", "hmm", "mm", "mmm"}
 STUTTERS = {"i", "a", "an", "the", "and", "to", "of", "in", "it", "is", "we", "he", "she", "they", "you", "my", "so",
             "but", "that", "this", "if", "was", "for", "with", "its", "im"}
 ZOOM = 1.12
+HOLD = 3  # seconds a zoom stays before the next one, so a run of quick cuts does not flicker
+CALM = {"pause": 0.8, "keep": 0.45, "piece": 1.5}  # a long talk breathes: tight cutting tires after a minute or two
 MAX_SHOWS = 30
 LONG = 120  # seconds; a longer recording gets moments suggested, because few people watch that much
 MOMENT = (15, 90)  # seconds a suggested moment may last, before any cut
@@ -307,11 +309,15 @@ def _plain(word):
     return re.sub(r"[^\w]", "", word.lower())
 
 
-def find_cuts(heard, seconds, style):
-    """Suggested cuts, [{"id", "kind", "start", "end", "text"}]. An id names the same moment in every style."""
+def find_cuts(heard, seconds, style, calm=False):
+    """Suggested cuts, [{"id", "kind", "start", "end", "text"}]. An id names the same moment in every style.
+
+    calm: for a long talk. Pauses keep more of their breath, and none is cut where it would leave a scrap of talking."""
     rules, words = STYLES[style], heard["words"]
     if rules["pause"] is None or not words:
         return []
+    if calm:
+        rules = {**rules, **{k: max(rules[k], CALM[k]) for k in ("pause", "keep")}}
     cuts = []
 
     def cut(kind, moment, start, end, text=""):
@@ -331,7 +337,28 @@ def find_cuts(heard, seconds, style):
         cut("end", tail, tail + 0.5, seconds)
     for i, n, kind in slips(words) if rules["fillers"] else []:
         cut(kind, starts[i], starts[i] - 0.04, starts[i + n] - 0.04, " ".join(w for w, _ in words[i:i + n]))
-    return sorted(cuts, key=lambda c: c["start"])
+    cuts.sort(key=lambda c: c["start"])
+    return _calm(cuts, words) if calm else cuts
+
+
+def _calm(cuts, words):
+    """The cuts with no short scraps between them: a scrap of silence goes, and beside a scrap of talking the pause stays."""
+    out = []
+    for c in map(dict, cuts):
+        while out and c["start"] - out[-1]["end"] < CALM["piece"]:
+            last = out[-1]
+            if not any(last["end"] <= at + 0.05 < c["start"] for _, at in words):
+                last["end"] = max(last["end"], c["start"])
+                break
+            if c["kind"] == "pause":
+                c = None
+                break
+            if last["kind"] != "pause":
+                break
+            out.pop()
+        if c:
+            out.append(c)
+    return out
 
 
 def kept_parts(cuts, seconds):
@@ -463,8 +490,8 @@ def plan(heard, choices):
     """What the video will be, from what was heard and what the author chose: style, cuts, captions and pictures."""
     style = choices.get("style") or heard["style"]
     off = choices.get("keep", [])
-    cuts = [{**c, "on": c["id"] not in off} for c in find_cuts(heard, heard["seconds"], style)]
     start, end = _part(heard, choices)
+    cuts = [{**c, "on": c["id"] not in off} for c in find_cuts(heard, heard["seconds"], style, end - start > LONG)]
     parts = kept_parts([c for c in cuts if c["on"]] + [{"start": 0, "end": start}, {"start": end, "end": heard["seconds"]}],
                        heard["seconds"])
     fixed = choices.get("words", {})
@@ -614,24 +641,41 @@ def _layers(film, pictures, folder):
 
 
 def _cut_sound(base, parts, out):
-    """The kept sound, joined to the exact frame, with a tiny fade at each join so it never clicks."""
+    """The kept sound, joined to the exact frame. Each join blends 30 ms of both sides, so the sound of the room never
+    drops out. The blend borrows 15 ms from each side of the cut, inside the 40 ms the cuts leave before a word."""
     import wave
 
     import numpy as np
-    rate, fade = 48000, 384
+    rate, half = 48000, 720
     raw = np.frombuffer(_ffmpeg("-i", base, "-map", "0:a:0", "-ac", 2, "-ar", rate, "-f", "s16le", "-"), "<i2")
-    sound, per = raw.reshape(-1, 2), rate // FPS
-    sound = np.concatenate([sound, np.zeros((max(0, parts[-1][1] * per - len(sound)), 2), "<i2")])
-    ramp = np.linspace(0, 1, fade)[:, None]
+    per, total = rate // FPS, sum(b - a for a, b in parts)
+    sound = np.zeros((max(len(raw) // 2, parts[-1][1] * per) + 2 * half, 2), "<i2")  # silence before and after
+    sound[half:half + len(raw) // 2] = raw.reshape(-1, 2)
+    ramp = np.sin(np.linspace(0, np.pi / 2, 2 * half))[:, None]
+    mixed, at = np.zeros((total * per + 2 * half, 2), "float32"), 0
+    for a, b in parts:
+        piece = sound[a * per:b * per + 2 * half].astype("float32")
+        piece[:2 * half] *= ramp
+        piece[-2 * half:] *= ramp[::-1]
+        mixed[at:at + len(piece)] += piece
+        at += (b - a) * per
     with wave.open(str(out), "wb") as f:
         f.setnchannels(2)
         f.setsampwidth(2)
         f.setframerate(rate)
-        for a, b in parts:
-            piece = sound[a * per:b * per].astype("float32")
-            piece[:fade] *= ramp
-            piece[-fade:] *= ramp[::-1]
-            f.writeframes(piece.astype("<i2").tobytes())
+        f.writeframes(mixed[half:-half].clip(-32768, 32767).astype("<i2").tobytes())
+
+
+def _zooms(parts):
+    """[(first frame, frame after the last)] of the edited video shown closer. It changes only at a cut."""
+    out, at, since, near = [], 0, 0, False
+    for a, b in parts:
+        if at - since >= HOLD * FPS:
+            if near:
+                out.append((since, at))
+            since, near = at, not near
+        at += b - a
+    return out + [(since, at)] if near else out
 
 
 def _within(spans):
@@ -654,12 +698,8 @@ def render(base, film, sound, out_dir):
         first, last = film["parts"][0][0], film["parts"][-1][1]  # only this stretch is read, not all of a long recording
         keep = _within([(a - first, b - first) for a, b in film["parts"]])
         graph = f"[0:v]select='{keep}',setpts=N/{FPS}/TB[cut];"
-        if film["zoom"] and len(film["parts"]) > 1:
-            at, near = 0, []
-            for k, (a, b) in enumerate(film["parts"]):
-                if k % 2:
-                    near.append((at, at + b - a))
-                at += b - a
+        near = _zooms(film["parts"]) if film["zoom"] else []
+        if near:
             # Zoomed towards the upper middle, where a face usually is.
             graph += (f"[cut]split[a][b];[b]scale={round(WIDTH * ZOOM / 2) * 2}:-2,"
                       f"crop={WIDTH}:{HEIGHT}:(iw-ow)/2:(ih-oh)*0.3[near];"
