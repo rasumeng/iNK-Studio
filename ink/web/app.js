@@ -999,13 +999,16 @@ function saveReel(id, voiced, recorded) {
     navigator.canShare && navigator.share ? save : download);
 }
 
-async function jobScreen(slug, refresh, editing = false) {
+async function jobScreen(slug, refresh, page) {
+  const editing = page === "plan";
   const job = await api(`/api/jobs/${enc(slug)}`);
   if (refresh && dirtyReview()) throw new Unchanged();
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
   const reel = isReel(job), unit = reel ? "screen" : "slide";
-  const out = header(job.title, "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
+  const recording = hasClipList(job);
+  const out = header(job.title, job.from ? "#/job/" + enc(job.from) : "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
+  if (job.from) out[0].textContent = "‹ All clips";
 
   if (job.state === "queued" || job.state === "running") {
     out.push(el("div", { class: "card", role: "status" },
@@ -1015,6 +1018,11 @@ async function jobScreen(slug, refresh, editing = false) {
     return out;
   }
 
+  if (recording && job.state !== "needs run") {
+    if (!editing && page !== "whole") return clipList(job, out[0]);
+    out[0].href = "#/job/" + enc(slug);
+    out[0].textContent = "‹ All clips";
+  }
   const spelling = [];
   if (job.state === "error" || job.state === "needs run") {
     const rerun = el("button", {
@@ -1634,6 +1642,8 @@ async function render(keepScroll) {
     draft.inert = true;
   }
   clearTimeout(refreshTimer);
+  const list = view.querySelector(".clip-list");
+  if (keepScroll && list && !serverOutdated && location.hash === "#/" + route) return list.refresh();
   if (!keepScroll || serverOutdated) view.querySelector(".clip-screen")?.dispose();
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
@@ -1660,7 +1670,7 @@ async function render(keepScroll) {
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "profile") nodes = await profileScreen();
     else if (name === "account") nodes = await accountScreen(id);
-    else if (name === "job" && id) nodes = await jobScreen(id, keepScroll, route.endsWith("/plan"));
+    else if (name === "job" && id) nodes = await jobScreen(id, keepScroll, route.split("/")[2]);
     else if (name === "vault" && id) nodes = await itemScreen(id);
     else if (name === "vault") nodes = await vaultScreen();
     else nodes = await homeScreen(keepScroll);

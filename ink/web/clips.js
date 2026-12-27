@@ -67,7 +67,7 @@ function clipTime(seconds) {
   return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
 }
 
-function clipPlayer(base, fps, onTime) {
+function clipPlayer(base, fps, onTime, autoplay = false) {
   const video = el("video", { playsinline: true, preload: "auto", "aria-label": "Video preview" });
   const frame = el("iframe", { title: "Video captions", tabindex: -1 });
   const box = el("div", { class: "scene-frame" }, video, frame);
@@ -147,6 +147,7 @@ function clipPlayer(base, fps, onTime) {
   video.onloadedmetadata = () => {
     play.disabled = bar.disabled = false;
     seek(+bar.value);
+    if (autoplay && !document.hidden) toggle();
   };
   video.onerror = () => { pause(); warning.textContent = "Could not load the video."; };
   frame.onload = () => { lastShow = undefined; lastWord = null; draw(+bar.value); };
@@ -184,7 +185,7 @@ function clipPlayer(base, fps, onTime) {
 }
 
 // Which part of the recording becomes the reel. Suggested moments are shown by the words they open with.
-function clipPart(clip, changes, preview, player) {
+function clipPart(clip, changes, preview, player, openClip) {
   const list = el("div", { class: "clip-parts", role: "group", "aria-label": "Part of the video" });
   let film;
   const start = sceneButton("Start here", () => set([player.position(), film.part[1]]));
@@ -208,8 +209,11 @@ function clipPart(clip, changes, preview, player) {
   let saved = clip.whole ? null : clip.part;
   const chosen = () => "part" in changes ? changes.part : saved;
   const whole = () => !chosen();
+  const create = sceneButton("Make this a clip", () => openClip(chosen()));
+  if (openClip) node.append(create);
   function update(next) {
     film = next;
+    create.hidden = whole();
     list.replaceChildren();
     let known = option(null, "All of it, " + clipTime(clip.original_seconds));
     for (const part of clip.moments) {
@@ -594,6 +598,216 @@ function clipTranscript(clip, changes, preview, pause, shows, part) {
   return { node, update };
 }
 
+function hasClipList(job) {
+  return job.content_type === CLIP && !job.from && job.clip && !job.clip.problem &&
+    (job.clip.moments.length || job.clip.original_seconds > 120);
+}
+
+async function clipList(job, back) {
+  const base = "/api/jobs/" + enc(job.slug), url = base + "/clips";
+  const whole = "#/job/" + enc(job.slug) + "/whole";
+  const data = await api(url);
+  const life = new AbortController(), signal = life.signal;
+  const heading = el("h1", { class: "prompt" });
+  const best = el("p", { class: "muted", text: "Best first" });
+  const list = el("div", { class: "clip-rows" });
+  const summary = el("summary");
+  const skipped = el("details", {}, summary);
+  const find = sceneButton("Find clips", () => send("/find", {}), true);
+  const make = sceneButton("", () => send("", { parts: kept, make: true }), true);
+  const error = el("p", { role: "alert" });
+  const bar = el("div", { class: "review-actions" }, error, make);
+  const root = el("section", { class: "clip-screen clip-list" }, back,
+    el("p", { class: "muted", text: job.title + " · " + clipTime(data.original_seconds) }),
+    heading, best, find, list, skipped,
+    el("a", { class: "btn secondary", href: whole, text: "Add a clip yourself" }),
+    el("a", { class: "back", href: whole, text: "Edit the whole video" }), bar);
+  const rows = new Map();
+  let kept, leaving = false, saving = false, revision = 0, player, active, pending;
+
+  function close() {
+    pending?.abort();
+    player?.dispose();
+    player = null;
+    if (active) {
+      active.watch.setAttribute("aria-expanded", "false");
+      active.panel.replaceChildren();
+      active = null;
+    }
+  }
+  root.dispose = () => { life.abort(); close(); };
+
+  async function play(row) {
+    if (row === active) return close();
+    close();
+    active = row;
+    row.watch.setAttribute("aria-expanded", "true");
+    const { part } = row.clip;
+    pending = new AbortController();
+    const signal = pending.signal;
+    row.panel.textContent = "Loading…";
+    try {
+      const { film } = await api(base + "/preview", { json: { clip: { part } }, signal });
+      if (signal.aborted) return;
+      player = clipPlayer(base, job.clip.fps, () => {}, true);
+      player.update(film);
+      const open = sceneButton("Open to change it", () => {
+        if (row.clip.job) location.hash = "#/job/" + enc(row.clip.job);
+        else send("", { parts: [part], make: false });
+      });
+      row.panel.replaceChildren(player.node, open);
+    } catch (err) {
+      if (!signal.aborted) { close(); toast(err.message); }
+    }
+  }
+
+  // Only one write at a time. Ignore reads started before a choice was saved.
+  async function send(path, json) {
+    if (saving || leaving || signal.aborted) return;
+    saving = true;
+    revision++;
+    error.textContent = "";
+    root.setAttribute("aria-busy", "true");
+    try {
+      const result = await api(url + path, { json, signal });
+      if (signal.aborted) return;
+      if (path === "/find") {
+        leaving = true;
+        return render();
+      }
+      if (json.make === false) {
+        leaving = true;
+        location.hash = "#/job/" + enc(result.jobs[0]);
+        return;
+      }
+      update(result);
+      if (json.make) list.querySelector("a[href]:not([hidden])")?.focus(); // scrolls up to the progress
+    } catch (err) {
+      if (!signal.aborted) {
+        error.textContent = err.message;
+        bar.hidden = false;
+      }
+    } finally {
+      saving = false;
+      root.removeAttribute("aria-busy");
+      if (refreshNeeded && !signal.aborted) root.refresh();
+    }
+  }
+  let refreshNeeded = false;
+  root.refresh = async () => {
+    if (leaving || signal.aborted) return;
+    if (saving) { refreshNeeded = true; return; }
+    refreshNeeded = false;
+    const read = ++revision;
+    try {
+      const result = await api(url, { signal });
+      if (!signal.aborted && read === revision) update(result);
+    } catch (err) {
+      if (!signal.aborted && read === revision) toast(err.message);
+    }
+  };
+
+  function newRow(clip) {
+    const words = el("span");
+    const info = el("small");
+    const watch = el("button", { class: "clip-jump", type: "button", "aria-expanded": "false",
+      onclick: () => {
+        if (row.clip.made && row.clip.made.state !== "planned") location.hash = state.hash;
+        else play(row);
+      } },
+      el("img", { loading: "lazy", alt: "", src: base + "/still?at=" + (clip.part[0] + 1) }),
+      el("span", {}, words, info));
+    const state = el("a", { class: "back", "aria-live": "polite" });
+    const amount = el("div");
+    const progress = el("div", { class: "bar" }, amount);
+    function pick(value) {
+      const { part, pick } = row.clip;
+      send("/pick", { part, pick: pick === value ? null : value });
+    }
+    const keep = sceneButton("Keep", () => pick("keep"));
+    const skip = sceneButton("Skip", () => pick("skip"));
+    const buttons = el("div", { class: "btns" }, keep, skip);
+    const panel = el("div", { class: "clip-inline" });
+    const node = el("article", { class: "card" }, watch, panel, state, progress, buttons);
+    const row = { node, watch, panel, state, amount, progress, buttons, keep, skip, words, info };
+    return row;
+  }
+
+  function update({ clips, clipping }) {
+    const focus = document.activeElement;
+    const count = clips.length;
+    if (count) heading.replaceChildren(count + (count === 1 ? " clip " : " clips "), el("em", { text: "found" }));
+    else heading.textContent = clipping ? "No clips found" : "Find clips in this video";
+    best.hidden = !count;
+    find.hidden = clipping;
+    kept = [];
+    let skippedCount = 0, previous = null;
+    const seen = new Set();
+    for (const clip of clips) {
+      const key = JSON.stringify(clip.part);
+      seen.add(key);
+      if (!rows.has(key)) rows.set(key, newRow(clip));
+      const row = rows.get(key);
+      row.clip = clip;
+      const { node, watch, words, info, keep, skip, buttons, state, progress, amount } = row;
+      const { made, pick } = clip;
+      const planned = made?.state === "planned";
+      const done = made && !planned;
+      const busy = ["queued", "running"].includes(made?.state);
+      const selected = !done && pick === "keep";
+      const hidden = !done && pick === "skip";
+      if (selected) kept.push(clip.part);
+      if (hidden) {
+        skippedCount++;
+        skipped.hidden = false; // before focus moves to it
+      }
+      words.textContent = "“" + (clip.opening || clipTime(clip.part[0])) + "”";
+      info.textContent = clipTime(clip.seconds) + (clip.why ? " · " + clip.why : "");
+      node.classList.toggle("hl", selected);
+      keep.setAttribute("aria-pressed", String(selected));
+      skip.setAttribute("aria-pressed", String(hidden));
+      buttons.hidden = !!done;
+      state.hidden = !made;
+      progress.hidden = !busy;
+      if (made) {
+        if (done && active === row) close();
+        state.href = "#/job/" + enc(clip.job);
+        let label = planned ? "Not made yet" : STATE_TEXT[made.state] || made.state;
+        if (busy) {
+          const value = percent({ ...made, content_type: CLIP });
+          label = busyLabel(made) + (made.state === "running" ? " " + value + "%" : "");
+          amount.style.width = value + "%";
+        }
+        if (state.textContent !== label) state.textContent = label;
+      }
+      const group = hidden ? skipped : list;
+      if (node.parentNode !== group) {
+        if (active === row) close();
+        if (hidden) group.append(node);
+        else group.insertBefore(node, previous ? previous.nextSibling : list.firstChild);
+      }
+      if (!hidden) previous = node;
+      if (buttons.contains(focus) && (done || !node.contains(document.activeElement))) {
+        (done ? state : hidden ? summary : keep).focus({ preventScroll: true });
+      }
+    }
+    for (const [key, row] of rows) {
+      if (seen.has(key)) continue;
+      if (active === row) close();
+      row.node.remove();
+      rows.delete(key);
+    }
+    skipped.hidden = !skippedCount;
+    summary.textContent = "Skipped (" + skippedCount + ")";
+    make.hidden = !kept.length;
+    make.disabled = kept.length > 20;
+    make.textContent = kept.length > 20 ? "Keep up to 20 clips" : "Make " + kept.length + (kept.length === 1 ? " clip" : " clips");
+    bar.hidden = !kept.length && !error.textContent;
+  }
+  update(data);
+  return [root];
+}
+
 function clipScreen(job, out, spelling, actions, title, caption, editing) {
   const base = "/api/jobs/" + enc(job.slug), link = "#/job/" + enc(job.slug);
   const clip = job.clip;
@@ -605,6 +819,8 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
   const details = el("div", { class: "scene-stack clip-details" }, spelling);
   const life = new AbortController(), signal = life.signal;
   const changes = {};
+  const recording = hasClipList(job);
+  const videoLink = recording ? link + "/whole" : link;
   const save = sceneButton("Save changes", () => submit());
   save.hidden = true;
   const message = el("p", { role: "alert" });
@@ -646,7 +862,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       }
       if (signal.aborted) return;
       root.dataset.dirty = "false";
-      if (editing) location.hash = link;
+      if (editing) location.hash = videoLink;
       else render();
     } catch (err) {
       root.inert = false;
@@ -664,7 +880,28 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     player = clipPlayer(base, clip.fps, time => shows.position(time));
     const shows = clipShows(clip, changes, preview, player, base, signal);
     root.append(player.node);
-    const part = clipPart(clip, changes, preview, player);
+    async function openClip(chosen) {
+      if (root.inert) return;
+      const { clip: edits = {}, ...rest } = payload();
+      if (Object.keys({ ...edits, ...rest }).some(key => key !== "part")) {
+        message.textContent = "Save your changes first, so the clip gets them too.";
+        return;
+      }
+      root.inert = true;
+      root.dataset.dirty = "true";
+      player.pause();
+      try {
+        const { jobs } = await api(base + "/clips", { json: { parts: [chosen], make: false }, signal });
+        if (signal.aborted) return;
+        root.dataset.dirty = "false";
+        location.hash = "#/job/" + enc(jobs[0]);
+      } catch (err) {
+        root.inert = false;
+        mark();
+        message.textContent = err.message;
+      }
+    }
+    const part = clipPart(clip, changes, preview, player, recording && openClip);
     const transcript = clipTranscript(clip, changes, preview, player.pause, shows, part);
     const high = sceneButton("Captions at the top", () => {
       changes.place = (changes.place ?? clip.place) === "high" ? "low" : "high";
@@ -729,7 +966,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       el("div", { class: "row" }, el("h2", { class: "title", text: "Style" }), clip.words.length ? toggle : null),
       menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." }),
       el("div", { class: "row" }, high)), shows.node, transcript.node);
-    if (editing && job.video) details.append(el("a", { class: "back", href: link, text: "Back to the video" }));
+    if (editing && job.video) details.append(el("a", { class: "back", href: videoLink, text: "Back to the video" }));
     save.className = "btn secondary";
     footer.append(sceneButton("Make the reel", () => submit(true), true));
   }

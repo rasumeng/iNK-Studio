@@ -55,11 +55,14 @@ My neighbor never measures anything. She pushes a finger into the soil and knows
 she still wins every year. So I put the chart away and started using my hands.
 People ask me if it saves money. It does not, not the way I do it. But I know what a carrot is supposed to taste like, and I
 am outside for an hour every day. That is worth more to me than the shopping."""
+# What the clip finder would say about it, best first: the opening words and the reason.
+FINDS = {"Here is the": "tells a story", "My neighbor never": "a funny moment", "Nobody tells you": "says something personal",
+         "Why do we": "answers a question", "People ask me": "makes a strong point"}
 
 
 def sample_clip(root, folder, said=SAID):
     """An uploaded video with made-up speech, so no speech model is needed."""
-    from ink import clip, jobs
+    from ink import clip, jobs, moments
 
     words, at = [], 1.2
     for word in said.split():
@@ -68,9 +71,14 @@ def sample_clip(root, folder, said=SAID):
     seconds = round(at, 1)
     quiet = [[round(t + 0.4, 2), round(t + 1.9, 2)] for w, t in words if w[-1] in ".!?"]
     clip.hear = lambda base, info: {"words": words, "quiet": [[0, 1.2], *quiet]}
+    if said == TALK:
+        text = said.split()
+        starts = {o: next(words[i][1] - 0.1 for i in range(len(text)) if text[i:i + 3] == o.split()) for o in FINDS}
+        moments.find = lambda *a: ([{"start": round(b, 2), "end": round(min([x for x in starts.values() if x > b], default=seconds), 2),
+                                     "why": FINDS[o]} for o, b in starts.items()], False)
     video = Path(folder) / "sample.mp4"
     clip._ffmpeg("-f", "lavfi", "-i", f"gradients=s=540x960:c0=0x6b7f5c:c1=0xd9b28c:duration={seconds}:speed=0.02:rate=30",
-                 "-f", "lavfi", "-i", f"sine=220:duration={seconds}", "-shortest", video)
+                 "-f", "lavfi", "-i", f"sine=220:duration={seconds}", "-shortest", "-preset", "ultrafast", video)
     return jobs.create_clip(root, video, "Tomato tips", "")
 
 

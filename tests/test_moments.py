@@ -14,7 +14,7 @@ LONG = [[w, i * 1.25 + (i // 40) * 3] for i, w in enumerate(["We", "grow", "food
 SECONDS = 560.0
 
 
-def answers(monkeypatch, picks, check='{"why": "tip", "alone": true, "ends": true}'):
+def answers(monkeypatch, picks, check='{"why": "tip"}'):
     asked = []
 
     def chat(url, model, messages, schema=None, *a, **k):
@@ -27,20 +27,41 @@ def answers(monkeypatch, picks, check='{"why": "tip", "alone": true, "ends": tru
 def test_every_part_of_a_long_talk_is_read_and_clips_never_overlap(monkeypatch):
     asked = answers(monkeypatch, '{"moments": [{"about": "x", "first": 3, "last": 9}, {"about": "x", "first": 5, "last": 12}]}')
     found, failed = moments.find(LONG, SECONDS, "m")
-    assert not failed and len([a for a in asked if "numbered sentences" in a]) == 2
-    assert all("\n67." not in a for a in asked)  # a few minutes at a time, so it fits the model
-    assert found[0]["why"] == "gives a tip" and found[0]["start"] < 60 and max(c["start"] for c in found) > 250
+    assert not failed and len([a for a in asked if "numbered sentences" in a]) == 4
+    assert all("\n36." not in a for a in asked)  # a few minutes at a time, so it fits the model
+    assert found[0]["why"] == "gives a tip" and min(c["start"] for c in found) < 60 and max(c["start"] for c in found) > 250
     spans = sorted((c["start"], c["end"]) for c in found)
     assert all(b <= c for (_, b), (c, _) in zip(spans, spans[1:]))
     assert all(clip.MOMENT[0] <= b - a <= clip.MOMENT[1] for a, b in spans)
 
 
-def test_a_clip_that_does_not_stand_alone_comes_last(monkeypatch):
-    checks = iter(['{"why": "tip", "alone": false, "ends": false}'] + ['{"why": "story", "alone": true, "ends": true}'] * 9)
-    monkeypatch.setattr(llm, "_chat", lambda u, m, q, s, *a, **k: next(checks) if "why" in s["properties"] else
-                        '{"moments": [{"about": "x", "first": 3, "last": 9}, {"about": "x", "first": 30, "last": 38}]}')
-    found, _ = moments.find(LONG, SECONDS, "m")
-    assert found[-1]["why"] == "gives a tip" and found[0]["why"] == "tells a story"
+def test_reading_aloud_comes_last_and_a_goodbye_is_left_out(monkeypatch):
+    words = [[("I'm" if i >= 80 and w == "We" else w), at] for i, (w, at) in enumerate(LONG[:120])]  # the last part is talking
+    whys = iter(["tip", "story", "greeting or goodbye"])  # talking is looked at first
+    monkeypatch.setattr(llm, "_chat", lambda u, m, q, s, *a, **k: json.dumps(
+        {"why": next(whys)} if "why" in s["properties"] else
+        {"moments": [{"about": "x", "first": a, "last": a + 7} for a in (5, 13, 22)]}))
+    found, _ = moments.find(words, 170.0, "m")
+    assert [(round(c["start"]), c["why"]) for c in found] == [(111, "gives a tip"), (20, "tells a story")]
+
+
+def test_a_clip_from_the_first_seconds_comes_after_the_others(monkeypatch):
+    answers(monkeypatch, '{"moments": [{"about": "x", "first": 1, "last": 8}, {"about": "x", "first": 15, "last": 22}]}')
+    assert [c["start"] for c in moments.find(LONG[:120], 170.0, "m")[0]] == [72.9, 0]
+
+
+def test_a_short_pick_runs_on_to_the_next_long_pause(monkeypatch):
+    answers(monkeypatch, '{"moments": [{"about": "x", "first": 3, "last": 4}]}')
+    [one] = moments.find(LONG[:120], 170.0, "m")[0]
+    assert (one["start"], one["end"]) == (9.9, 52.9)  # the pause before sentence 11
+
+
+def test_a_clip_never_starts_or_ends_where_two_sentences_touch(monkeypatch):
+    words = [list(w) for w in LONG[:120]]
+    words[8][1], words[40][1] = words[7][1], words[39][1]  # sentences 3 and 11 start on the last word before them
+    answers(monkeypatch, '{"moments": [{"about": "x", "first": 3, "last": 10}]}')
+    [one] = moments.find(words, 170.0, "m")[0]
+    assert (one["start"], one["end"]) == (4.9, 57.9)
 
 
 def test_an_opening_that_leans_on_the_sentence_before_takes_it_along():
