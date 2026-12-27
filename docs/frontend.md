@@ -4,14 +4,14 @@
 
 ## Start here
 
-Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one responsive plain HTML, CSS and JS client with FastAPI as the source of truth. Preserve hash navigation, pairing, progress events, fallback behavior and theme preferences. Verify API support before adding actions. Keep mockups containing author text outside Git. Use fictional fixtures. Build data-bearing nodes with textContent.
+Read CLAUDE.md first. Work in ink/web/: index.html, app.css, app.js, start.js (Start and its three ways in), clips.js and scenes.js. Keep one responsive plain HTML, CSS and JS client with FastAPI as the source of truth. Preserve hash navigation, pairing, progress events, fallback behavior and theme preferences. Verify API support before adding actions. Keep mockups containing author text outside Git. Use fictional fixtures. Build data-bearing nodes with textContent.
 
-- Desktop navigation • Home, Projects (Working and Vault), Templates, Profile and settings. Mobile • Home, Create, Vault, Profile. Projects via See all. Templates inside Create.
-- Primary flow • Connect if needed → Home → format → supported template → draft → processing → review → optional edits → renewed review → explicit approval → Vault → export. Skip template choice for one option. Show one approval action. Never automatically publish.
-- Return flow • Home → recent project → appropriate job state. Vault → saved revision → save again or manually mark posted. Never modify a Vault snapshot except posted status.
+- Navigation • Start, Library and Settings, the same three on phone and desktop. The older addresses (#/new, #/projects, #/vault, #/profile) still open the screen that took their place. See docs/start-brief.md.
+- Primary flow • Connect if needed → Start → what you have (a video, words, something live) → formats → processing → review → optional edits → renewed review → explicit approval → Library → export. Show one approval action. Never automatically publish.
+- Return flow • Start, Carry on → appropriate job state. Library → saved revision → save again or manually mark posted. Never modify a Vault snapshot except posted status.
 - Fidelity • Only logged spelling corrections may be automatic. Manual slide edits stay verbatim. Separate caption suggestions from source. Song titles only. Keep profile handles and identifiers out of output. Host must be reachable for production. Never claim offline generation.
 - Visual direction • Warm ivory #FCFAF7, ink #181716, cobalt #2038ED, muted #605D59, line #DFDBD6. Use local EB Garamond for headings with italic emphasis, system sans for controls. Keep Midnight theme. Spacing 4/8/12/16/24/32/48 px. Card radius 16 px. Restrained shadows on paper imagery.
-- Layout • ≥1100 px three review columns 24/50/26, four Home tiles. 720–1099 px preview plus details with collapsible source. Below 720 px two Home columns, stacked review, sticky actions above safe area. Keep controls at least 44 px. Provide arrow buttons alongside swipe. Show focus, announce progress and respect reduced motion.
+- Layout • ≥1100 px three review columns 24/50/26. 720–1099 px preview plus details with collapsible source. Below 720 px stacked review, sticky actions above safe area. Keep controls at least 44 px. Provide arrow buttons alongside swipe. Show focus, announce progress and respect reduced motion.
 - Delivery • First implement shell, Home and recent projects using existing data. Then creation and production, review and editing, approval and Vault, preferences and recovery. Add proposed screens only after verifying dependencies.
 - Verify • Test 360, 390, 768 and 1440 px, both themes, keyboard and touch. Exercise empty and populated Home, rejected pairing, disconnection during edits, app switching, model fallback, rejected edits, stale preview, approval and failed share. Run .venv\Scripts\python -m pytest. Report results and screenshots with synthetic content. Avoid changes to hashed rendering files.
 
@@ -28,11 +28,11 @@ Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one r
 
 | ID | View | Code anchor | Desktop | Mobile PWA | Edge case or constraint |
 |---|---|---|---|---|---|
-| 05 | Home|#home|Four format cards and recent projects|2×2 grid and recent list|Empty → start carousel |
-| 06 | Projects|New|Searchable working drafts with status filters|See all from Home, filter sheet|No matches → reset |
-| 07 | Format chooser|#new|Reuse Home cards in dialog|Create tab opens grid|Only quote card and carousel enabled |
-| 08 | Templates|New|Gallery with format filters|Two columns filtered by selected format|Show only supported combinations |
-| 09 | Template detail|New|Large example plus Use template|Swipe sample slides, sticky Use button|Back retains format |
+| 05 | Start|startScreen|A video, Words, Something live, and up to 4 unfinished posts|Same, stacked|Empty → one line of text |
+| 06 | Library|libraryScreen|Everything made, newest first, clips under their recording; All, To check, Ready to post, Posted|Same|An approved draft and its vault copy are one entry |
+| 07 | Words|#words|One text, one or more of four formats|Same, stacked|Over 400 characters the card takes one line |
+| 08 | A video|#video|Videos on the laptop, or upload one|Same|Empty → says where it looks |
+| 09 | Something live|#live|Marks moments while OBS records|One large round button|OBS off or locked → says what to do |
 
 ## Compose
 
@@ -77,7 +77,7 @@ Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one r
 | 31 | Confirm approval|New|Confirm current revision and Vault copy|Bottom sheet with explicit Approve|Cancel returns to review |
 | 32 | Approved|#job/id|Show Vault entry and export action|Open saved version|Approval never posts |
 | 33 | Export|saveAll|Download ordered images and copy caption|Native share or save with fallback links|Retry incomplete saves |
-| 34 | Vault|#vault|Approved gallery under Projects|Dedicated Vault tab|Empty → explain approval |
+| 34 | Approved posts|#library|In the Library under Ready to post and Posted|Same|Empty → explain approval |
 | 35 | Vault detail|#vault/id|Immutable preview and export options|Swipe saved slides, copy, save|No edits to archived content |
 | 36 | Posted flag|#vault/id|Manual status toggle|Mark posted or undo|Changes metadata only |
 
@@ -85,10 +85,10 @@ Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one r
 
 | ID | View | Code anchor | Desktop | Mobile PWA | Edge case or constraint |
 |---|---|---|---|---|---|
-| 37 | Profile|#profile|Avatar menu with account labels|Profile tab|Labels do not sign in |
+| 37 | Settings|#settings|Usual look for videos, accounts, notifications, appearance|Same|Account labels do not sign in |
 | 38 | Add or edit label|#account/id|Platform and handle form|Full-page form|Never include handles in exports |
-| 39 | Appearance|applyTheme|Settings popover|Profile theme selector|Ivory, Midnight or system |
-| 40 | Recovery|New|Missing project or invalid link → Projects|Back to Home and retry|No raw error dumps |
+| 39 | Appearance|applyTheme|In Settings and in the header|Same|Ivory, Midnight or system |
+| 40 | Recovery|New|Missing post or invalid link → Library|Back to Home and retry|No raw error dumps |
 
 ## Roadmap
 
@@ -101,6 +101,6 @@ Read CLAUDE.md first. Work in ink/web/index.html, app.css and app.js. Keep one r
 | 45 | Video delivery|Later|Render progress and MP4 review|Preview and save video|Retry interrupted render |
 | 46 | Brand profiles|Later|Per-account visual style and caption voice|Profile presets|Keep author text protected |
 | 47 | Linked publishing|Later|Connect, choose destination, preview, confirm, receipt|Authorization return and explicit confirmation|Revoked access and duplicate prevention |
-| 48 | Long-form video|Later|Project setup, timeline, chapters, render|Review chapters and approve|Separate future scope |
+| 48 | Long recordings|Built (up to 2 hours; over 30 minutes only clips)|Clip list, player with Start here and End here|Same|One finished video is at most 30 minutes |
 | 49 | Clip list|Built (`clipList` in `clips.js`, `#/job/<slug>` of a video over 2 minutes)|Keep or skip each clip, play it in place, make many at once|Same rows, sticky Make bar|The whole video is at `/whole`; none found offers both ways on |
 

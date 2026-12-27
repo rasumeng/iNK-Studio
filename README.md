@@ -25,8 +25,13 @@ py -3.12 -m venv .venv
 .venv\Scripts\ink serve                             # the phone app, see below
 ```
 
-The phone app also makes **quote cards**: one image from up to 400 characters, or from a line of a finished poem,
-on Ivory or Midnight paper. Its Profile page holds labels for the accounts you post to, with no sign-in.
+The app has three places. **Start** asks what you have: a video, words, or something live. **Library** holds everything you
+made, from drafts to posted. **Settings** holds your usual look for videos, notifications, and labels for the accounts
+you post to, with no sign-in.
+
+**Words** become slides, a quote card, a text reel or a reel with moving pictures, or several of these at once from the same text.
+
+**Quote cards** are one image from up to 400 characters, or from a line of a longer text, on Ivory or Midnight paper.
 
 **Text reels** turn a quote, tips, a story or a poem into a silent 1080x1920 video on Ivory or Midnight paper.
 Each line or sentence gets its own screen, long enough to read, clear of Instagram's buttons. You can change the pace,
@@ -36,14 +41,20 @@ add a pause, emphasise a line and pick the cover. Add the song in Instagram. Ree
 winget install Gyan.FFmpeg
 ```
 
-**Edited reels** start from a video you recorded. In the app, open Create, Reels, Edit a video. The studio hears the words
+**Edited reels** start from a video you recorded, up to 2 hours long. In the app, open Start, A video: pick one from the videos
+folder of the laptop, or upload one. The studio hears the words
 (this needs the `[voice]` install), works out what kind of video it is, and suggests a style and cuts. You can switch
 off any cut, correct the captions and try another style before it makes the reel. Your original is never changed. From a talk
 over 2 minutes it also suggests clips, best first: keep the ones you like and make them all at once, each as a post of its
-own, or open one to change it first. The whole video stays there to edit too. You can also show a card or your own picture for a few
+own, or open one to change it first. The whole video stays there to edit too, up to 30 minutes; a longer recording only gives
+clips. A wide video can fill the screen, with the view following the person who speaks. You can also show a card or your own picture for a few
 seconds at any word; when you say a list ("First, … Second, …"), it suggests a card for each point.
 To search free pictures and clips too, make a free [Pixabay](https://pixabay.com/api/docs/) account and run `ink pixabay`
 once. It asks for your key and saves it in `config.json`. Only your search words go to Pixabay.
+
+**Something live** marks good moments while [OBS](https://obsproject.com) records on the laptop. In OBS, open Tools, WebSocket
+Server Settings, and turn the server on. Then open Start, Something live on the phone, and press the big button whenever something good
+happens. When you stop, the studio suggests clips around your marks.
 
 **Generated reels** put your words over moving pictures drawn by code: rain, stars, a sunrise, bright type, a paper map or
 a soft drift. Say what it should feel like, and the model (or simple rules) plans a picture and a movement for each line.
@@ -93,7 +104,7 @@ running, and leaves it on when you stop the studio.
 
 **Notifications**
 
-Open the studio from its Home Screen icon, then turn them on under Profile, or tap "Tell me when it's done" while something
+Open the studio from its Home Screen icon, then turn them on under Settings, or tap "Tell me when it's done" while something
 is being made. It works in a browser on the laptop too; each device is turned on by itself. You hear when something that
 took more than 20 seconds is ready, needs you or has stopped. Clips made together are one notification.
 
