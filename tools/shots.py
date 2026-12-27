@@ -8,6 +8,7 @@ Saves design/<name>-<size>-<theme>.png. Uses a throwaway jobs folder, never the 
 
 import argparse
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -43,13 +44,25 @@ TIPS = """Three small habits that made my mornings easier
 SAID = """So um, here are three things I wish I knew before I grew tomatoes. First, plant them deep, right up to the top leaves.
 Second, water the the soil and not the leaves. And um, third, pick them early and let them finish on the window."""
 
+TALK = SAID + """
+Nobody tells you the first year is mostly waiting. You dig, you plant, and then you stand there with a hose. I checked the
+beds every morning before work, and nothing had changed. That slow part is what I ended up loving.
+Why do we water at noon? Because it is when we remember. The plants would rather have it early, when the ground is still
+cool. Half of what you pour at noon is gone by one.
+Here is the mistake I made with the beans. I planted all of them in one weekend, so they were all ready in one weekend.
+We ate beans for nine days. Now I plant a short row every two weeks, and there is always a little.
+My neighbor never measures anything. She pushes a finger into the soil and knows. I bought a meter, two apps and a chart, and
+she still wins every year. So I put the chart away and started using my hands.
+People ask me if it saves money. It does not, not the way I do it. But I know what a carrot is supposed to taste like, and I
+am outside for an hour every day. That is worth more to me than the shopping."""
 
-def sample_clip(root, folder):
+
+def sample_clip(root, folder, said=SAID):
     """An uploaded video with made-up speech, so no speech model is needed."""
     from ink import clip, jobs
 
     words, at = [], 1.2
-    for word in SAID.split():
+    for word in said.split():
         words.append([word, round(at, 2)])
         at += 1.9 if word[-1] in ".!?" else 0.34
     seconds = round(at, 1)
@@ -82,7 +95,7 @@ def sample_stock(folder):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel} and {clip} become the sample jobs")
+    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel}, {clip} and {talk} (a long one) become the sample jobs")
     ap.add_argument("name")
     ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
     a = ap.parse_args()
@@ -102,7 +115,7 @@ def main():
         card = jobs.create_job(root, "I leave the second cup out\nin case the day has company.", "Company", "", {},
                                content_type=jobs.SINGLE)
         reel = jobs.create_job(root, TIPS, "Three small habits", "", {}, content_type=jobs.REEL)
-        clip = sample_clip(root, tmp) if "{clip}" in a.route else None
+        clip = sample_clip(root, tmp, TALK if "{talk}" in a.route else SAID) if re.search("{clip}|{talk}", a.route) else None
         if clip:
             sample_stock(tmp)
             config["pixabay_key"] = "made-up"
@@ -117,7 +130,7 @@ def main():
         while not web.started:
             time.sleep(0.05)
         base = f"http://127.0.0.1:{port}"
-        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, clip=clip and clip.name)
+        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, clip=clip and clip.name, talk=clip and clip.name)
         with sync_playwright() as p:
             browser = p.chromium.launch()
             for size, (w, h) in SIZES.items():

@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, llm, poem, profile, reel, scene, speak, stock, vault, voice
+from ink import clip, jobs, llm, moments, poem, profile, reel, scene, speak, stock, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -33,6 +33,7 @@ MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
     "look": "Working out what kind of video it is",
+    "finds": "Looking for clips",
     "analysis": "Checking spelling",
     "storyboard": "Choosing slide breaks",
     "plan": "Planning the scenes",
@@ -216,6 +217,7 @@ def job_view(job, config, worker):
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
+        **({"from": data["from"]} if data.get("from") else {}),
         **_layout(job, data, config),
     }
 
@@ -251,10 +253,34 @@ def _clip_view(job, data, config):
     fixed = data["clip"].get("words", {})
     return {**film, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
-            "moments": heard.get("moments", []), "whole": not data["clip"].get("part"),
+            "moments": _moments(job, heard), "clipping": bool(data.get("clipping")), "whole": not data["clip"].get("part"),
             "chosen": data["clip"].get("shows", []), "stock": bool(config.get("pixabay_key")),
             "ideas": clip.ideas([[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]),
             "words": [{"text": fixed.get(str(i), w), "heard": w, "at": at} for i, (w, at) in enumerate(heard["words"])]}
+
+
+def _moments(job, heard):
+    """[[start, end]] of the clips that were found, or what a video from before clips had."""
+    return [c["part"] for c in jobs.clips(job)] or heard.get("moments", [])
+
+
+def _clips_view(job, config, worker):
+    """The clips of a recording, to keep, skip or make."""
+    heard, data = jobs.clip_heard(job), jobs.read_job(job)
+    fixed = data["clip"].get("words", {})
+    style = data["clip"].get("style") or heard["style"]
+    off = data["clip"].get("keep", [])
+    cuts = [c for c in clip.find_cuts(heard, heard["seconds"], style) if c["id"] not in off]
+    kept = clip.kept_parts(cuts, heard["seconds"])
+    rows = []
+    for row in jobs.clips(job):
+        start, end = row["part"]
+        said = [fixed.get(str(i), w) for i, (w, at) in enumerate(heard["words"]) if start <= at + 0.05 < end]
+        made = job_view(job.parent / row["job"], config, worker) if row["job"] else None
+        rows.append({**row, "opening": " ".join(filter(None, said[:24])),
+                     "seconds": round(sum(max(0, min(b / clip.FPS, end) - max(a / clip.FPS, start)) for a, b in kept), 1),
+                     "made": made and {k: made[k] for k in ("title", "state", "progress", "slide_rev", "video")}})
+    return {"clips": rows, "clipping": bool(data.get("clipping")), "original_seconds": heard["seconds"]}
 
 
 def _layout(job, data, config):
@@ -297,6 +323,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
     app.state.worker = worker
     app.state.token = token
     pairing = pairing or Pairing()
+    clips_lock = threading.Lock()
     app.state.pairing = pairing
 
     def _authorised(request):
@@ -522,6 +549,69 @@ def create_app(config=None, run=None, token=None, pairing=None):
                 raise HTTPException(400, str(e)) from None
         worker.submit(job)
         return await run_in_threadpool(job_view, job, config, worker)
+
+    @app.get("/api/jobs/{slug}/clips")
+    def get_clips(slug: str):
+        try:
+            return _clips_view(_job(slug), config, worker)
+        except (OSError, ValueError, KeyError):
+            raise HTTPException(409, "this video has not been listened to yet") from None
+
+    def _parts(parts):
+        if not isinstance(parts, list) or not all(
+                isinstance(p, list) and len(p) == 2 and all(type(n) in (int, float) for n in p) for p in parts):
+            raise HTTPException(400, "a clip is [start, end] in seconds")
+        return parts
+
+    @app.post("/api/jobs/{slug}/clips")
+    def make_clips(slug: str, payload: dict = Body(...)):
+        """Each part becomes a post of its own. With make false it is only opened, to be edited first."""
+        parts, make = _parts(payload.get("parts")), payload.get("make", True) is not False
+        with clips_lock:  # a second tap must not make them twice
+            job = _idle(slug)
+            try:
+                made = jobs.make_clips(job, parts, make)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+        for one in made:
+            worker.submit(one)
+        return {**_clips_view(job, config, worker), "jobs": [one.name for one in made]}
+
+    @app.post("/api/jobs/{slug}/clips/pick")
+    def pick_clip(slug: str, payload: dict = Body(...)):
+        [part] = _parts([payload.get("part")])
+        with clips_lock:
+            job = _idle(slug)
+            try:
+                jobs.pick_clip(job, part, payload.get("pick"))
+            except (OSError, ValueError, KeyError) as e:
+                raise HTTPException(400, str(e)) from None
+        return _clips_view(job, config, worker)
+
+    @app.post("/api/jobs/{slug}/clips/find")
+    def find_clips(slug: str):
+        """Look for clips in a video that was uploaded before the studio did so by itself."""
+        job = _idle(slug)
+        try:
+            jobs.find_clips(job)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.get("/api/jobs/{slug}/still")
+    def still(slug: str, at: float = 0):
+        """One small picture of the recording, for the list of clips."""
+        path = _job(slug) / jobs.BASE
+        if not path.is_file() or not 0 <= at <= clip.MAX_SECONDS:
+            raise HTTPException(404, "no picture")
+        try:
+            data = moments.still(path, at)
+        except RuntimeError:
+            data = b""
+        if not data:
+            raise HTTPException(404, "no picture")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/jobs/{slug}/source")
     def clip_source(slug: str):
