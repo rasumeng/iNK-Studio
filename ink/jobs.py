@@ -455,7 +455,7 @@ def _clip_hashes(job, data, config):
     heard = clip_heard(job) if listened and (job / "look.json").exists() else None
     analysis = _read_json(job, "analysis.json") if (job / "analysis.json").exists() else None
     return {
-        "listen": _json_hash({"source": data["source"]}),
+        "listen": _json_hash({"source": data["source"], "ears": 2}),  # a new number listens again to videos heard before
         "look": _json_hash({"source": data["source"]}) if listened else None,
         "analysis": _json_hash({"text": clip.transcript(heard, data["clip"])}) if heard else None,
         "caption": _json_hash({"title": data["title"], "signature": config.get("signature", ""), **_set(data, "caption"),
@@ -595,7 +595,7 @@ def run_job(job, config, on_stage=None):
         if on_stage:
             on_stage(stage)
         if stage == "listen":
-            info = clip.make_base(job / SOURCE, job / BASE)
+            info = clip.probe(job / SOURCE) if (job / BASE).exists() else clip.make_base(job / SOURCE, job / BASE)
             heard = {**clip.hear(job / BASE, info), "seconds": info["seconds"], "sound": info["sound"]}
             _done(job, data, ran, stage, digest, _put(job, data, "heard.json", _dump(heard)))
         elif stage == "look":

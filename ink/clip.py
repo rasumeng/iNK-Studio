@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -148,14 +149,23 @@ def contact_sheet(source, seconds):
         return (Path(tmp) / "all.jpg").read_bytes()
 
 
+def _tones(samples, rate):
+    """How loud each block is, in dB, in 16 bands between 250 and 4000 Hz: where a voice is, above hum and bass."""
+    import numpy as np
+    size = int(rate * BLOCK)
+    blocks = samples[:len(samples) // size * size].reshape(-1, size) * np.hanning(size)
+    power = np.abs(np.fft.rfft(blocks, axis=1)) ** 2 / size ** 2
+    edges = np.geomspace(250, 4000, 17) * size / rate
+    return 10 * np.log10(np.stack([power[:, int(a):max(int(a) + 1, int(b))].sum(axis=1)
+                                   for a, b in zip(edges, edges[1:])], axis=1) + 1e-10)
+
+
 def quiet_parts(samples, rate):
     """[(start, end)] of the silences, judged against how loud this recording is."""
     import numpy as np
-    size = int(rate * BLOCK)
-    if len(samples) < size * 10:
+    if len(samples) < int(rate * BLOCK) * 10:
         return []
-    blocks = samples[:len(samples) // size * size].reshape(-1, size)
-    level = 20 * np.log10(np.sqrt((blocks ** 2).mean(axis=1)) + 1e-5)
+    level = 10 * np.log10((10 ** (_tones(samples, rate) / 10)).sum(axis=1))
     floor, speech = np.percentile(level, 10), np.percentile(level, 95)
     if speech - floor < 12:  # music, or noise all the way through: nothing here is a pause
         return []
@@ -168,18 +178,112 @@ def hear(base, info):
     """{"words": [[word, start]], "quiet": [[start, end]]} of the base video."""
     if not info["sound"]:
         return {"words": [], "quiet": []}
-    words = voice.listen(base)
+    model = voice.load_model()
+    words = model and voice.listen(base, model)
     if words is None:
         raise ValueError("editing a video needs the speech model: run `pip install -e .[voice]` and try again online")
     import numpy as np
     raw = _ffmpeg("-i", base, "-map", "0:a:0", "-ac", 1, "-ar", voice.RATE, "-f", "f32le", "-")
-    quiet = quiet_parts(np.frombuffer(raw, dtype="float32"), voice.RATE)
-    return {"words": [[w, _snap(round(at, 3), quiet)] for w, at in words], "quiet": quiet}
+    sound = np.frombuffer(raw, dtype="float32")
+    words, quiet = settle([[w, round(at, 3)] for w, at in words], quiet_parts(sound, voice.RATE))
+    return {"words": sharpen(words, quiet, sound, voice.RATE,
+                             lambda part: model.recognize(part, sample_rate=voice.RATE).text), "quiet": quiet}
 
 
-def _snap(at, quiet):
-    """The speech model often puts a word a little early, inside the silence before it."""
-    return next((b for a, b in quiet if a <= at < b and b - at < 0.6), at)
+def _next_sound(at, quiet):
+    """When the silence at this moment ends, past any click too short to be a word. Outside a silence, the same moment."""
+    for a, b in quiet:
+        if a - 0.06 <= at < b:
+            at = b
+    return at
+
+
+def settle(words, quiet):
+    """The words moved out of the silences, and the silences without any soft talking.
+
+    The speech model marks a word a little early, inside the silence before it, or late, after a short word has ended.
+    A word heard well inside a "silence" was said softly, so that stretch is not silence."""
+    out, left = [list(w) for w in words], []
+    for a, b in quiet:
+        soft = []
+        for i, (word, at) in enumerate(words):
+            if not a <= at < b:
+                continue
+            sound, back = _next_sound(at, quiet), max(out[i - 1][1] + 0.04 if i else 0, a - 0.2)
+            late = at - a < 0.25 and (word[-1:] in tuple(".,?!;:") or sound - at >= 0.6)
+            if late and not any(c <= back < d for c, d in quiet):
+                out[i][1] = round(back, 3)
+            elif sound - at < 0.6 and word[-1:] not in tuple(".?!"):
+                out[i][1] = sound
+            else:
+                soft.append(at)
+        ends = [a, *(t for at in soft for t in (at - 0.3, at + 0.6)), b]
+        left += [(round(c, 3), round(d, 3)) for c, d in zip(ends[::2], ends[1::2]) if d - c >= 0.2]
+    return _in_order(out), left
+
+
+def _in_order(words):
+    for one, after in zip(words, words[1:]):
+        after[1] = max(after[1], one[1])
+    return words
+
+
+def sharpen(words, quiet, sound, rate, understand):
+    """The speech model marks a word up to a quarter of a second early or late, so a cut at its mark leaves part of an
+    "um" in, or takes part of the next word. Each slip is cut at the moments nearby where the sound changes most, and
+    `understand` (sound to text) hears every try: the one that sounds most like the sentence without the slip wins."""
+    import numpy as np
+    out, tones = [list(w) for w in words], _tones(sound, rate)
+    rise = np.zeros(len(tones) + 2)
+    for k in range(3, len(tones) - 3):
+        rise[k] = np.maximum(tones[k:k + 3].mean(axis=0) - tones[k - 3:k].mean(axis=0), 0).sum()
+
+    def begins(low, high):  # the three clearest starts of a sound
+        spots = range(max(1, round(low / BLOCK)), min(len(tones) - 1, round(high / BLOCK) + 1))
+        peaks = [k for k in spots if rise[k] > 0 and rise[k] >= rise[k - 1] and rise[k] >= rise[k + 1]]
+        return [round(k * BLOCK, 3) for k in sorted(peaks, key=lambda k: -rise[k])[:3]]
+
+    for i, n, _ in slips(words):
+        near = [out[k] for k in range(max(0, i - 4), min(len(words), i + n + 4))]
+        wanted = [_plain(w) for w, _ in out[max(0, i - 4):i] + out[i + n:i + n + 4] if _plain(w) not in FILLERS]
+        at, after = words[i][1], words[i + n][1] if i + n < len(words) else len(sound) / rate
+        left = max(0, near[0][1] - 0.2)
+        right = words[i + n + 4][1] if i + n + 4 < len(words) else min(len(sound) / rate, near[-1][1] + 1)
+        best = None
+        for start in begins(max(at - 0.3, out[i - 1][1] + 0.05 if i else 0), at + 0.25) or [at]:
+            for end in begins(max(after - 0.25, start + 0.1), after + 0.25) or [after]:
+                kept = [sound[int(left * rate):int((start - 0.04) * rate)], sound[int((end - 0.04) * rate):int(right * rate)]]
+                got = [_plain(w) for w in understand(np.concatenate(kept)).split()]
+                score = (round(SequenceMatcher(None, wanted, got, autojunk=False).ratio(), 3),
+                         rise[round(start / BLOCK)] + rise[round(end / BLOCK)])
+                if best is None or score > best[0]:
+                    best = score, start, end
+        out[i][1] = best[1]
+        if i + n < len(words):
+            out[i + n][1] = _next_sound(best[2], quiet)
+    return _in_order(out)
+
+
+def slips(words):
+    """[(first word, how many, "filler" or "repeat")]: the ums, and words said twice by accident."""
+    plain, out, i = [_plain(w) for w, _ in words], [], 0
+    while i < len(words):
+        if plain[i] in FILLERS:
+            out.append((i, 1, "filler"))
+            i += 1
+            continue
+        for n in (4, 3, 2, 1):
+            again = plain[i:i + n]
+            # A repeated sentence is meant, and so are "I know you, you know me" and "what it takes to be to be happy".
+            ended = (any(w[0][-1:] in ".!?" for w in words[i:i + n]) or words[i:i + n][-1][0][-1:] == ","
+                     or again == ["to", "be"])
+            if (len(plain) >= i + 2 * n and again == plain[i + n:i + 2 * n] and not ended
+                    and (len(set(again)) > 1 or n == 1 and again[0] in STUTTERS)):
+                out.append((i, n, "repeat"))
+                i += n - 1
+                break
+        i += 1
+    return out
 
 
 def suggest(kind, words, seconds):
@@ -215,7 +319,6 @@ def find_cuts(heard, seconds, style):
             cuts.append({"id": f"{kind}-{round(moment * 100)}", "kind": kind, "start": round(start, 2),
                          "end": round(end, 2), "text": text})
 
-    plain = [_plain(w) for w, _ in words]
     starts = [at for _, at in words] + [seconds]
     first, last = starts[0], starts[-2]
     for a, b in heard["quiet"]:
@@ -226,23 +329,8 @@ def find_cuts(heard, seconds, style):
     tail = next((a for a, b in heard["quiet"] if a > last and b > seconds - 1), None)
     if tail is not None and seconds - tail > 1:
         cut("end", tail, tail + 0.5, seconds)
-    i = 0
-    while i < len(words):
-        if rules["fillers"] and plain[i] in FILLERS:
-            cut("filler", starts[i], starts[i] - 0.04, starts[i + 1] - 0.04, words[i][0])
-            i += 1
-            continue
-        for n in (4, 3, 2, 1):
-            again = plain[i:i + n]
-            # A repeated sentence is meant, and so are "I know you, you know me" and "what it takes to be to be happy".
-            ended = (any(w[0][-1:] in ".!?" for w in words[i:i + n]) or words[i + n - 1][0][-1:] == ","
-                     or again == ["to", "be"])
-            if (rules["fillers"] and len(plain) >= i + 2 * n and again == plain[i + n:i + 2 * n] and not ended
-                    and (len(set(again)) > 1 or n == 1 and again[0] in STUTTERS)):
-                cut("repeat", starts[i], starts[i] - 0.04, starts[i + n] - 0.04, " ".join(w for w, _ in words[i:i + n]))
-                i += n - 1
-                break
-        i += 1
+    for i, n, kind in slips(words) if rules["fillers"] else []:
+        cut(kind, starts[i], starts[i] - 0.04, starts[i + n] - 0.04, " ".join(w for w, _ in words[i:i + n]))
     return sorted(cuts, key=lambda c: c["start"])
 
 

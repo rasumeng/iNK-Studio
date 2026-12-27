@@ -48,21 +48,28 @@ def _plain(word):
     return re.sub(r"[^\w]", "", word.lower())
 
 
-def listen(path):
-    """[(word, start)] heard in the recording, or None when the speech model is missing."""
+def load_model():
+    """The speech model, or None when it is missing."""
     try:
-        import numpy as np
         import onnx_asr
     except ImportError:
         return None
-    raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", str(path), "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"],
-                         check=True, capture_output=True).stdout
-    sound = np.frombuffer(raw, dtype="float32")
     try:
-        model = onnx_asr.load_model(MODEL, quantization="int8").with_timestamps()
+        return onnx_asr.load_model(MODEL, quantization="int8").with_timestamps()
     except Exception as e:  # the first use downloads it, which needs the internet
         print(f"the speech model did not load, so the words are spread evenly: {e}")
         return None
+
+
+def listen(path, model=None):
+    """[(word, start)] heard in the recording, or None when the speech model is missing."""
+    model = model or load_model()
+    if model is None:
+        return None
+    import numpy as np
+    raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", str(path), "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"],
+                         check=True, capture_output=True).stdout
+    sound = np.frombuffer(raw, dtype="float32")
     heard, begin = [], 0
     while begin < len(sound):  # the model wants short pieces, so cut at the quietest moment between 15 and 25 seconds
         end = len(sound)
