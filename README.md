@@ -120,7 +120,8 @@ Optional, in `config.json` next to this file (gitignored):
 
 ```json
 {"signature": "", "signature_image": "signature.png", "model": "qwen3.5:4b", "jobs_dir": "C:/somewhere/else",
- "vault_dir": "C:/somewhere/ink-vault", "pixabay_key": ""}
+ "vault_dir": "C:/somewhere/ink-vault", "pixabay_key": "",
+ "videos_dir": ""}
 ```
 
 ## Fonts
