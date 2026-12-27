@@ -8,7 +8,7 @@ const MAX_CARD = 400;  // same limit as MAX_CARD on the laptop
 const REEL = "post.reel.text";
 const SCENE = "post.reel.scene";
 const CLIP = "post.reel.clip";
-const CLIP_STAGES = ["listen", "look", "analysis", "caption", "songs", "slides"];
+const CLIP_STAGES = ["listen", "look", "frame", "finds", "analysis", "caption", "songs", "slides"];
 const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
@@ -37,7 +37,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 15;
+const API_VERSION = 16;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -82,7 +82,7 @@ function percent(job) {
   if (job.state === "queued") return 4;
   const stages = job.content_type === CLIP ? CLIP_STAGES : STAGES;
   const i = stages.indexOf(p.stage);
-  return i < 0 ? 8 : Math.round(((i + 0.5) / stages.length) * 100);
+  return i < 0 ? 8 : Math.round(((i + (p.share ?? 0.5)) / stages.length) * 100);
 }
 
 const STATE_TEXT = {

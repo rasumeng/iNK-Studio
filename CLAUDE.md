@@ -54,6 +54,12 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/moments.py`: finds clips in a talk over 2 minutes (`finds.json`), a few minutes of it at a time. The model picks sentence
   numbers and a reason from a fixed list; rules do the rest. Not hashed, so tune it freely. Each clip the author makes is a
   job of its own (`from` names the recording) with the video files hard-linked, so it lives on without the recording
+- `ink/recording.py`: videos over 10 minutes (up to 2 hours) and videos picked on the laptop, which stay where they are. A long one gets a
+  light copy to preview (`base.mp4`), is heard in pieces, and its clips are drawn from the original and keep only the words around them. Over 30 minutes
+  it only gives clips. It also raises the limits in `clip.py` from outside. Not hashed: raise `DRAWN` to redraw finished clips on purpose
+- `ink/frame.py`, `ink/data/yunet.onnx`: finds the speaker in a wide video (`frame.json`) so that it can fill the screen. Only where a face is gets saved
+- `ink/live.py`: marks moments while OBS records, over OBS's own WebSocket server on this laptop. The marks (`marks` in the job) become the first clips
+- `ink/usual.py`: the usual look new videos start with (`<jobs>/usual.json`)
 - `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches. Only the search words leave the
   laptop, the key stays in `config.json` (never in a log, error or answer), and the page each came from is saved with the post
 - `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)

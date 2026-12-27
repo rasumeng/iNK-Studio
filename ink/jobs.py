@@ -9,7 +9,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, clip, extras, frame, llm, look, moments, poem, recording, reel, render, scene, speak, voice
+from ink import card, clip, extras, frame, llm, look, moments, poem, recording, reel, render, scene, speak, usual, voice
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
@@ -211,6 +211,29 @@ def create_job(root, text, title, model, fixes, number=None, content_type=CAROUS
     return job
 
 
+def create_posts(root, text, title, model, kinds, account=None):
+    """The same words as several posts, one for each content type. All are made, or none."""
+    if not kinds or len(set(kinds)) != len(kinds) or not set(kinds) <= set(TEMPLATES):
+        raise ValueError("choose what to make from it")
+    made = []
+    try:
+        for kind in kinds:
+            words = text
+            if kind == SINGLE and len(_normalise(text)) > MAX_CARD:  # one line of it, word for word
+                fixed = poem.fix_spelling(_normalise(text), {})[0]
+                said = [{"text": s} for row in fixed.split("\n") if row.strip() for s in poem._sentences(row.strip())]
+                words = (extras.pull_quote(poem.split_units(fixed), poem.is_verse(fixed))
+                         or extras.pull_quote([*said, {"text": ""}], False))
+                if not words:
+                    raise ValueError("no single line of this fits on a card: leave the card out")
+            made.append(create_job(root, words, title, model, {}, content_type=kind, account=account))
+    except (OSError, ValueError):
+        for job in made:
+            shutil.rmtree(job, ignore_errors=True)
+        raise
+    return made
+
+
 def create_clip(root, video, title, model, account=None, stays=False, marks=()):
     """A job around a recorded video, which is moved into the job folder and never changed.
 
@@ -226,12 +249,13 @@ def create_clip(root, video, title, model, account=None, stays=False, marks=()):
     while job.exists():
         n += 1
         job = Path(root) / f"{slug}-{n}"
+    chosen, fill = usual.options(root)
     data = {"title": title, "number": 0, "model": model, "fixes": {}, "content_type": CLIP, "template": "ivory",
-            "source": recording.digest(video), "clip": {}, "clipping": True, "approved": False, "done": {}, "written": {},
+            "source": recording.digest(video), "clip": chosen, "usual": chosen, "clipping": True, "approved": False, "done": {}, "written": {},
             **({"account": account} if account else {}), **({"marks": sorted(marks)} if marks else {}),
             **({"long": info["seconds"]} if info["seconds"] > recording.PLAIN else {}),
             **({"wide": True} if frame.installed() and recording.is_wide(video) else {}),
-            **({"file": str(video.resolve())} if stays else {})}
+            **({} if fill else {"fill": False}), **({"file": str(video.resolve())} if stays else {})}
     job.mkdir(parents=True)
     if not stays:
         replace(video, job / SOURCE)
@@ -712,7 +736,7 @@ def _retry(job, data, stage):
         return False
     if stage == "storyboard" and (data.get("slide_text") or data.get("own_slides") or set(data.get("look") or {}) - {"0"}):
         return False  # new breaks would no longer line up with the slides the author retyped or arranged
-    if stage == "look" and (data.get("make") or data.get("clip")):
+    if stage == "look" and (data.get("make") or data.get("clip", {}) != data.get("usual", {})):
         return False  # the author has started editing in the suggested style
     if stage == "finds" and (data.get("picks") or data.get("clips")):
         return False  # the author has been through these

@@ -22,13 +22,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, vault, voice
+from ink import clip, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, usual, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 15  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 16  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -317,8 +317,10 @@ def _clip_view(job, data, config):
         view = jobs.clip_view(job, data)
     except (OSError, ValueError) as e:
         return {"problem": str(e), "words": [], "cuts": [], "captions": [], "parts": []}
-    fixed = data["clip"].get("words", {})
-    return {**film, "view": view, "only_clips": jobs._only_clips(data), "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
+    fixed, only_clips = data["clip"].get("words", {}), jobs._only_clips(data)
+    if only_clips:  # nobody edits two hours word by word, and sending them would make every screen slow
+        heard = {**heard, "words": [], "quiet": []}
+    return {**film, "view": view, "only_clips": only_clips, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
             "moments": _moments(job, heard), "clipping": bool(data.get("clipping")), "whole": not data["clip"].get("part"),
             "chosen": data["clip"].get("shows", []), "stock": bool(config.get("pixabay_key")),
@@ -405,7 +407,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
     app.state.push = push
     app.state.token = token
     pairing = pairing or Pairing()
-    clips_lock = threading.Lock()
+    clips_lock, live_lock = threading.Lock(), threading.Lock()
     app.state.pairing = pairing
 
     def _authorised(request):
@@ -540,10 +542,19 @@ def create_app(config=None, run=None, token=None, pairing=None):
             if row["state"] == "broken":
                 continue
             try:
-                rows.append(job_view(root / row["slug"], config, worker))
+                view = job_view(root / row["slug"], config, worker)
+                view.pop("clip", None)  # every word of every video: only its own screen needs them
+                rows.append(view)
             except (OSError, ValueError):
                 continue
         return rows
+
+    def _title(title, text):
+        """The author's title, or the first line of the text."""
+        if title.strip():
+            return title.strip()
+        first = next(line for line in text.splitlines() if line.strip())
+        return poem.fix_spelling(first, {})[0].strip().rstrip(".,;:!?")[:60]  # spelling only, as in the text itself
 
     @app.post("/api/jobs")
     def new_job(payload: dict = Body(...)):
@@ -553,10 +564,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
             raise HTTPException(400, "the text is empty")
         if len(text) > MAX_POEM:
             raise HTTPException(413, f"the text is longer than {MAX_POEM} characters")
-        if not title:
-            first = next(line for line in text.splitlines() if line.strip())
-            first = poem.fix_spelling(first, {})[0]  # spelling only, same rule as the poem itself
-            title = first.strip().rstrip(".,;:!?")[:60]
+        title = _title(title, text)
         options = {k: payload[k] for k in ("content_type", "template", "feel") if payload.get(k) is not None}
         if not all(isinstance(v, str) for v in options.values()):
             raise HTTPException(400, "content_type, template and feel must be text")
@@ -566,6 +574,89 @@ def create_app(config=None, run=None, token=None, pairing=None):
         except FileExistsError as e:
             raise HTTPException(409, str(e)) from None
         except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.post("/api/posts")
+    def new_posts(payload: dict = Body(...)):
+        """The same words in several formats at once: {"text", "title", "formats": content types}."""
+        text, title, kinds = payload.get("text"), payload.get("title") or "", payload.get("formats")
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(400, "the text is empty")
+        if len(text) > MAX_POEM:
+            raise HTTPException(413, f"the text is longer than {MAX_POEM} characters")
+        if not isinstance(title, str) or not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds):
+            raise HTTPException(400, "title or formats has the wrong type")
+        try:
+            made = jobs.create_posts(root, text, _title(title, text), config.get("model", ""), kinds, _account_for(payload))
+        except FileExistsError as e:
+            raise HTTPException(409, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        for job in made:
+            worker.submit(job)
+        return {"jobs": [job_view(job, config, worker) for job in made]}
+
+    @app.get("/api/usual")
+    def get_usual():
+        """The look every new recording starts with."""
+        return usual.load(root)
+
+    @app.post("/api/usual")
+    def set_usual(payload: dict = Body(...)):
+        try:
+            return usual.save(root, payload)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    def _live(step):
+        try:
+            with live_lock:
+                return step(root)
+        except live.Problem as e:
+            raise HTTPException(409, str(e)) from None
+
+    @app.get("/api/live")
+    def live_status():
+        """What OBS is doing on the laptop, and the moments marked so far."""
+        return _live(live.status)
+
+    @app.post("/api/live/start")
+    def live_start():
+        return _live(live.start)
+
+    @app.post("/api/live/mark")
+    def live_mark():
+        return _live(live.mark)
+
+    @app.post("/api/live/unmark")
+    def live_unmark():
+        return _live(live.unmark)
+
+    @app.post("/api/live/forget")
+    def live_forget():
+        """Leave a finished recording alone. The file stays where OBS put it."""
+        with live_lock:
+            live.forget(root)
+        return _live(live.status)
+
+    @app.post("/api/live/finish")
+    def live_finish(payload: dict = Body(default={})):
+        """Stop, and look for clips: the marked moments come first."""
+        title = payload.get("title") or time.strftime("Recording %B %#d" if sys.platform == "win32" else "Recording %B %-d")
+        if not isinstance(title, str):
+            raise HTTPException(400, "the title has the wrong type")
+        account = _account_for(payload)
+
+        def finish(root):
+            path, marks = live.finish(root)
+            job = jobs.create_clip(root, path, title, config.get("model", ""), account, stays=True, marks=marks)
+            live.forget(root)
+            return job
+        try:
+            job = _live(finish)
+        except (OSError, ValueError) as e:
             raise HTTPException(400, str(e)) from None
         worker.submit(job)
         return job_view(job, config, worker)
