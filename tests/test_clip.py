@@ -26,6 +26,37 @@ def test_cuts_are_pauses_fillers_and_restarts_but_not_meant_repeats():
     assert {c["id"] for c in clip.find_cuts(HEARD, 12.0, "story")} <= {c["id"] for c in cuts}
 
 
+def test_a_long_talk_is_cut_calmly():
+    words = [["One", 1.0], ["two.", 2.0], ["Um,", 5.0], ["three", 6.0], ["four.", 7.0], ["Five", 9.0], ["six.", 10.5]]
+    quiet = [[2.4, 4.9], [5.3, 5.95], [6.3, 6.95], [7.3, 8.9], [9.3, 10.45]]
+    heard = {"words": words, "quiet": quiet, "style": "punchy", "seconds": 130.0}
+    tight, calm = clip.find_cuts(heard, 130.0, "punchy"), clip.find_cuts(heard, 130.0, "punchy", True)
+    assert [c["kind"] for c in tight] == ["start", "pause", "filler", "pause", "pause", "pause", "pause"]
+    # Short pauses stay, the pause and the um beside it are one cut, and "Five" is not left alone between two cuts.
+    assert [(c["kind"], c["start"], c["end"]) for c in calm] == [
+        ("start", 0, 0.8), ("pause", 2.62, 4.96), ("filler", 4.96, 5.96), ("pause", 7.52, 8.68)]
+    assert [c["id"] for c in clip.plan(heard, {})["cuts"]] == [c["id"] for c in calm]
+    assert len(clip.plan(heard, {"part": [0, 60]})["cuts"]) == len(tight)  # a short piece keeps its quick pace
+
+
+def test_a_zoom_stays_a_while():
+    assert clip._zooms([(0, 60), (90, 120), (150, 165), (200, 290), (300, 400)]) == [(90, 195)]
+    assert clip._zooms([(0, 100), (200, 210)]) == [(100, 110)] and clip._zooms([(0, 60), (90, 120)]) == []
+
+
+@pytest.mark.skipif(not _has_ffmpeg(), reason="ffmpeg is not installed")
+def test_the_sound_of_the_room_does_not_drop_at_a_join(tmp_path):
+    import wave
+    np = pytest.importorskip("numpy")
+    clip._ffmpeg("-f", "lavfi", "-i", "anoisesrc=amplitude=0.2:duration=4:seed=1:sample_rate=48000", tmp_path / "in.wav")
+    clip._cut_sound(tmp_path / "in.wav", [(0, 30), (60, 90), (100, 125)], tmp_path / "out.wav")
+    with wave.open(str(tmp_path / "out.wav")) as f:
+        sound = np.frombuffer(f.readframes(f.getnframes()), "<i2").reshape(-1, 2).astype(float)
+    assert len(sound) == 85 * 1600
+    usual = sound[10000:40000].std()
+    assert all(0.8 < sound[at - 240:at + 240].std() / usual < 1.2 for at in (48000, 96000))
+
+
 def test_only_the_chosen_part_is_in_the_video():
     card = {"kind": "card", "text": "Hi", "mark": "", "seconds": 1}
     choices = clip.clean_choices({}, {"part": [3.9, 6.9], "shows": [{**card, "at": 1}, {**card, "at": 6.2}]}, HEARD)
