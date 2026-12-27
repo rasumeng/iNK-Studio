@@ -138,8 +138,35 @@ def test_corrected_words_can_be_taken_back():
 
 
 def test_a_word_put_inside_the_silence_before_it_moves_to_its_sound():
-    assert clip._snap(5.5, [(3.8, 5.8)]) == 5.8
-    assert clip._snap(3.9, [(3.8, 5.8)]) == 3.9  # too far away to be the same word
+    assert clip.settle([["so", 3.0], ["Then", 5.5]], [(3.8, 5.8)]) == ([["so", 3.0], ["Then", 5.8]], [(3.8, 5.8)])
+    # Marked just after it ended: it belongs before the silence, not after it.
+    assert clip.settle([["the", 3.4], ["end.", 3.9]], [(3.8, 5.8)])[0] == [["the", 3.4], ["end.", 3.6]]
+    # A click inside the silence is not the start of a word.
+    assert clip.settle([["yes", 4.9]], [(3.8, 5.0), (5.04, 5.3)])[0] == [["yes", 5.3]]
+
+
+def test_soft_talking_is_not_silence():
+    words, quiet = clip.settle([["loud.", 1.0], ["it's", 3.0], ["okay.", 3.3]], [(1.5, 6.0)])
+    assert words == [["loud.", 1.0], ["it's", 3.0], ["okay.", 3.3]] and quiet == [(1.5, 2.7), (3.9, 6.0)]
+
+
+def test_an_um_is_cut_from_where_it_starts():
+    import numpy as np
+    rate, clock = 16000, np.arange(16000 * 4) / 16000
+    sound = np.random.default_rng(1).normal(0, 0.001, len(clock)).astype("float32")
+    for a, b, tone in ((0.5, 1.0, 500), (1.0, 1.6, 900), (1.6, 2.2, 1500), (2.2, 2.8, 700)):  # we, um, went, home
+        sound[int(a * rate):int(b * rate)] += 0.2 * np.sin(2 * np.pi * tone * clock[int(a * rate):int(b * rate)])
+
+    def understand(part):  # hears a word for each tone that lasts
+        size = rate // 20
+        tones = [round(np.abs(np.fft.rfft(part[k:k + size])).argmax() * 20 / 100) * 100
+                 for k in range(0, len(part) - size, size) if np.abs(part[k:k + size]).mean() > 0.05]
+        return " ".join(w for f, w in ((500, "we"), (900, "um"), (1500, "went"), (700, "home")) if tones.count(f) > 1)
+
+    heard = [["we", 0.5], ["um", 1.2], ["went", 1.45], ["home", 2.2]]  # marked late, and the next word early
+    words = clip.sharpen(heard, [], sound, rate, understand)
+    assert abs(words[1][1] - 1.0) < 0.05 and abs(words[2][1] - 1.6) < 0.05
+    assert heard[1][1] == 1.2 and [w for w, _ in words] == ["we", "um", "went", "home"]
 
 
 @pytest.fixture
