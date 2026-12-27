@@ -205,6 +205,7 @@ def studio(fakes, monkeypatch):
     def probe(path):
         if path.read_bytes() != b"a video":
             raise ValueError("that file is not a video the studio can read")
+        return {"seconds": 12.0, "sound": True, "hdr": False}
 
     monkeypatch.setattr(clip, "probe", probe)
     monkeypatch.setattr(clip, "make_base", make_base)

@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, llm, moments, notify, poem, profile, reel, scene, speak, stock, vault, voice
+from ink import clip, jobs, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -33,6 +33,7 @@ MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
     "look": "Working out what kind of video it is",
+    "frame": "Finding the speaker",
     "finds": "Looking for clips",
     "analysis": "Checking spelling",
     "storyboard": "Choosing slide breaks",
@@ -173,6 +174,13 @@ class Worker:
             self.changed.wait_for(lambda: self.version != version, timeout=timeout)
             return self.version
 
+    def forget(self, slug):
+        """A deleted job, so that a new one with its name starts clean."""
+        with self.changed:
+            self.progress.pop(slug, None)
+            self.version += 1
+            self.changed.notify_all()
+
     def idle(self):
         return self.queue.unfinished_tasks == 0
 
@@ -183,11 +191,13 @@ class Worker:
             try:
                 self._set(slug, state="running", label="Starting")
 
-                def on_stage(stage, slug=slug):
+                def on_stage(stage, share=None, slug=slug):
                     label = STAGE_LABELS.get(stage, stage)
                     if stage == "slides" and (job / "job.json").is_file() and jobs.is_reel(job):
                         label = "Making the video"
-                    self._set(slug, stage=stage, label=label)
+                    share = share and round(share, 2)
+                    if share is None or self.progress[slug].get("share") != share:  # a slow stage tells often
+                        self._set(slug, stage=stage, label=label, share=share)
 
                 self.run(job, self.config, on_stage=on_stage)
                 end = {"state": "done", "label": "Done"}
@@ -273,7 +283,7 @@ def job_view(job, config, worker):
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
-        **({"from": data["from"]} if data.get("from") else {}),
+        **({"from": data["from"]} if data.get("from") and (job.parent / data["from"] / "job.json").is_file() else {}),
         **_layout(job, data, config),
     }
 
@@ -303,11 +313,12 @@ def _clip_view(job, data, config):
     """An edited video: what was heard, the suggested style and cuts, and the author's own choices."""
     try:
         heard = jobs.clip_heard(job)
-        film = clip.plan(heard, data["clip"])
+        film = jobs.clip_film(heard, data)
+        view = jobs.clip_view(job, data)
     except (OSError, ValueError) as e:
         return {"problem": str(e), "words": [], "cuts": [], "captions": [], "parts": []}
     fixed = data["clip"].get("words", {})
-    return {**film, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
+    return {**film, "view": view, "only_clips": jobs._only_clips(data), "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
             "moments": _moments(job, heard), "clipping": bool(data.get("clipping")), "whole": not data["clip"].get("part"),
             "chosen": data["clip"].get("shows", []), "stock": bool(config.get("pixabay_key")),
@@ -326,6 +337,7 @@ def _clips_view(job, config, worker):
     fixed = data["clip"].get("words", {})
     style = data["clip"].get("style") or heard["style"]
     off = data["clip"].get("keep", [])
+    # Close to what each clip will last: a clip's own cuts are only planned once it is opened.
     cuts = [c for c in clip.find_cuts(heard, heard["seconds"], style) if c["id"] not in off]
     kept = clip.kept_parts(cuts, heard["seconds"])
     rows = []
@@ -389,7 +401,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
         push.tell(notify.interrupted(cut_short))
         worker.submit()  # forget them, so that this is said once
     app = FastAPI(title="iNK Studio", docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.worker = worker
+    app.state.worker, app.state.config = worker, config
     app.state.push = push
     app.state.token = token
     pairing = pairing or Pairing()
@@ -648,6 +660,38 @@ def create_app(config=None, run=None, token=None, pairing=None):
         worker.submit(job)
         return await run_in_threadpool(job_view, job, config, worker)
 
+    @app.get("/api/videos")
+    def laptop_videos():
+        """The newest videos in the author's videos folder on the laptop, so a long one needs no upload."""
+        return {"folder": recording.folder(config).name, "videos": recording.videos(config)}
+
+    @app.post("/api/videos")
+    def use_video(payload: dict = Body(...)):
+        """Start from one of those. It stays where it is."""
+        title = payload.get("title") or ""
+        if not isinstance(title, str):
+            raise HTTPException(400, "the title has the wrong type")
+        account = _account_for(payload)
+        try:
+            job = jobs.create_clip(root, recording.find_video(config, payload.get("id")), title, config.get("model", ""),
+                                   account, stays=True)
+        except (OSError, ValueError) as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.delete("/api/jobs/{slug}")
+    def remove_job(slug: str):
+        """Delete a post that is not wanted. What was approved stays in the vault."""
+        with clips_lock:
+            job = _idle(slug)
+            try:
+                jobs.remove_job(job)
+            except (OSError, ValueError) as e:
+                raise HTTPException(409, str(e)) from None
+        worker.forget(slug)
+        return {"removed": slug}
+
     @app.get("/api/jobs/{slug}/clips")
     def get_clips(slug: str):
         try:
@@ -765,7 +809,10 @@ def create_app(config=None, run=None, token=None, pairing=None):
         job = _idle(slug)
         if not jobs.is_planned(job, config):
             raise HTTPException(409, "there is no finished plan to make a video from")
-        jobs.make_video(job)
+        try:
+            jobs.make_video(job)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
         worker.submit(job)
         return job_view(job, config, worker)
 

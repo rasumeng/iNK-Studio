@@ -12,6 +12,8 @@ STRETCH, SHARE = 170, 50  # seconds the model reads at a time, and how much of i
 MOST = 12
 INTRO = 15  # seconds; a clip from before this still has the hello in it, so it comes later
 SHORT = 25  # seconds; a shorter pick is usually the start of a longer thought
+BEFORE = 60  # seconds before the author pressed the button that may belong to the clip
+MARKED = "you marked this"
 # What a clip is, in words the author sees. The model picks one of these and never writes its own.
 WHY = {"story": "tells a story", "tip": "gives a tip", "opinion": "makes a strong point", "question": "answers a question",
        "personal": "says something personal", "funny": "a funny moment"}
@@ -21,20 +23,27 @@ HELLO = "greeting or goodbye"
 SPOKEN = clip.FILLERS | {"like", "im", "ive", "its", "thats", "yeah", "okay", "gonna", "gotta", "kinda", "just", "yo", "wow", "really"}
 
 
-def find(words, seconds, model=""):
-    """([{"start", "end", "why"}], best first, and True when the model was asked and gave no answer)."""
+def find(words, seconds, model="", marks=(), tell=lambda share: None):
+    """([{"start", "end", "why"}], best first, and True when the model was asked and gave no answer).
+
+    marks are the moments the author pressed the button while recording: those clips come before any other."""
     said = clip.sentences(words)
+    out = marked(marks, words, said, seconds)
     if seconds <= clip.LONG or len(said) < 6:
-        return [], False
+        return out, False
     texts = [" ".join(w for w, _ in words[a:b + 1]) for a, b in said]
     joined = {i for i in range(1, len(said)) if words[said[i][0]][1] <= words[said[i - 1][1]][1]}  # no time to cut between
+    most = max(MOST, round(seconds / 300))
+    parts = stretches([words[a][1] for a, _ in said])
+    turns = -(-len(parts) // most)  # a long talk has more stretches than clips, so its first hour must not take every place
     picks, answered = [], False
-    for first, last in stretches([words[a][1] for a, _ in said]):
+    for n, (first, last) in enumerate(parts):
         found = llm.video_moments(texts[first:last + 1], model) if model else None
         answered = answered or found is not None
-        picks += [(rank, first + a, first + b) for rank, (a, b) in enumerate(found or [])]
+        picks += [((rank, n % turns), first + a, first + b) for rank, (a, b) in enumerate(found or [])]
+        tell((n + 1) / len(parts) * 0.9)
     if not answered:
-        picks = [(rank, *pick) for rank, pick in enumerate(by_pauses(words, said))]
+        picks = [((rank, 0), *pick) for rank, pick in enumerate(by_pauses(words, said, most * 3))]
     clips = []
     for rank, first, last in picks:
         if not 0 <= first <= last < len(said):
@@ -45,14 +54,30 @@ def find(words, seconds, model=""):
         for start, end in clip.moments([(first, last)], words, seconds):
             text = [w for w, at in words if start <= at < end]
             clips.append((leans + _read_aloud(text) + (start < INTRO), rank, start, end, text))
-    out = []
     for _, _, start, end, text in sorted(clips, key=lambda c: c[:2]):  # a tie stays in the order of the talk
-        if len(out) == MOST or any(end > c["start"] and start < c["end"] for c in out):
+        if len(out) >= most or any(end > c["start"] and start < c["end"] for c in out):
             continue
         why = llm.clip_kind(" ".join(text), [*WHY, HELLO], model) if answered else None
         if why != HELLO:
             out.append({"start": start, "end": end, "why": WHY.get(why, "")})
     return out, bool(model) and not answered
+
+
+def marked(marks, words, said, seconds):
+    """A clip for each press of the button: the whole sentences up to it, from the longest pause in the minute before."""
+    out, starts = [], [words[a][1] for a, _ in said]
+    for mark in sorted(marks):
+        last = max((i for i, at in enumerate(starts) if at <= mark), default=None)
+        if last is None:
+            continue
+        low = max((c["end"] for c in out), default=0)
+        inside = [i for i in range(last + 1) if starts[i] >= max(low, starts[last] - BEFORE)] or [last]
+        early = [i for i in inside if mark - starts[i] >= SHORT] or inside[:1]
+        first = max(early, key=lambda i: starts[i] - (words[said[i - 1][1]][1] if i else 0))
+        for start, end in clip.moments([(_own_opening([words[a][0] for a, _ in said], first)[0], last)], words, seconds):
+            if start >= low:
+                out.append({"start": start, "end": end, "why": MARKED})
+    return out
 
 
 def stretches(starts):
@@ -92,7 +117,7 @@ def _read_aloud(words):
     return len(words) > 40 * sum(clip._plain(w) in SPOKEN for w in words)
 
 
-def by_pauses(words, said):
+def by_pauses(words, said, most=MOST * 3):
     """[(first sentence, last sentence)], the longest pause first: people stop before they start on something new."""
     starts = [words[a][1] for a, _ in said]
     gaps = [0] + [starts[i] - words[said[i - 1][1]][1] for i in range(1, len(said))]
@@ -101,7 +126,7 @@ def by_pauses(words, said):
         ends = [i for i in range(first, len(said) - 1) if 30 <= starts[i + 1] - starts[first] <= 75]
         if ends:
             out.append((first, max(ends, key=lambda i: gaps[i + 1])))
-    return out[:MOST * 3]
+    return out[:most]
 
 
 def still(base, at):
