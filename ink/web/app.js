@@ -1104,7 +1104,7 @@ function jobContent(job, page) {
     if (!pushOn && !notifyProblem()) {
       out.push(el("button", { class: "btn secondary", type: "button", text: "Tell me when it’s done",
         onclick: e => act(e.currentTarget, async () => { await notifyOn(); delete lastData[`job/${slug}`]; render(true); }) }));
-    } else if (!pushOn) out.push(el("a", { class: "back", href: "#/profile", text: "Get told when it’s done →" }));
+    } else if (!pushOn) out.push(el("a", { class: "back", href: "#/settings", text: "Get told when it’s done →" }));
     return out;
   }
 
@@ -1578,13 +1578,70 @@ async function itemScreen(id) {
   ];
 }
 
-async function profileScreen() {
-  const profile = await api("/api/profile");
+// Keep writes ordered even if the author leaves Settings and comes back.
+let savingLook = Promise.resolve();
+
+async function videoDefaults() {
+  await savingLook;
+  const panel = el("section", { class: "video-defaults" },
+    el("h2", { class: "label", text: "Usual look for videos" }),
+    el("div", { class: "small", text: "Every new video starts here. You can still change each one." }));
+  const status = el("div", { class: "small", role: "status" });
+  let look, menu;
+  try {
+    [look, menu] = await Promise.all([api("/api/usual"), api("/api/clip-styles")]);
+  } catch (error) {
+    panel.append(el("div", { role: "alert", text: error.message }),
+      el("button", { class: "btn secondary", text: "Try again", onclick: () => render() }));
+    return panel;
+  }
+  const style = el("select", { id: "usual-style" },
+    el("option", { value: "", text: "Let the studio choose" }),
+    menu.styles.map(item => el("option", { value: item.id, text: item.name })));
+  const captions = el("input", { type: "checkbox", id: "usual-captions" });
+  const place = el("select", { id: "usual-place" },
+    el("option", { value: "low", text: "Low" }), el("option", { value: "high", text: "High" }));
+  const fill = el("input", { type: "checkbox", id: "usual-fill" });
+  function row(label, control, key) {
+    const toggle = control.type === "checkbox";
+    const field = toggle ? "checked" : "value";
+    control[field] = look[key] ?? "";
+    const error = el("div", { class: "warn", role: "alert", id: control.id + "-error" });
+    control.setAttribute("aria-describedby", error.id);
+    let revision = 0;
+    control.onchange = () => {
+      const current = ++revision;
+      const value = control[field] === "" ? null : control[field];
+      place.disabled = !captions.checked;
+      status.textContent = error.textContent = "";
+      savingLook = savingLook.then(async () => {
+        try {
+          await api("/api/usual", { json: { [key]: value } });
+          look[key] = value;
+          status.textContent = "Saved";
+        } catch (err) {
+          if (current === revision) control[field] = look[key] ?? "";
+          place.disabled = !captions.checked;
+          status.textContent = "";
+          error.textContent = err.message;
+        }
+      });
+    };
+    return [el("label", { for: control.id }, el("span", { text: label }), control), error];
+  }
+  panel.append(...row("Style", style, "style"), ...row("Captions", captions, "captions"),
+    ...row("Caption position", place, "place"), ...row("Follow the speaker in wide videos", fill, "fill"), status);
+  place.disabled = !captions.checked;
+  return panel;
+}
+
+async function settingsScreen() {
+  const [profile, look] = await Promise.all([api("/api/profile"), videoDefaults()]);
   return [
-    ...header("Profile", null, "Kept on your laptop. Handles never go on a slide, a caption or a song list."),
-    ...appearanceControls(),
-    ...notifyControls(),
+    ...header("Settings"),
+    look,
     el("h2", { class: "label", text: "Accounts" }),
+    el("p", { class: "muted", text: "Handles stay on your laptop and never appear in exports." }),
     profile.accounts.length
       ? el("div", { class: "types" }, profile.accounts.map((a) => el("a", { class: "type", href: `#/account/${enc(a.id)}` },
           el("span", { class: "t" },
@@ -1592,14 +1649,10 @@ async function profileScreen() {
             el("span", { class: "small", text: platformName(a.platform) + (a.handle ? ` · @${a.handle}` : "") }),
             a.id === profile.default ? el("span", { class: "good", text: "New posts go here" }) : null),
           el("span", { "aria-hidden": "true", text: "›" }))))
-      : el("p", { class: "empty", text: "No accounts yet. Add one to say where a post is meant to go." }),
+      : el("p", { class: "muted", text: "No accounts yet. Add one to say where a post is meant to go." }),
     el("a", { class: "btn" + (profile.accounts.length ? " secondary" : ""), href: "#/account", text: "Link account" }),
-    el("h2", { class: "label", text: "Music" }),
-    el("div", { class: "type off", "aria-disabled": "true" },
-      el("span", { class: "t" },
-        el("span", { class: "title", text: "Spotify taste" }),
-        el("span", { class: "small", text: "Song picks from your own listening. Needs a Spotify sign-in first." })),
-      el("span", { class: "soon", text: "Later" })),
+    ...notifyControls(),
+    ...appearanceControls(),
   ];
 }
 
@@ -1608,7 +1661,7 @@ async function accountScreen(id) {
   const account = id ? profile.accounts.find((a) => a.id === id) : { name: "", platform: "instagram", handle: "" };
   if (!account) throw new Error("That account is no longer in the studio.");
   const url = "/api/profile/accounts" + (id ? `/${enc(id)}` : "");
-  const done = (text) => { toast(text); location.hash = "#/profile"; };
+  const done = (text) => { toast(text); location.hash = "#/settings"; };
 
   const platform = choice("Platform", PLATFORMS, account.platform);
   const name = el("input", { class: "text", id: "name", maxlength: "40", autocomplete: "off", placeholder: "For example: Poetry page", value: account.name });
@@ -1631,7 +1684,7 @@ async function accountScreen(id) {
     el("label", { class: "field", for: "handle", text: "Handle" }, handle),
     el("p", { class: "muted", text: "This is a label only. The studio never signs in or posts for you." }),
     save);
-  const out = [...header(id ? "Edit account" : "Link account", "#/profile"), form];
+  const out = [...header(id ? "Edit account" : "Link account", "#/settings"), form];
   if (!id) return out;
 
   if (id !== profile.default) {
@@ -1743,7 +1796,7 @@ async function render(keepScroll) {
     else if (name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen();
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
-    else if (name === "settings" || name === "profile") nodes = await profileScreen();
+    else if (name === "settings" || name === "profile") nodes = await settingsScreen();
     else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll, route.split("/")[2]);
     else if (name === "vault" && id) nodes = await itemScreen(id);
