@@ -30,6 +30,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - The server listens on 127.0.0.1 only and every `/api` call needs the token in `<jobs>/.server-token`.
   The phone reaches it through `tailscale serve` (tailnet only). Never use Tailscale Funnel.
   Devices pair with one-time codes that expire in 10 minutes (QR in the terminal), never the token itself.
+- Notifications go only to paired devices that asked for them, encrypted for that device, through the push services listed
+  in `ink/notify.py`. They hold a title and a link, never the text of a post.
 - Vault items are never edited after they are made, except `posted` in `post.json`.
 - The phone app builds the page with `textContent`, never `innerHTML` with data.
 
@@ -67,6 +69,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
 - `ink/vault.py`: approved posts copied to `~/ink-vault/YYYY-MM-DD_slug/` (setting `vault_dir`)
 - `ink/server.py`: FastAPI server, one-job-at-a-time worker, SSE progress, pairing codes and QR
+- `ink/notify.py`, `ink/web/sw.js`: a notification when work that took over 20 seconds is done, needs the author or failed; clips
+  made together are one. Devices and the signing key are in `<jobs>/.push.json`; `.unfinished.json` lists what is
+  running, so the next start can say what closing the studio cut short
 - `ink/tailnet.py`: finds the Tailscale name and runs `tailscale serve` for `ink serve`
 - `ink/web/`: the phone web app (plain HTML/CSS/JS, light Ivory and dark Midnight themes)
 
