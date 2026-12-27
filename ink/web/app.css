@@ -69,9 +69,6 @@ select.text { padding-left: 10px; }
 .slides img { flex: 0 0 82%; width: 82%; aspect-ratio: 4 / 5; border-radius: 6px; scroll-snap-align: start; border: 1px solid var(--line); background: #f4efe4; object-fit: cover; }
 .slides img:only-child { flex-basis: 100%; width: 100%; }
 .caption { font-family: var(--sans); white-space: pre-wrap; font-size: 14px; line-height: 1.5; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 0; }
-.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.tile { text-decoration: none; color: var(--ink); display: flex; flex-direction: column; gap: 6px; }
-.tile img, .tile .ph { width: 100%; aspect-ratio: 4 / 5; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; background: #f4efe4; }
 .chips { display: flex; gap: 8px; overflow-x: auto; }
 .chip { flex: 0 0 auto; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: transparent; font-size: 13px; cursor: pointer; }
 .chips .chip, a.chip { min-height: 44px; }
@@ -93,7 +90,6 @@ textarea.small-text { min-height: 110px; font-family: var(--sans); font-size: 15
 .slide-actions .chip, .review-details > .chip { min-height: 44px; padding: 4px 6px; }
 .slide-actions :disabled { opacity: .5; cursor: default; }
 .slide-actions :enabled:hover { color: var(--accent); border-color: var(--accent); }
-.empty { text-align: center; padding: 32px 8px; color: var(--muted); font-size: 14px; }
 .tabs { z-index: 4; position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: center; border-top: 1px solid var(--line); background: var(--bg); padding: 4px 12px calc(8px + env(safe-area-inset-bottom)); }
 .tabs a { flex: 1; max-width: 180px; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; text-decoration: none; color: var(--muted); font-size: 11px; }
 .tabs a.on { color: var(--accent); font-weight: 600; }
@@ -517,7 +513,6 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 
 /* Text reels */
 .reel-cover img { object-fit: contain; background: var(--chip); }
-.reel-tile img { aspect-ratio: 9 / 16; object-fit: contain; background: var(--chip); }
 .reel-proof { aspect-ratio: 9 / 16; width: min(100%, 35svh, 320px); }
 .reel-proof .proof-frame { inset: 16% 12% 12%; display: block; }
 .reel-proof-title { font: italic 5.5cqw/1.2 var(--serif); overflow-wrap: anywhere; }
@@ -786,4 +781,30 @@ main:has(.review) { max-width: none; margin-top: 8px; }
   .clip-list .btns, .clip-list .card > .back { grid-area: 1 / 2; justify-self: end; }
   .clip-list .bar, .clip-inline { grid-column: 1 / -1; }
   .clip-inline { grid-template-columns: minmax(0, 1fr) 180px; align-items: center; }
+}
+
+.library { display: grid; gap: 22px; grid-template-columns: minmax(0, 1fr); }
+.library .chips { flex-wrap: wrap; }
+.library .chip.on { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.library .project { display: grid; grid-template-columns: 30% minmax(0, 1fr); gap: 14px; align-items: center; }
+.library .details { margin: 0; }
+.library .preview { aspect-ratio: 1.2; }
+.library .preview span { font-size: 20px; }
+.library .projects { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.collection, .library .start { grid-column: 1 / -1; }
+.collection { display: grid; gap: 12px; border-block: 1px solid var(--line); padding-block: 16px; }
+.collection .back, .draft-end .back { border: none; background: transparent; color: var(--accent); justify-self: start; padding: 0; }
+.collection .back, .collection strong, .draft-end dialog { overflow-wrap: anywhere; }
+.collection .children { padding-left: 16px; border-left: 2px solid var(--accent); }
+.library .children[hidden] { display: none; }
+.draft-end { text-align: center; padding-block: 12px 96px; }
+.draft-end .back { color: var(--muted); padding-inline: 16px; }
+.draft-end dialog { text-align: left; }
+@media (max-width: 599px) {
+  .library .chips { display: grid; grid-template-columns: 1fr 1fr; }
+  .library .chip { padding-inline: 4px; }
+}
+@media (min-width: 900px) {
+  .library .projects { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .collection > .project { max-width: 580px; }
 }

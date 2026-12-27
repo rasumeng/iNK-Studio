@@ -13,8 +13,10 @@ const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
 let route = "";
-let vaultFilter = "all";
+let libraryFilter = sessionStorage.getItem("libraryFilter") || "All";
+const expanded = new Set();
 let renderToken = 0;
+let drawn = "";  // the address of the screen on show
 
 // ---------- small helpers ----------
 
@@ -99,8 +101,6 @@ const STATE_TEXT = {
 function isCard(post) { return post.content_type === "post.single"; }
 
 function isReel(post) { return [REEL, SCENE, CLIP].includes(post.content_type); }
-
-function slideCount(post, n) { return isReel(post) ? "Reel" : isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
 
 function statusLine(status, account) { return account ? `${status} · For ${account}` : status; }
 
@@ -248,7 +248,7 @@ function connectEvents() {
   events.onerror = () => setOnline(false, "Reconnecting…");
   events.onmessage = () => {
     // Redraw screens that show progress; never the compose box, so typing is not lost.
-    if (/^(home|new|projects|library|making|job)/.test(route)) {
+    if (/^(home|new|projects|library|vault$|making|job)/.test(route)) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => render(true), 250);
     }
@@ -279,11 +279,14 @@ function projectCard(project) {
   const saved = !!project.id;
   const id = saved ? project.id : project.slug;
   const cover = saved ? project.cover : project.slides[0];
-  const count = saved ? project.slides : project.slides.length;
   const busy = ["queued", "running"].includes(project.state);
-  const state = saved ? (project.posted ? "Posted" : "Approved")
-    : project.state === "ready" ? "In review"
-    : (busy && busyLabel(project)) || STATE_TEXT[project.state] || project.state;
+  const state = saved ? (project.posted ? "Posted" : "Ready to post")
+    : busy ? "Working, " + percent(project) + "%"
+    : ["error", "needs run"].includes(project.state) ? "Something went wrong"
+    : project.state === "approved" ? "Approved" : "Look it over";
+  const kind = project.from ? "Clip" : project.recording ? "Recording"
+    : project.content_type === CLIP ? "Video" : project.content_type === SCENE ? "Reel with moving pictures"
+    : project.content_type === REEL ? "Text reel" : isCard(project) ? "Quote card" : "Slides";
   const preview = el("div", { class: isReel(project) ? "preview reel-cover" : "preview" },
     el("span", { "aria-hidden": "true", text: project.title }));
   if (cover) {
@@ -297,7 +300,7 @@ function projectCard(project) {
     preview,
     el("div", { class: "details" },
       el("strong", { text: project.title }),
-      el("span", { class: "small", text: isReel(project) ? "Reel" : isCard(project) ? "Quote card" : count ? `Carousel · ${count} slide${count === 1 ? "" : "s"}` : "Carousel" }),
+      el("span", { class: "small", text: kind }),
       el("span", { class: saved ? "status saved" : "status", text: state }),
       busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
@@ -307,20 +310,109 @@ const madeAt = item => item.changed || Date.parse(item.approved_at) / 1000 || 0;
 
 async function libraryScreen(refresh) {
   const [jobs, items] = await Promise.all([api("/api/jobs"), api("/api/vault")]);
-  changed("projects", [jobs, items], refresh);
-  const projects = [...jobs.filter(j => j.state !== "approved"), ...items]
+  changed("library", [jobs, items], refresh);
+  const sources = new Map(jobs.map(job => [job.slug, job]));
+  const saved = new Set(items.map(item => item.source_job));
+  const entries = jobs.filter(job => job.state !== "approved" || !saved.has(job.slug))
+    .concat(items.map(item => ({ ...item, from: sources.get(item.source_job)?.from })))
     .sort((a, b) => madeAt(b) - madeAt(a));
-  return [
-    el("section", { class: "library" },
-      el("div", { class: "row" },
-        el("h1", { text: "Projects" }),
-        el("a", { href: "#/library/approved", text: "Open Vault →" })),
-      projects.length
-        ? el("div", { class: "projects" }, projects.map(projectCard))
-        : el("div", { class: "start" },
-            el("p", { text: "Your projects will appear here." }),
-            el("a", { href: "#/compose", text: "Start a carousel →" }))),
+  // Insertion order follows the newest member, even if the recording is older.
+  const groups = new Map();
+  for (const entry of entries) {
+    const key = entry.from || (entry.id && !sources.has(entry.source_job) ? entry : entry.source_job || entry.slug);
+    if (!groups.has(key)) groups.set(key, { key, parents: [], clips: [] });
+    const group = groups.get(key);
+    if (entry.from) group.clips.push(entry);
+    else group.parents.push(entry);
+  }
+  const filters = [
+    ["All", () => true, "Your posts will appear here."],
+    ["To check", post => !post.id && post.state !== "approved", "You're all caught up."],
+    ["Ready to post", post => post.id && !post.posted, "Your approved posts will appear here until you mark them posted."],
+    ["Posted", post => post.id && post.posted, "Posts you mark as posted will appear here."],
   ];
+  const list = el("div", { class: "projects" });
+  const controls = el("div", { class: "chips", role: "group", "aria-label": "Filter library" });
+  function show([label, matches, empty]) {
+    libraryFilter = label;
+    sessionStorage.setItem("libraryFilter", label);
+    for (const button of controls.children) {
+      const selected = button.dataset.label === label;
+      button.classList.toggle("on", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    }
+    list.replaceChildren();
+    for (const { key, parents, clips } of groups.values()) {
+      const visible = clips.filter(matches);
+      const rows = parents.filter(matches).map(post => projectCard({ ...post, recording: post.recording || !!clips.length }));
+      if (!visible.length) {
+        list.append(...rows);
+        continue;
+      }
+      const name = sources.get(key)?.title || parents[0]?.title || key;
+      const count = visible.length + (visible.length === 1 ? " clip" : " clips");
+      const children = el("div", { class: "projects children" }, visible.map(projectCard));
+      const caption = rows.length ? count : count + " from " + name;
+      let heading = el("strong", { class: "small", text: caption });
+      if (visible.length > 3) {
+        children.hidden = !expanded.has(key);
+        heading = el("button", { class: "back", "data-group": key, onclick: () => {
+          children.hidden = !children.hidden;
+          if (children.hidden) expanded.delete(key);
+          else expanded.add(key);
+          update();
+        } });
+        function update() {
+          heading.textContent = caption + (children.hidden ? ", show clips" : ", hide clips");
+          heading.setAttribute("aria-expanded", String(!children.hidden));
+        }
+        update();
+      }
+      list.append(el("section", { class: "collection", "aria-label": name }, rows, heading, children));
+    }
+    if (!list.childElementCount) list.append(el("div", { class: "start" },
+      el("p", { text: empty }), el("a", { href: "#/home", text: "Start a post" })));
+  }
+  for (const filter of filters) {
+    const [label, matches] = filter;
+    controls.append(el("button", { class: "chip", "data-label": label,
+      text: label + " (" + entries.filter(matches).length + ")", onclick: () => show(filter) }));
+  }
+  show(filters.find(([label]) => label === libraryFilter) || filters[0]);
+  return [el("section", { class: "library" },
+    el("h1", { class: "prompt" }, "Your ", el("em", {}, "library")), controls, list)];
+}
+
+function deleteDraft(job) {
+  const problem = el("div", { role: "alert" });
+  const cancel = el("button", { class: "chip", text: "Cancel", onclick: () => dialog.close() });
+  const remove = el("button", { class: "btn", text: "Delete", onclick: async () => {
+    cancel.disabled = remove.disabled = true;
+    problem.textContent = "";
+    try {
+      await api("/api/jobs/" + enc(job.slug), { method: "DELETE" });
+    } catch (err) {
+      problem.textContent = err.message;
+      cancel.disabled = remove.disabled = false;
+      cancel.focus();
+      return;
+    }
+    if (!dialog.isConnected) return;
+    dialog.close();
+    const draft = dirtyReview();
+    if (draft) draft.dataset.dirty = "false";
+    history.replaceState(null, "", "#/library");
+    render();
+  } });
+  const dialog = el("dialog", { class: "clip-correction", "aria-labelledby": "delete-title",
+    oncancel: e => { if (remove.disabled) e.preventDefault(); } },
+    el("div", { class: "scene-stack" },
+      el("h2", { class: "title", id: "delete-title", text: "Delete this draft?" }),
+      el("div", { text: "This deletes " + job.title + " and any unsaved edits. Anything in the vault stays." +
+        (job.content_type === CLIP && !job.from ? " Any clips you made stay too." : "") }),
+      problem, el("div", { class: "btns" }, cancel, remove)));
+  return el("footer", { class: "draft-end" },
+    el("button", { class: "back", text: "Delete", onclick: () => dialog.showModal() }), dialog);
 }
 
 function appearanceControls() {
@@ -987,14 +1079,20 @@ function saveReel(id, voiced, recorded) {
 }
 
 async function jobScreen(slug, refresh, page) {
-  const editing = page === "plan";
   const job = await api(`/api/jobs/${enc(slug)}`);
   if (refresh && dirtyReview()) throw new Unchanged();
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
+  const nodes = await jobContent(job, page);
+  return [...nodes, deleteDraft(job)];
+}
+
+function jobContent(job, page) {
+  const { slug } = job;
+  const editing = page === "plan";
   const reel = isReel(job), unit = reel ? "screen" : "slide";
   const recording = hasClipList(job);
-  const out = header(job.title, job.from ? "#/job/" + enc(job.from) : "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
+  const out = header(job.title, job.from ? "#/job/" + enc(job.from) : "#/library", statusLine(STATE_TEXT[job.state] || job.state, job.account));
   if (job.from) out[0].textContent = "‹ All clips";
 
   if (job.state === "queued" || job.state === "running") {
@@ -1067,7 +1165,7 @@ async function jobScreen(slug, refresh, page) {
   } else if (job.state === "needs you") {
     spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${reel ? "video is" : isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
-    actions.push(el("a", { class: "btn secondary", href: "#/library/approved", text: "Open the vault" }));
+    actions.push(el("a", { class: "btn secondary", href: "#/library", text: "Open the library" }));
   }
   const single = isCard(job);
   const title = el("input", { "aria-label": "Post title", maxlength: 80, value: job.title });
@@ -1456,33 +1554,11 @@ async function jobScreen(slug, refresh, page) {
   return [review, bar];
 }
 
-function tile(item) {
-  const first = item.cover;
-  return el("a", { class: isReel(item) ? "tile reel-tile" : "tile", href: `#/vault/${enc(item.id)}` },
-    first ? el("img", { src: slideUrl("vault", item.id, first, item.approved_at), alt: "", loading: "lazy", decoding: "async" }) : el("div", { class: "ph" }),
-    el("span", { class: "title", text: item.title }),
-    el("span", { class: item.posted ? "good" : "small", text: isReel(item) && item.posted ? "Reel · Posted" : item.posted ? "Posted" : slideCount(item, item.slides) }));
-}
-
-async function vaultScreen() {
-  const items = await api("/api/vault");
-  const shown = items.filter((i) => vaultFilter === "all" || (vaultFilter === "posted") === !!i.posted);
-  const chip = (id, label) => el("button", {
-    class: "chip" + (vaultFilter === id ? " on" : ""), type: "button", text: label, "aria-pressed": String(vaultFilter === id),
-    onclick: () => { vaultFilter = id; render(); },
-  });
-  return [
-    ...header("Vault", "#/library", "Everything you approved, kept on the laptop."),
-    el("div", { class: "chips" }, chip("all", "All"), chip("waiting", "Not posted"), chip("posted", "Posted")),
-    shown.length ? el("div", { class: "grid" }, shown.map(tile)) : el("p", { class: "empty", text: "Nothing here yet." }),
-  ];
-}
-
 async function itemScreen(id) {
   const item = await api(`/api/vault/${enc(id)}`);
   const label = item.number ? `ink-${String(item.number).padStart(3, "0")}` : "ink-card";
   return [
-    ...header(item.title, "#/library/approved", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
+    ...header(item.title, "#/library", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
     item.video === "reel.mp4"
       ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
       : slideStrip("vault", item.id, item.slide_files, item.approved_at),
@@ -1615,6 +1691,7 @@ async function checkServer() {
 
 // ---------- router ----------
 
+function editingDraft() { return dirtyReview() || view.querySelector(".draft-end dialog[open]"); }
 function dirtyReview() { return view.querySelector('.review[data-dirty="true"]'); }
 
 window.addEventListener("beforeunload", e => {
@@ -1622,7 +1699,9 @@ window.addEventListener("beforeunload", e => {
 });
 
 async function render(keepScroll) {
-  if (keepScroll && dirtyReview()) return;
+  // An event during the first load must not cancel it and then find nothing new to draw: that left the page empty.
+  keepScroll = keepScroll && drawn === (location.hash || "#/home").slice(2);
+  if (keepScroll && editingDraft()) return;
   if (location.hash.startsWith("#/edit/")) history.replaceState(null, "", location.hash.replace("#/edit/", "#/job/"));
   const draft = dirtyReview();
   if (draft) {
@@ -1653,11 +1732,10 @@ async function render(keepScroll) {
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  let nodes;
+  let nodes, failed = false;
   try {
     const id = arg ? decodeURIComponent(arg) : "";
-    if (name === "library" && id === "approved") nodes = await vaultScreen();
-    else if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
+    if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
     else if (name === "words") nodes = wordsScreen();
     else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
     else if (name === "live") nodes = liveScreen();
@@ -1672,6 +1750,7 @@ async function render(keepScroll) {
     else nodes = await startScreen(keepScroll);
   } catch (err) {
     if (err instanceof Unchanged) return;
+    failed = true;
     if (err instanceof NotPaired) nodes = pairScreen();
     else if (serverOutdated) nodes = outdatedScreen();
     else {
@@ -1679,22 +1758,33 @@ async function render(keepScroll) {
         el("button", { class: "btn", type: "button", text: "Try again", onclick: () => render() })];
     }
   }
-  if (mine !== renderToken || (keepScroll && dirtyReview())) {
+  if (mine !== renderToken || (keepScroll && editingDraft())) {
     nodes.forEach(node => node?.dispose?.());
     return;
   }
   view.querySelector(".review, .clip-screen")?.dispose();
   const y = window.scrollY;
-  const focused = keepScroll && view.querySelector(".opening, .library") && view.querySelector("a:focus")?.href;
+  const focused = keepScroll && view.querySelector(".opening, .library") && view.querySelector(":focus");
+  const library = nodes[0]?.matches?.(".library");
   view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
+  drawn = failed ? "" : route;
   if (keepScroll) {
-    if (focused) Array.from(view.querySelectorAll("a")).find(a => a.href === focused)?.focus({ preventScroll: true });
+    if (focused) {
+      const target = Array.from(view.querySelectorAll("a, button")).find(node =>
+        focused.href ? node.href === focused.href :
+        focused.dataset.label ? node.dataset.label === focused.dataset.label :
+        focused.dataset.group && node.dataset.group === focused.dataset.group);
+      (target || view.querySelector(".library .on"))?.focus({ preventScroll: true });
+    }
     window.scrollTo(0, y);
   }
-  else { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
+  else { window.scrollTo(0, library ? history.state?.libraryY || 0 : 0); view.focus({ preventScroll: true }); }
 }
-
+history.scrollRestoration = "manual";
+view.addEventListener("click", event => {
+  if (event.target.closest(".library a")) history.replaceState({ libraryY: window.scrollY }, "");
+});
 window.addEventListener("hashchange", () => render());
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;

@@ -35,6 +35,7 @@ function liveScreen() {
     question.hidden = !open;
     stop.hidden = open;
     (open ? cancel : stop).focus();
+    if (open) question.scrollIntoView({ block: "center" }); // the menu hid the second button on a phone
   }
   function tick() {
     const elapsed = state === "recording" ? (performance.now() - sampled) / 1000 : 0;

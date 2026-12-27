@@ -284,6 +284,7 @@ def job_view(job, config, worker):
         "caption": _read_text(job / "caption.txt") if not busy else "",
         "songs": [s for s in _read_text(job / "songs.txt").splitlines() if s] if not busy else [],
         "approved": bool(data.get("approved")),
+        "recording": data.get("content_type") == jobs.CLIP and bool(jobs.clips(job)),  # it gives clips
         **({"from": data["from"]} if data.get("from") and (job.parent / data["from"] / "job.json").is_file() else {}),
         **_layout(job, data, config),
     }

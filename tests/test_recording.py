@@ -107,6 +107,7 @@ def test_a_post_can_be_deleted_but_its_clips_and_the_vault_stay(client, root, st
     settle(client)
     item = client.post(f"/api/jobs/{made}/approve").json()
     assert client.get(f"/api/jobs/{made}").json()["from"] == slug
+    assert {j["slug"]: j["recording"] for j in client.get("/api/jobs").json()} == {slug: True, made: False}
     assert client.delete(f"/api/jobs/{slug}").status_code == 200
     assert client.get(f"/api/jobs/{slug}").status_code == 404 and client.delete(f"/api/jobs/{slug}").status_code == 404
     left = client.get(f"/api/jobs/{made}").json()

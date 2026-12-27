@@ -1,7 +1,8 @@
 "use strict";
 
 async function startScreen(refresh) {
-  const recent = (await api("/api/jobs")).filter(job => job.state !== "approved")
+  const jobs = await api("/api/jobs");
+  const recent = jobs.filter(job => job.state !== "approved")
     .sort((a, b) => b.changed - a.changed).slice(0, 4);
   changed("home", recent, refresh);
   const entry = (path, title, hint) => el("a", { href: "#/" + path },
