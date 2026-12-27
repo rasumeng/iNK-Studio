@@ -271,7 +271,7 @@ def remove_job(job):
     if gone.exists():
         shutil.rmtree(gone)
     try:
-        os.rename(job, gone)  # all of it or nothing: Windows refuses while a file is open
+        replace(job, gone)  # all of it or nothing: Windows refuses while a file is open
     except PermissionError:
         raise ValueError("it is being used right now: close its video and try again") from None
     shutil.rmtree(gone, ignore_errors=True)

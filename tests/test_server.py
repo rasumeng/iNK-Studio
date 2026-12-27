@@ -94,6 +94,7 @@ def test_poem_to_vault(client):
     listed = client.get("/api/vault").json()
     assert [i["id"] for i in listed] == [item["id"]]
     full = client.get(f"/api/vault/{item['id']}").json()
+    assert full["text"].startswith("I wonder what the quiet mirror keeps")
     assert full["caption"] == job["caption"] and full["songs"] == job["songs"]
     assert client.get(f"/api/vault/{item['id']}/slides/01.png").status_code == 200
     assert client.post(f"/api/vault/{item['id']}/posted", json={"posted": True}).json()["posted"] is True

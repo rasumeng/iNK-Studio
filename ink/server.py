@@ -988,6 +988,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
         folder = _item(item_id)
         post = _post_view(vault.read_item(folder))
         post["caption"] = _read_text(folder / "caption.txt")
+        post["text"] = _read_text(folder / "poem.txt").strip()  # to use the same words again
         post["songs"] = [s for s in _read_text(folder / "songs.txt").splitlines() if s]
         return post
 
