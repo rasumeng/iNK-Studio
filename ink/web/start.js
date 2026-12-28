@@ -1,26 +1,54 @@
 "use strict";
 
+function homeVideo(video) {
+  const time = el("span", { class: "v-time", text: duration(video.seconds) });
+  if (video.seconds == null) {
+    api("/api/videos/info?id=" + enc(video.id)).then(info => {
+      time.textContent = duration(info.seconds);
+    }).catch(() => time.remove());
+  }
+  return el("a", { class: "v-card", href: "#/videos/" + enc(video.id) },
+    el("span", { class: "v-thumb" }, el("img", { alt: "", src: "/api/videos/picture?id=" + enc(video.id),
+      onerror: event => event.target.remove() }), time),
+    el("strong", { text: video.name }),
+    el("span", { class: "v-meta", text: new Date(video.changed * 1000).toLocaleDateString("en-US", { dateStyle: "medium" }) }));
+}
+
 async function startScreen(refresh) {
-  const jobs = await api("/api/jobs");
-  const recent = jobs.filter(job => job.state !== "approved")
-    .sort((a, b) => b.changed - a.changed).slice(0, 4);
-  changed("home", recent, refresh);
-  const entry = (path, title, hint) => el("a", { href: "#/" + path },
-    el("span", {}, el("strong", { text: title }), el("span", { class: "muted", text: hint })),
-    el("span", { class: "entry-arrow", "aria-hidden": "true", text: "↗" }));
-  return [
-    el("section", { class: "opening" },
-      el("h1", { class: "prompt" }, "What do ", el("span", {}, "you ", el("em", {}, "have?"))),
-      el("nav", { class: "entries", "aria-label": "Start with" },
-        entry("video", "A video", "Edit a recording or cut it into clips"),
-        entry("words", "Words", "Turn one text into slides, a card or reels"),
-        entry("live", "Something live", "Mark moments as you record in OBS"))),
-    el("section", { class: "recent" },
-      el("div", { class: "row" }, el("h2", { text: "Carry on" }),
-        el("a", { href: "#/library", text: "View library" })),
-      recent.length ? el("div", { class: "projects" }, recent.map(projectCard))
-        : el("p", { class: "muted", text: "Posts you’re working on will appear here." })),
+  const [jobs, items, shelf] = await Promise.all([
+    api("/api/jobs"), api("/api/vault"), api("/api/videos").catch(error => {
+      if (error instanceof NotPaired) throw error;
+      return { error: error.message, videos: [] };
+    }),
+  ]);
+  const busy = job => ["running", "queued"].includes(job.state);
+  const drafts = jobs.filter(job => job.state !== "approved").sort((a, b) => b.changed - a.changed);
+  const ready = items.filter(item => !item.posted).sort((a, b) => madeAt(b) - madeAt(a));
+  const videos = shelf.videos.slice().sort((a, b) => b.changed - a.changed).slice(0, 4);
+  const queue = [drafts.find(job => !busy(job)), ready[0], drafts.find(busy)].filter(Boolean);
+  changed("home", [queue, videos, shelf.error], refresh);
+
+  const section = (title, emphasis, path, link, content) => el("section", {},
+    el("div", { class: "row" }, el("h2", {}, title, el("em", {}, emphasis)),
+      el("a", { href: "#/" + path }, link, el("span", { "aria-hidden": "true" }, " →"))), content);
+  const formats = [
+    ["compose", "Carousel"], ["card", "Quote card"], ["reel/text", "Text reel"],
+    ["reel/generate", "Moving-picture reel"], ["live", "Live with OBS"],
   ];
+  return [el("div", { class: "overview" },
+    el("div", { class: "v-head" }, el("h1", {}, "Studio ", el("em", {}, "overview")),
+      el("span", { class: "muted" }, new Date().toLocaleDateString("en-US", {
+        weekday: "long", month: "long", day: "numeric",
+      }))),
+    queue.length ? el("nav", { class: "attention", "aria-label": "Current work" },
+      queue.map(project => projectCard(project, { home: true })))
+      : el("p", { class: "muted" }, "You’re all caught up. ", el("a", { href: "#/library" }, "View library")),
+    section("Newest ", "videos", "videos", "All videos", videos.length
+      ? el("div", { class: "latest" }, videos.map(homeVideo))
+      : el("p", { class: "muted", text: shelf.error || "Add a recording in Videos to start editing." })),
+    section("Start ", "creating", "words", "All formats",
+      el("div", { class: "examples" }, formats.map(([path, title]) =>
+        el("a", { href: "#/" + path }, el("span", { "aria-hidden": "true" }), title)))))];
 }
 
 function wordFormats() {
@@ -240,7 +268,13 @@ function uploadScreen() {
   return [...header("Upload and edit", "#/words"), account.field, form];
 }
 
-function videoScreen() {
+function duration(seconds) {
+  if (seconds == null) return "";
+  const total = Math.round(seconds);
+  return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+}
+
+function videoScreen(initialId) {
   const states = { new: "Not used", working: "Working", started: "In progress", clips: "Clips ready", posted: "Posted" };
   const life = new AbortController();
   const { signal } = life;
@@ -295,11 +329,6 @@ function videoScreen() {
       lengths.get(id).then(seconds => target.textContent = duration(seconds));
     }
   });
-  function duration(seconds) {
-    if (seconds == null) return "";
-    const total = Math.round(seconds);
-    return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
-  }
   function meta(v) {
     const date = new Date(v.changed * 1000).toLocaleDateString("en-US", { dateStyle: "medium" });
     const size = v.bytes >= 1e9 ? (v.bytes / 1e9).toFixed(1) + " GB" :
@@ -405,6 +434,15 @@ function videoScreen() {
         el("span", {}, f.path, " (", f.count, ")", f.missing ? " · Missing" : ""),
         button("Stop watching", () => changeFolders("/remove", { id: f.id })))));
       if (changed) draw();
+      if (initialId) {
+        const target = videos.find(v => v.id === initialId);
+        initialId = "";
+        if (target) {
+          limit = Math.max(limit, videos.indexOf(target) + 1);
+          draw();
+          open(target);
+        } else errors.textContent = "Video unavailable.";
+      }
       if (previous) {
         const next = videos.find(v => v.id === selected);
         if (!next) close();

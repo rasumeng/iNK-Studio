@@ -963,3 +963,48 @@ input.text[hidden] { display: none; }
   .top .tabs { padding-inline: 0; }
   .top .tabs a { font-size: 11px; }
 }
+
+/* Home */
+.overview { display: grid; gap: 30px; grid-template-columns: minmax(0, 1fr); font: 15px/1.4 "Segoe UI", sans-serif; }
+.overview .v-head { margin-bottom: 0; }
+.overview h1 em, .overview h2 em { font: italic 500 1em/1 var(--display); }
+.overview :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.overview a { text-decoration: none; min-width: 0; }
+.overview h1, .overview h2 { margin: 0; font: 500 clamp(36px, 5vw, 56px)/1.04 var(--serif); letter-spacing: -.04em; }
+.overview h1 { margin-right: auto; }
+.overview h1 em, .overview .row a, .overview a:hover { color: var(--accent); }
+.overview h2 { font-size: clamp(23px, 3vw, 32px); font-weight: 500; }
+.overview .row { margin: 0 0 14px; justify-content: space-between; gap: 4px; }
+.overview .row a { font-size: 14px; line-height: 44px; white-space: nowrap; }
+.overview .row span { margin-left: 5px; }
+.attention, .latest, .examples { display: grid; gap: 18px; }
+.overview .project {
+  display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; align-items: center;
+  gap: 14px; background: var(--surface); padding: 16px; border: 1px solid var(--line); border-radius: 16px;
+}
+.overview .project:hover { border-color: var(--accent); }
+.overview .project::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg); }
+.overview .preview { aspect-ratio: auto; height: 72px; border-radius: 7px; }
+.overview .preview span { font-size: 14px; }
+.overview .details { margin: 0; font-size: 13px; color: var(--muted); }
+.overview strong { font-size: 16px; color: var(--ink); font-weight: 550; }
+.overview .status { order: -1; padding: 0; background: none; font: 500 13px/1.4 "Segoe UI", sans-serif; }
+.overview .saved { color: var(--good); }
+.overview .status::before { content: ""; display: inline-block; background: currentColor; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; }
+.latest, .examples { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.examples a { font-weight: 550; }
+.examples span { display: block; aspect-ratio: 2.1; border-radius: 12px; margin-bottom: 10px; background: url(/static/formats.png) 0 12% / 200% auto; }
+.examples a:nth-child(2) span { background-position: 100% 12%; }
+.examples a:nth-child(3) span { background: center 40% / cover url(/static/sample-midnight.jpg); }
+.examples a:nth-child(4) span { background-position: 0 92%; }
+.examples a:last-child span { background-position: 100% 85%; }
+.examples a:hover span { outline: 2px solid var(--accent); }
+@media (min-width: 1000px) {
+  main:has(.overview) { padding: 38px 12px; }
+  .attention, .examples { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .latest { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .overview .project { min-height: 115px; }
+}
+@media (min-width: 1200px) {
+  .examples { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}

@@ -280,7 +280,7 @@ function changed(key, data, refresh) {
   lastData[key] = text;
 }
 
-function projectCard(project) {
+function projectCard(project, { home = false } = {}) {
   const saved = !!project.id;
   const id = saved ? project.id : project.slug;
   const cover = saved ? project.cover : project.slides[0];
@@ -306,7 +306,7 @@ function projectCard(project) {
     el("div", { class: "details" },
       el("strong", { text: project.title }),
       el("span", { class: "small", text: kind }),
-      el("span", { class: saved ? "status saved" : "status", text: state }),
+      el("span", { class: saved ? "status saved" : "status", text: home && state === "Look it over" ? "To check" : state }),
       busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
 
@@ -1815,7 +1815,7 @@ async function render(keepScroll) {
     else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
     else if (name === "live") nodes = liveScreen();
     else if (name === "compose") nodes = compositionScreen(false);
-    else if (name === "videos" || name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen();
+    else if (name === "videos" || name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen(name === "videos" ? id : "");
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "settings" || name === "profile") nodes = await settingsScreen();
@@ -1839,9 +1839,9 @@ async function render(keepScroll) {
   }
   view.querySelector(".review, .clip-screen, .shelf")?.dispose();
   const y = window.scrollY;
-  const focused = keepScroll && view.querySelector(".opening, .library") && view.querySelector(":focus");
+  const focused = keepScroll && view.querySelector(".opening, .overview, .library") && view.querySelector(":focus");
   const library = nodes[0]?.matches?.(".library");
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening, .shelf")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening, .overview, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   drawn = failed ? "" : route;
   if (keepScroll) {
