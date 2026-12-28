@@ -22,7 +22,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   arranged (`look`), or a note the model reads for breaks. The author may also write the slides
   themselves (`slides`, saved as `own_slides`): that text is used exactly as typed and only redraws the slides. Nothing automatic
   ever changes the poem's words.
-- Nothing posts on its own. `ink approve` only marks a job as approved.
+- Nothing posts on its own. `ink approve` only marks a job as approved. A post leaves through Buffer (`ink/buffer.py`)
+  only when the author presses Send on that post: its slides or video and caption, nothing else. The Buffer key is in
+  `config.json`, never in a log, error or answer. What was sent is in `<jobs>/sends.json` (channel ids, no handles).
 - It must work with no model. A failed or invalid model answer falls back to the rules; the job can still be
   approved, and the next run asks the model again.
 - `ink/render.py` and `ink/templates/ivory.html` are hashed into every carousel, so editing them un-approves
@@ -78,6 +80,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   posts are hashed with these files
 - `ink/templates/edit.js`: typing and dragging on the slide in the live preview. The renderer never loads it and nothing
   is hashed with it, so put editor-only code there, not in `look.js`
+- `ink/buffer.py`, `ink/web/post.js`: the Post screen and sending through Buffer
+- `ink/launch.py`: `ink open`, `ink stop` and `ink shortcut` run the studio in the background (log in `<jobs>/serve.log`)
 - `ink/profile.py`: account labels
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command

@@ -22,13 +22,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, usual, vault, voice
+from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, usual, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 18  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 19  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -474,6 +474,68 @@ def create_app(config=None, run=None, token=None, pairing=None):
         if wanted not in [a["id"] for a in data["accounts"]]:
             raise HTTPException(400, "there is no such account")
         return wanted
+
+    def _from_this_laptop(request):
+        """Only who can read the token file sends it as a header: a paired device only holds a cookie."""
+        if not request.headers.get("authorization"):
+            raise HTTPException(403, "only the laptop can ask for that")
+
+    @app.post("/api/pair-code")
+    def pair_code(request: Request):
+        _from_this_laptop(request)
+        return {"code": pairing.new_code()}
+
+    @app.post("/api/quit")
+    def quit_studio(request: Request):
+        _from_this_laptop(request)
+        stop = getattr(app.state, "stop", None)
+        if not stop:
+            raise HTTPException(409, "close the window the studio is running in")
+        stop()
+        return {"ok": True}
+
+    def _buffer_channels():
+        key = config.get("buffer_key", "")
+        if not key:
+            return {"key": False, "channels": [], "error": ""}
+        try:
+            return {"key": True, "channels": buffer.channels(key), "error": ""}
+        except ValueError as e:
+            return {"key": True, "channels": [], "error": str(e)}
+
+    @app.get("/api/buffer")
+    def buffer_state():
+        return _buffer_channels()
+
+    @app.post("/api/buffer/key")
+    def buffer_key(payload: dict = Body(...)):
+        """Check the author's Buffer key and keep it in config.json; an empty one removes it. Never sent back."""
+        key = payload.get("key")
+        if not isinstance(key, str) or len(key) > 500 or any(c.isspace() for c in key.strip()):
+            raise HTTPException(400, "paste the key as Buffer shows it")
+        key = key.strip()
+        if key:
+            try:
+                buffer.channels(key)
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+        jobs.save_setting("buffer_key", key)
+        config["buffer_key"] = key
+        return _buffer_channels()
+
+    @app.get("/api/sends")
+    def buffer_sends():
+        return buffer.sends(root)
+
+    @app.post("/api/vault/{item_id}/send")
+    def vault_send(item_id: str, payload: dict = Body(...)):
+        _item(item_id)
+        flags = {k: payload.get(k) is True for k in ("remind", "ai", "paid", "again")}
+        try:
+            return buffer.send(root, vroot, config.get("buffer_key", ""), item_id, payload.get("channel"),
+                               payload.get("when", "now"), payload.get("due"), **flags)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
 
     @app.get("/pair")
     def pair(request: Request):
@@ -1180,5 +1242,8 @@ def serve(host="127.0.0.1", port=8765, tailscale=True):
 
     if sys.stdin and sys.stdin.isatty():
         threading.Thread(target=keys, daemon=True).start()
-    uvicorn.run(create_app(config, token=token, pairing=pairing), host=host, port=port,
-                log_level="warning")
+    app = create_app(config, token=token, pairing=pairing)
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                           timeout_graceful_shutdown=2))  # open pages must not hold it up
+    app.state.stop = lambda: setattr(server, "should_exit", True)
+    server.run()

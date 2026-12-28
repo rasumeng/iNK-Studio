@@ -81,6 +81,21 @@ text and checked so it does not copy it. You can edit it before approving, or em
 Nothing is ever posted for you. Approved posts are copied to `ink-vault` in your home folder, one dated
 folder each, with the slides as separate PNGs, the caption, the songs and a `post.json`.
 
+## Open it like a website
+
+    .venv\Scripts\ink shortcut
+
+This puts an iNK Studio icon on your desktop and starts the studio when you sign in to Windows, so there is nothing to type.
+`ink stop` stops it (the next open starts it again, for example after an update). `ink serve` still runs it in a window,
+which you need to pair a new phone.
+
+## Post through Buffer
+
+Make a free account on [buffer.com](https://buffer.com), connect TikTok or Instagram there, create an API key, and paste
+it in the studio under Settings. Approved posts then have a Send button: now, in Buffer's next free slot, at a time, or
+as a reminder on your phone. Instagram needs a Creator or Business account to post by itself. Nothing is sent until you
+press Send.
+
 ## Phone setup (iPhone, over Tailscale)
 
 Tailscale makes a private network of your own devices, called a tailnet. The phone reaches the laptop

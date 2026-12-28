@@ -14,7 +14,8 @@ from ink import card, clip, editor, extras, frame, helper, llm, look, moments, p
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
 DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": "", "pixabay_key": "",
-            "videos_dir": "", "claude_key": "", "openai_key": "", "editor_model": ""}
+            "videos_dir": "", "claude_key": "", "openai_key": "", "editor_model": "",
+            "buffer_key": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last
 CLIP_STAGES = ["listen", "look", "frame", "finds", "analysis", "caption", "songs", "edit", "slides"]
@@ -88,6 +89,13 @@ def _file_sha(path):
 
 def _json_hash(obj):
     return _sha(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+
+
+def save_setting(name, value):
+    """Change one value in config.json, which git ignores."""
+    path = ROOT / "config.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    _write(path, _dump({**saved, name: value}))
 
 
 def _dump(obj):
