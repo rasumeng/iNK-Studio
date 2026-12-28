@@ -1615,6 +1615,7 @@ async function videoDefaults() {
   const place = el("select", { id: "usual-place" },
     el("option", { value: "low", text: "Low" }), el("option", { value: "high", text: "High" }));
   const fill = el("input", { type: "checkbox", id: "usual-fill" });
+  const minute = el("input", { type: "checkbox", id: "usual-minute" });
   function row(label, control, key) {
     const toggle = control.type === "checkbox";
     const field = toggle ? "checked" : "value";
@@ -1643,7 +1644,8 @@ async function videoDefaults() {
     return [el("label", { for: control.id }, el("span", { text: label }), control), error];
   }
   panel.append(...row("Style", style, "style"), ...row("Captions", captions, "captions"),
-    ...row("Caption position", place, "place"), ...row("Follow the speaker in wide videos", fill, "fill"), status);
+    ...row("Caption position", place, "place"), ...row("Follow the speaker in wide videos", fill, "fill"),
+    ...row("Only find clips over a minute", minute, "minute"), status);
   place.disabled = !captions.checked;
   return panel;
 }

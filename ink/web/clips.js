@@ -596,12 +596,18 @@ async function clipList(job, back) {
   const summary = el("summary");
   const skipped = el("details", {}, summary);
   const find = sceneButton("Find clips", () => send("/find", {}), true);
+  const lengths = [["Any length", false], ["Over a minute", true]].map(([text, minute]) => {
+    const button = sceneButton(text, () => { if (button.getAttribute("aria-pressed") !== "true") send("/find", { minute }); });
+    button.setAttribute("aria-pressed", String(data.minute === minute));
+    return button;
+  });
+  const length = el("div", { class: "clip-styles", role: "group", "aria-label": "Clip length" }, lengths);
   const make = sceneButton("", () => send("", { parts: kept, make: true }), true);
   const error = el("p", { role: "alert" });
   const bar = el("div", { class: "review-actions" }, error, make);
   const root = el("section", { class: "clip-screen clip-list" }, back,
     el("p", { class: "muted", text: job.title + " · " + clipTime(data.original_seconds) }),
-    heading, best, find, list, skipped,
+    heading, length, best, find, list, skipped,
     el("a", { class: "btn secondary", href: whole, text: "Add a clip yourself" }),
     job.clip.only_clips
       ? el("p", { class: "muted", text: "Recordings over 30 minutes can only be made into clips." })
@@ -721,9 +727,10 @@ async function clipList(job, back) {
     const focus = document.activeElement;
     const count = clips.length;
     if (count) heading.replaceChildren(count + (count === 1 ? " clip " : " clips "), el("em", { text: "found" }));
-    else heading.textContent = clipping ? "No clips found" : "Find clips in this video";
+    else heading.textContent = clipping ? (data.minute ? "No clips over a minute" : "No clips found") : "Find clips in this video";
     best.hidden = !count;
     find.hidden = clipping;
+    length.hidden = !clipping;
     kept = [];
     let skippedCount = 0, previous = null;
     const seen = new Set();

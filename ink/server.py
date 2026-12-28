@@ -349,20 +349,17 @@ def _clips_view(job, config, worker):
     """The clips of a recording, to keep, skip or make."""
     heard, data = jobs.clip_heard(job), jobs.read_job(job)
     fixed = data["clip"].get("words", {})
-    style = data["clip"].get("style") or heard["style"]
-    off = data["clip"].get("keep", [])
-    # Close to what each clip will last: a clip's own cuts are only planned once it is opened.
-    cuts = [c for c in clip.find_cuts(heard, heard["seconds"], style) if c["id"] not in off]
-    kept = clip.kept_parts(cuts, heard["seconds"])
+    lasts = jobs.clip_length(heard, data["clip"])
     rows = []
     for row in jobs.clips(job):
         start, end = row["part"]
         said = [fixed.get(str(i), w) for i, (w, at) in enumerate(heard["words"]) if start <= at + 0.05 < end]
         made = job_view(job.parent / row["job"], config, worker) if row["job"] else None
         rows.append({**row, "opening": " ".join(filter(None, said[:24])),
-                     "seconds": round(sum(max(0, min(b / clip.FPS, end) - max(a / clip.FPS, start)) for a, b in kept), 1),
+                     "seconds": lasts(start, end),
                      "made": made and {k: made[k] for k in ("title", "state", "progress", "slide_rev", "video")}})
-    return {"clips": rows, "clipping": bool(data.get("clipping")), "original_seconds": heard["seconds"]}
+    return {"clips": rows, "clipping": bool(data.get("clipping")), "minute": bool(data.get("minute")),
+            "original_seconds": heard["seconds"]}
 
 
 def _layout(job, data, config):
@@ -833,11 +830,14 @@ def create_app(config=None, run=None, token=None, pairing=None):
         return _clips_view(job, config, worker)
 
     @app.post("/api/jobs/{slug}/clips/find")
-    def find_clips(slug: str):
-        """Look for clips in a video that was uploaded before the studio did so by itself."""
+    def find_clips(slug: str, payload: dict = Body({})):
+        """Look for clips in a video from before the studio did so by itself, or again with minute: only over a minute."""
+        minute = payload.get("minute")
+        if minute is not None and not isinstance(minute, bool):
+            raise HTTPException(400, "minute is true or false")
         job = _idle(slug)
         try:
-            jobs.find_clips(job)
+            jobs.find_clips(job, minute)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         worker.submit(job)
