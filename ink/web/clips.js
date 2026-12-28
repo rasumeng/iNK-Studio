@@ -605,13 +605,15 @@ async function clipList(job, back) {
   const make = sceneButton("", () => send("", { parts: kept, make: true }), true);
   const error = el("p", { role: "alert" });
   const bar = el("div", { class: "review-actions" }, error, make);
-  const root = el("section", { class: "clip-screen clip-list" }, back,
-    el("p", { class: "muted", text: job.title + " · " + clipTime(data.original_seconds) }),
-    heading, length, best, find, list, skipped,
-    el("a", { class: "btn secondary", href: whole, text: "Add a clip yourself" }),
-    job.clip.only_clips
-      ? el("p", { class: "muted", text: "Recordings over 30 minutes can only be made into clips." })
-      : el("a", { class: "back", href: whole, text: "Edit the whole video" }), bar);
+  const root = el("section", { class: "clip-screen clip-list" },
+    el("div", { class: "clip-options" }, back,
+      el("p", { class: "muted", text: job.title + " \u00b7 " + clipTime(data.original_seconds) }),
+      heading, length, best, find,
+      el("a", { class: "btn secondary", href: whole, text: "Add a clip yourself" }),
+      job.clip.only_clips
+        ? el("p", { class: "muted", text: "Recordings over 30 minutes can only be made into clips." })
+        : el("a", { class: "back", href: whole, text: "Edit the whole video" })),
+    list, skipped, bar);
   const rows = new Map();
   let kept, leaving = false, saving = false, revision = 0, player, active, pending;
 
@@ -705,7 +707,7 @@ async function clipList(job, back) {
         if (row.clip.made && row.clip.made.state !== "planned") location.hash = state.hash;
         else play(row);
       } },
-      el("img", { loading: "lazy", alt: "", src: base + "/still?at=" + (clip.part[0] + 1) }),
+      el("img", { loading: "lazy", alt: "", onerror: e => e.target.style.visibility = "hidden", src: base + "/still?at=" + (clip.part[0] + 1) }),
       el("span", {}, words, info));
     const state = el("a", { class: "back", "aria-live": "polite" });
     const amount = el("div");

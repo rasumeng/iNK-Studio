@@ -298,9 +298,13 @@ function projectCard(project, { home = false } = {}) {
     : project.content_type === REEL ? "Text reel" : isCard(project) ? "Quote card" : "Slides";
   const preview = el("div", { class: isReel(project) ? "preview reel-cover" : "preview" },
     el("span", { "aria-hidden": "true", text: project.title }));
-  if (cover) {
+  const still = !home && !saved && !cover && (project.from || project.recording || project.content_type === CLIP);
+  if (still) preview.classList.add("recording-still");
+  if (cover || still) {
     const image = el("img", {
-      src: slideUrl(saved ? "vault" : "job", id, cover, saved ? project.approved_at : project.slide_rev), alt: "", loading: "lazy",
+      src: still ? "/api/jobs/" + enc(id) + "/still?at=1"
+        : slideUrl(saved ? "vault" : "job", id, cover, saved ? project.approved_at : project.slide_rev),
+      alt: "", loading: "lazy",
       onerror: () => image.remove(),
     });
     preview.append(image);
@@ -1110,7 +1114,9 @@ async function jobScreen(slug, refresh, page) {
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
   const nodes = await jobContent(job, page);
-  return job.clip?.only_clips && page === "whole" ? nodes : [...nodes, deleteDraft(job)];
+  const result = job.clip?.only_clips && page === "whole" ? nodes : [...nodes, deleteDraft(job)];
+  if (nodes.some(node => node?.matches?.(".review, .clip-list"))) return result;
+  return [el("section", { class: "job-status" }, result)];
 }
 
 function jobContent(job, page) {
@@ -1751,6 +1757,10 @@ async function accountScreen(id) {
   return page();
 }
 
+function recoveryScreen(nodes) {
+  return [el("section", { class: "recovery", role: "status" }, nodes)];
+}
+
 function pairScreen() {
   return [
     ...header("Pair this phone", null, "This phone has not been paired with the laptop yet."),
@@ -1811,7 +1821,8 @@ async function render(keepScroll) {
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
   if (serverOutdated) {  // drawn without taking a turn, so it never cancels a render already on its way
-    view.replaceChildren(...outdatedScreen());
+    view.classList.remove("wide");
+    view.replaceChildren(...recoveryScreen(outdatedScreen()));
     return;
   }
   const mine = ++renderToken;
@@ -1860,8 +1871,9 @@ async function render(keepScroll) {
   view.querySelector(".review, .clip-screen, .shelf")?.dispose();
   const y = window.scrollY;
   const focused = keepScroll && view.querySelector(".opening, .overview, .library") && view.querySelector(":focus");
+  if (failed) nodes = recoveryScreen(nodes);
   const library = nodes[0]?.matches?.(".library");
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .publish, .preferences, .account-page, .library, .vault-page, .batch-heading, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .review, .clip-list, .job-status, .publish, .preferences, .account-page, .library, .vault-page, .batch-heading, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   drawn = failed ? "" : route;
   if (keepScroll) {
