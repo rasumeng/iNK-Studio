@@ -96,7 +96,15 @@ def test_the_author_picks_the_model():
     assert usual in [m["id"] for m in listed]
     more, own = helper.models("claude", {"editor_model": "claude-other"})
     assert own == "claude-other" and more[:-1] == listed and more[-1]["id"] == own
-    assert helper.models("codex", {"editor_model": "claude-other"}) == ([], "")
+    listed, usual = helper.models("codex", {"editor_model": "claude-other"})  # Claude's setting is not Codex's
+    assert usual == "gpt-6.2-sol" and [m["id"] for m in listed] == ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"]
+    assert helper.models("codex", {"codex_model": "gpt-other"})[1] == "gpt-other"
+
+
+def test_codex_is_given_the_model_that_was_picked(tmp_path):
+    command, given = helper._codex("codex", "gpt-6.3-astra", "Hello", [b"jpeg"], tmp_path)
+    assert command[command.index("-m") + 1] == "gpt-6.3-astra" and "model_reasoning_effort=medium" in command
+    assert given == "Hello" and command[-1] == "-"
 
 
 def test_captions_keep_off_the_mouth_and_the_editor_knows_where_they_are():

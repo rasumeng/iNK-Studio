@@ -829,7 +829,7 @@ function clipEditor(clip, ask, drop, signal) {
     const go = sceneButton("", () => {
       if (edit && !text.value.trim()) return text.focus();
       localStorage.setItem("ink-editor", who);
-      if (model) localStorage.setItem("ink-editor-model", model);
+      if (model) localStorage.setItem("ink-editor-model-" + who, model);
       ask(who, text.value.trim(), model);
     }, !edit);
     if (edit) go.className = "btn secondary";
@@ -852,12 +852,12 @@ function clipEditor(clip, ask, drop, signal) {
         button.value = one.id;
         return button;
       }));
-      const wanted = [edit?.by === id && edit.model, localStorage.getItem("ink-editor-model"), usual];
+      const wanted = [edit?.by === id && edit.model, localStorage.getItem("ink-editor-model-" + id), usual];
       size(wanted.map(name => models.find(m => m.id === name)).find(Boolean));
       for (const button of menu.children) button.setAttribute("aria-pressed", String(button.value === id));
       go.textContent = edit ? "Ask " + EDITORS[id] + " to change it" : "Edit with " + EDITORS[id];
       goes.textContent = "The words you say and some still pictures go to " + EDITORS[id] +
-        ". The video and its sound stay on your laptop. It takes about 10 minutes.";
+        ". The video and its sound stay on your laptop. It takes " + (id === "claude" ? "about 10" : "several") + " minutes.";
     }
     for (const one of editors) {
       const button = sceneButton(one.name, () => choose(one.id));
