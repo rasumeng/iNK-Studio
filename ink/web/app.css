@@ -781,7 +781,7 @@ main:has(.review) { max-width: none; margin-top: 8px; }
   main:has(.clip-list) { max-width: 720px; }
   .clip-list .card { display: grid; grid-template-columns: minmax(0, 1fr) 180px; align-items: center; gap: 16px; }
   .clip-list .clip-jump { grid-area: 1 / 1; }
-  .clip-list .btns, .clip-list .card > .back { grid-area: 1 / 2; justify-self: end; }
+  .clip-list .btns, .clip-list .card > .back { grid-column: 2; justify-self: end; }
   .clip-list .bar, .clip-inline { grid-column: 1 / -1; }
   .clip-inline { grid-template-columns: minmax(0, 1fr) 180px; align-items: center; }
 }
