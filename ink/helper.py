@@ -17,10 +17,10 @@ KEYS = {"claude": ("claude_key", "ANTHROPIC_API_KEY"), "codex": ("openai_key", "
 # With a + the first model writes the creative direction and the second one makes it (see ink/editor.py).
 # What the author may choose from, and what the page says about each. Codex uses the program's own choice.
 MODELS = {"claude": [
-    {"id": "claude-sonnet-5-6", "name": "Sonnet", "about": "Real drawings, for about a third of what Opus uses."},
-    {"id": "claude-opus-5-6+claude-sonnet-5-6", "name": "Both", "about": "Opus thinks of the ideas and Sonnet draws them."},
-    {"id": "claude-opus-5-6", "name": "Opus", "about": "The best ideas. Uses the most of your plan."}], "codex": []}
-USUAL = {"claude": "claude-sonnet-5-6", "codex": ""}
+    {"id": "claude-sonnet-5-6", "name": "Sonnet", "about": "Simpler ideas, for about a third of what Opus uses."},
+    {"id": "claude-opus-5-6+claude-sonnet-5-6", "name": "Both", "about": "Opus thinks of the ideas and Sonnet draws them, for a bit over half of what Opus uses."},
+    {"id": "claude-opus-5-6", "name": "Opus", "about": "The cleanest result. Uses the most of your plan."}], "codex": []}
+USUAL = {"claude": "claude-opus-5-6+claude-sonnet-5-6", "codex": ""}
 PATIENCE = 1500  # seconds for one answer
 
 

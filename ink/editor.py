@@ -502,9 +502,11 @@ DIRECT = """For this step you are the creative director, and a colleague writes 
 answer in plain text of at most 900 words. Write:
 - the one idea of the video, and the recurring picture that carries it
 - the look: the four colours, the two fonts, the style of drawing
-- the passages to drop, by word numbers, and why
+- the passages to drop, by word numbers, and why: every false start and slip of the tongue, but not the lines where the
+  speaker gets personal or builds up to something
 - each graphic, by its first and last word number and its layout: what exactly is drawn, where, how large, what moves or
-  changes on which word number, and how it ends. Be so exact that somebody who has never seen it draws it as you see it.
+  changes on which word number, and how it ends. Let it run on for a second or more after its last change, over the next
+  words, so that the ending is seen. Be so exact that somebody who has never seen it draws it as you see it.
 Look for pictures that turn while the sentence turns: something that fills up, tips over, is crossed out, goes dark, or
 becomes the next thing. Leave out every idea that would only show the words. When a plan is already there, write only what
 has to change for the new request, and say that the rest stays."""
@@ -518,7 +520,8 @@ that and leave the rest as it is. Send the whole JSON again. For a shot that sta
 number}, counted from 1; add a field to it to change just that field, such as {"keep": 3, "layout": "corner"}."""
 
 REVIEW = """The pictures are stills of the video this plan makes. Look at them as the demanding senior editor who has to
-sign it off. Is anything cut off, overlapping, empty, hard to read, on the speaker's face, or badly timed? Would the
+sign it off. Is anything cut off, overlapping, empty, hard to read, on the speaker's face, or badly timed? Does every
+shape and line stand out from what is behind it? Would the
 first seconds stop somebody who is scrolling? Does each graphic really show what is being said, or is it a weak box of
 text that deserves a better idea? Then send the whole JSON again with what you corrected. For a shot that is good, write
 only {"keep": its number}, counted from 1; add a field to it to change just that field. When all of it is good, keep
