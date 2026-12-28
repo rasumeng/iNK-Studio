@@ -129,14 +129,16 @@ def sample_obs(state):
 
 def sample_videos():
     """Made-up names in the videos folder of the laptop."""
-    from ink import recording
+    from ink import recording, shelf
 
     day = 86_400
+    rows = [{"id": name, "name": name, "folder": "sample", "bytes": size, "changed": time.time() - ago * day,
+             "seconds": long, "state": state, "made": []} for name, size, ago, long, state in (
+        ("Garden talk, full.mp4", 6_900_000_000, 0.1, 3360, "clips"), ("2026-05-02 09-14-52.mkv", 2_400_000_000, 1, 912, "new"),
+        ("Seedlings and a very long name that has to wrap somewhere.mov", 412_000_000, 9, 94, "posted"),
+        ("beans.mp4", 38_000_000, 40, 41, "started"))]
     recording.folder = lambda config: Path("Videos")
-    recording.videos = lambda config: [
-        {"id": name, "name": name, "bytes": size, "changed": time.time() - ago * day} for name, size, ago in (
-            ("Garden talk, full.mp4", 6_900_000_000, 0.1), ("2026-05-02 09-14-52.mkv", 2_400_000_000, 1),
-            ("Seedlings and a very long name that has to wrap somewhere.mov", 412_000_000, 9), ("beans.mp4", 38_000_000, 40))]
+    shelf.listing = lambda root, vroot, config, busy: rows
 
 
 def sample_vault(config, root, jobs_to_approve):

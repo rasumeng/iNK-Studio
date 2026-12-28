@@ -7,6 +7,7 @@ so what is new lives here and leaves those approved.
 
 import hashlib
 import json
+import hashlib
 import os
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ NEAR = 120  # seconds of talk on both sides that a clip of a long recording keep
 PIECE = (8 * 60, 10 * 60)  # seconds heard at a time, up to the quietest moment between these
 DRAWN = 1  # part of what a video drawn from its original is made of: a new number un-approves those already made
 ENDINGS = {".mp4", ".mov", ".m4v", ".mkv", ".webm"}
-MOST_FILES = 60
+MOST_FILES = 500
 
 
 def digest(path):
@@ -223,27 +224,53 @@ def folder(config):
     return Path(config["videos_dir"]).expanduser() if config.get("videos_dir") else Path.home() / "Videos"
 
 
+def folders(config):
+    """Every folder of recordings the studio shows, the one new videos are added to first."""
+    saved = config.get("video_dirs")
+    return [Path(p).expanduser() for p in saved] if isinstance(saved, list) else [folder(config)]
+
+
+def folder_key(place):
+    return hashlib.sha256(str(place).encode()).hexdigest()[:8]
+
+
 def videos(config):
-    """The newest videos in that folder and the folders right inside it: [{"id", "name", "bytes", "changed"}]."""
-    found, top = [], folder(config)
-    try:
-        inside = [top, *(p for p in top.iterdir() if p.is_dir() and not p.name.startswith((".", "$")))]
-    except OSError:
-        return []
-    for place in inside:
+    """The newest videos in those folders and the folders right inside them: [{"id", "name", "folder", "bytes", "changed"}].
+
+    An id is the path inside its folder; from the second folder on it starts with that folder's key and a colon."""
+    found, seen = [], set()
+    for number, top in enumerate(folders(config)):
         try:
-            for path in place.iterdir():
-                if path.suffix.lower() in ENDINGS and not path.name.startswith(".") and path.is_file():
-                    about = path.stat()
-                    found.append({"id": path.relative_to(top).as_posix(), "name": path.name, "bytes": about.st_size,
-                                  "changed": about.st_mtime})
-        except OSError:  # a folder the studio may not open
+            inside = [top, *(p for p in top.iterdir() if p.is_dir() and not p.name.startswith((".", "$")))]
+        except OSError:
             continue
+        for place in inside:
+            try:
+                for path in place.iterdir():
+                    if path.suffix.lower() in ENDINGS and not path.name.startswith(".") and path.is_file():
+                        real = path.resolve()
+                        if real in seen:  # one watched folder inside another
+                            continue
+                        seen.add(real)
+                        about, rel = path.stat(), path.relative_to(top).as_posix()
+                        found.append({"id": f"{folder_key(top)}:{rel}" if number else rel, "name": path.name,
+                                      "folder": folder_key(top), "bytes": about.st_size, "changed": about.st_mtime})
+            except OSError:  # a folder the studio may not open
+                continue
     return sorted(found, key=lambda v: -v["changed"])[:MOST_FILES]
+
+
+def path_of(config, wanted):
+    """Where an id from videos() points."""
+    places = folders(config)
+    key, colon, rel = str(wanted).partition(":")
+    if colon:
+        return next(p for p in places if folder_key(p) == key) / rel
+    return places[0] / wanted
 
 
 def find_video(config, wanted):
     """The path of one of videos(), and never of any other file."""
     if wanted not in [v["id"] for v in videos(config)]:
         raise ValueError("that video is not in your videos folder")
-    return folder(config) / wanted
+    return path_of(config, wanted)

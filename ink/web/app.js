@@ -139,6 +139,7 @@ function applyTheme() {
     button.setAttribute("aria-pressed", String(button.dataset.mode === document.documentElement.dataset.theme)));
   const btn = document.getElementById("theme");
   btn.innerHTML = dark ? SUN : MOON; // fixed icons, no data
+  btn.append(dark ? "Light mode" : "Midnight mode");
   btn.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
 }
 
@@ -1784,9 +1785,9 @@ async function render(keepScroll) {
     draft.inert = true;
   }
   clearTimeout(refreshTimer);
-  const list = view.querySelector(".clip-list, .making-list");
+  const list = view.querySelector(".shelf, .clip-list, .making-list");
   if (keepScroll && list && !serverOutdated && location.hash === "#/" + route) return list.refresh();
-  if (!keepScroll || serverOutdated) view.querySelector(".clip-screen")?.dispose();
+  if (!keepScroll || serverOutdated) view.querySelector(".clip-screen, .shelf")?.dispose();
   route = (location.hash || "#/home").slice(2);
   const [name, arg] = route.split("/");
   if (serverOutdated) {  // drawn without taking a turn, so it never cancels a render already on its way
@@ -1795,7 +1796,9 @@ async function render(keepScroll) {
   }
   const mine = ++renderToken;
   const activeTab = ["library", "projects", "vault", "job"].includes(name) ? "library"
-    : ["settings", "profile", "account"].includes(name) ? "settings" : name === "post" ? "post" : "home";
+    : ["settings", "profile", "account"].includes(name) ? "settings" : ["videos", "video"].includes(name) ? "videos"
+    : ["words", "live", "compose", "card", "reel", "upload"].includes(name) ? "words"
+    : name === "post" ? "post" : "home";
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
     const on = tab === activeTab;
@@ -1807,11 +1810,12 @@ async function render(keepScroll) {
     const id = arg ? decodeURIComponent(arg) : "";
     if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
     else if (name === "post") nodes = await postScreen();
+    else if (name === "upload") nodes = uploadScreen();
     else if (name === "words") nodes = wordsScreen();
     else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
     else if (name === "live") nodes = liveScreen();
     else if (name === "compose") nodes = compositionScreen(false);
-    else if (name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen();
+    else if (name === "videos" || name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen();
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
     else if (name === "settings" || name === "profile") nodes = await settingsScreen();
@@ -1833,11 +1837,11 @@ async function render(keepScroll) {
     nodes.forEach(node => node?.dispose?.());
     return;
   }
-  view.querySelector(".review, .clip-screen")?.dispose();
+  view.querySelector(".review, .clip-screen, .shelf")?.dispose();
   const y = window.scrollY;
   const focused = keepScroll && view.querySelector(".opening, .library") && view.querySelector(":focus");
   const library = nodes[0]?.matches?.(".library");
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   drawn = failed ? "" : route;
   if (keepScroll) {
@@ -1861,7 +1865,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   connectEvents();
   // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
-  if (!/^(compose|card|reel|account|words|video|live)/.test(route)) render(true);
+  if (!/^(compose|card|reel|account|words|video|upload|live)/.test(route)) render(true);
 });
 
 applyTheme();

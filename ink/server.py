@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, usual, vault, voice
+from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, shelf, speak, stock, usual, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -822,10 +822,94 @@ def create_app(config=None, run=None, token=None, pairing=None):
         worker.submit(job)
         return await run_in_threadpool(job_view, job, config, worker)
 
+    def _folders(videos):
+        return [{"id": key, "name": place.name or str(place), "path": str(place), "missing": not place.is_dir(),
+                 "count": sum(v["folder"] == key for v in videos)}
+                for place in recording.folders(config) for key in [recording.folder_key(place)]]
+
     @app.get("/api/videos")
     def laptop_videos():
-        """The newest videos in the author's videos folder on the laptop, so a long one needs no upload."""
-        return {"folder": recording.folder(config).name, "videos": recording.videos(config)}
+        """Every video in the watched folders, newest first, so a long one needs no upload."""
+        busy = {slug for slug, p in list(worker.progress.items()) if p.get("state") in ("queued", "running")}
+        videos = shelf.listing(root, vroot, config, busy)
+        folders = _folders(videos)
+        return {"folder": folders[0]["name"] if folders else "", "folders": folders, "videos": videos}
+
+    def _video(wanted):
+        try:
+            return recording.find_video(config, wanted)
+        except (OSError, ValueError) as e:
+            raise HTTPException(404, str(e)) from None
+
+    @app.get("/api/videos/picture")
+    def video_picture(id: str):
+        out = shelf.picture(root, _video(id))
+        if not out:
+            raise HTTPException(404, "no picture for this video")
+        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/videos/info")
+    def video_info(id: str):
+        return {"seconds": shelf.seconds(root, _video(id))}
+
+    @app.get("/api/videos/file")
+    def video_file(id: str):
+        """The video itself, to play it on the Videos page."""
+        return FileResponse(_video(id))
+
+    def _keep_folders(places):
+        jobs.save_setting("video_dirs", [str(p) for p in places])
+        config["video_dirs"] = [str(p) for p in places]
+        return laptop_videos()
+
+    @app.post("/api/videos/folders")
+    def watch_folder(payload: dict = Body(...)):
+        """Also show the videos in this folder on the laptop."""
+        given = payload.get("path")
+        if not isinstance(given, str) or not given.strip().strip('"'):
+            raise HTTPException(400, "type or paste the folder's path")
+        place = Path(given.strip().strip('"')).expanduser()  # Windows copies a path with quotes
+        if not place.is_absolute() or not place.is_dir():
+            raise HTTPException(400, "there is no folder at that path")
+        place, places = place.resolve(), recording.folders(config)
+        return _keep_folders(places if place in places else [*places, place])
+
+    @app.post("/api/videos/folders/remove")
+    def unwatch_folder(payload: dict = Body(...)):
+        """Stop showing a folder. Nothing in it is touched."""
+        return _keep_folders([p for p in recording.folders(config) if recording.folder_key(p) != payload.get("id")])
+
+    @app.post("/api/videos/add")
+    async def add_video(request: Request, name: str):
+        """A video dropped on the page, kept in the first watched folder. Nothing is made from it yet."""
+        places = recording.folders(config)
+        if not places or not places[0].is_dir():
+            raise HTTPException(409, "choose a folder for your videos first")
+        given = Path(name.replace("\\", "/")).name
+        stem = "".join(c for c in Path(given).stem if c.isalnum() or c in " -_.()").strip(" .")[:80] or "video"
+        ending = Path(given).suffix.lower()
+        if ending not in recording.ENDINGS:
+            raise HTTPException(400, "that is not a video the studio can read")
+        out, n = places[0] / f"{stem}{ending}", 1
+        while out.exists():
+            n += 1
+            out = places[0] / f"{stem} ({n}){ending}"
+        part, size = out.with_name(f".{out.name}.part"), 0
+        try:
+            with part.open("wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > clip.MAX_BYTES:
+                        raise HTTPException(413, "that video is too large")
+                    await run_in_threadpool(f.write, chunk)
+            if await run_in_threadpool(shelf.seconds, root, part) is None:
+                raise HTTPException(400, "that file is not a video the studio can read")
+            part.replace(out)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        finally:
+            part.unlink(missing_ok=True)
+        return {"name": out.name}
 
     @app.post("/api/videos")
     def use_video(payload: dict = Body(...)):
