@@ -25,6 +25,9 @@ LEAD = 0.12  # seconds a graphic starts before its first word
 FONTS = {"Bricolage Grotesque": "sans-serif", "Anton": "sans-serif", "Instrument Serif": "serif", "EB Garamond": "serif",
          "JetBrains Mono": "monospace", "Caveat": "cursive"}
 COLOURS = {"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF"}
+HEIGHTS = {"low": 1170, "high": 360}  # the middle of the captions over the full picture
+CAPTION = 115  # half the height of two lines of captions, with some air
+LOWEST = 1240  # below this a phone puts its own buttons and words
 DESIGN = [Path(__file__), Path(paint.__file__), paint.PAGE]
 
 
@@ -52,11 +55,11 @@ def clean(plan, heard, before=None):
         raise ValueError("theme must be an object")
     out = {"say": " ".join(str(plan.get("say") or "").split())[:600],
            "style": plan.get("style", before.get("style")), "look": plan.get("look", before.get("look", "outline")),
-           "place": plan.get("place", before.get("place", "low")), "theme": {}}
+           "theme": {}}
     if out["style"] not in list(clip.STYLES):
         out["style"] = heard["style"]
-    if out["look"] not in ("outline", "box") or out["place"] not in ("low", "high"):
-        raise ValueError('look must be "outline" or "box", and place "low" or "high"')
+    if out["look"] not in ("outline", "box"):
+        raise ValueError('look must be "outline" or "box"')
     for name, usual in COLOURS.items():
         out["theme"][name] = str(theme.get(name) or usual)
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", out["theme"][name]):
@@ -126,7 +129,8 @@ def shape_ok(plan):
 
 def film(heard, choices, edit):
     """clip.plan with the editor's work in it. What the author chose themselves always wins."""
-    chosen = {**choices, "style": choices.get("style") or edit["style"], "place": choices.get("place") or edit["place"]}
+    height = HEIGHTS[choices["place"]] if choices.get("place") else edit.get("caption", HEIGHTS["low"])
+    chosen = {**choices, "style": choices.get("style") or edit["style"], "place": "high" if height < 800 else "low"}
     plain, words = clip.plan(heard, chosen), heard["words"]
     off, extra = choices.get("keep", []), []
     for first, last, _ in edit["drop"]:
@@ -151,7 +155,7 @@ def film(heard, choices, edit):
     for line in lines:
         line["strong"] = [k for k, at in enumerate(line["times"]) if at in strong]
     seconds = round(sum(b - a for a, b in parts) / clip.FPS, 2)
-    return {**plain, "cuts": cuts, "parts": parts, "captions": lines, "seconds": seconds, "look": edit["look"],
+    return {**plain, "cuts": cuts, "parts": parts, "captions": lines, "seconds": seconds, "look": edit["look"], "caption": height,
             "shows": clip.shown([s for s in choices.get("shows", []) if start <= s["at"] < end], parts),
             "theme": edit["theme"], "shots": _shots(edit["shots"], words, parts, seconds)}
 
@@ -202,6 +206,24 @@ def _luminance(colour):
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def caption_height(choices, face):
+    """The middle of the captions over the full picture, in pixels: where the author put them, or else under the chin, or
+    above a face that is low in the picture. The editor is told, so that its graphics leave this space free."""
+    if choices.get("place"):
+        return HEIGHTS[choices["place"]]
+    top, chin = _face_reach(face)
+    if chin + CAPTION <= LOWEST:
+        return max(HEIGHTS["low"], chin + CAPTION)
+    # No room on either side of a very large face: hair and forehead before the mouth.
+    return HEIGHTS["high"] if HEIGHTS["high"] + CAPTION <= max(top, face[1] * 1920) else HEIGHTS["low"]
+
+
+def _face_reach(face):
+    """(top, chin) in pixels, with room for the camera moving in. A face is about 1.4 times as high as it is wide."""
+    reach = 0.7 * face[2] * 1080 * 1.25
+    return round(face[1] * 1920 - reach), round(face[1] * 1920 + reach)
+
+
 def page(plan, face, speaker=True):
     """What start() in graphics.html draws from film()."""
     colours = {k: plan["theme"][k] for k in COLOURS}
@@ -212,7 +234,8 @@ def page(plan, face, speaker=True):
         spans += [{"layout": shot["layout"], "zoom": shot["zoom"], "start": shot["start"]},
                   {"layout": "full", "zoom": 1, "start": shot["end"]}]
     hidden = [(s["start"], s["end"]) for s in plan["shows"] if s["kind"] == "card"]  # a card has its own words
-    return {"seconds": plan["seconds"], "speaker": speaker, "face": face, "look": plan["look"], "place": plan["place"],
+    return {"seconds": plan["seconds"], "speaker": speaker, "face": face, "look": plan["look"],
+            "caption": plan["caption"] if speaker else HEIGHTS["low"],
             "spans": spans, "shots": plan["shots"],
             "captions": [c for c in plan["captions"] if not any(a <= c["times"][0] < b for a, b in hidden)],
             "theme": {**colours, "on-accent": "#111111" if _luminance(colours["accent"]) > 0.3 else "#FFFFFF",
@@ -232,7 +255,7 @@ def _cut(job, plan, view, long, out):
     return Path(out) / "reel.mp4"
 
 
-def find_face(video, seconds):
+def find_face(video, seconds, start=0):
     """[middle x, middle y, width] of the speaker's face, as shares of the picture. A likely place when none is found."""
     usual = [0.5, 0.36, 0.34]
     if not frame.installed():
@@ -240,7 +263,7 @@ def find_face(video, seconds):
     import numpy as np
     model, side, seen = frame._load(), frame.SIDE, []
     wide = side * 9 // 16
-    raw = clip._ffmpeg("-i", video, "-an", "-vf", f"fps={min(2, 24 / seconds):.4f},scale={wide}:{side},pad={side}:{side}:0:0",
+    raw = clip._ffmpeg("-ss", start, "-t", seconds, "-i", video, "-an", "-vf", f"fps={min(2, 24 / seconds):.4f},scale={wide}:{side},pad={side}:{side}:0:0",
                        "-pix_fmt", "bgr24", "-f", "rawvideo", "-")
     for at in range(0, len(raw) - side * side * 3 + 1, side * side * 3):
         found = frame.faces(model, np.frombuffer(raw[at:at + side * side * 3], "uint8").reshape(side, side, 3))
@@ -281,18 +304,25 @@ def check_length(heard, choices):
 
 
 def work(job, heard, choices, view, long, asked, config, before=None, tell=lambda share: None):
-    """The finished plan for edit.json. asked: {"who", "asks": [the brief, then each thing to change]}."""
+    """The finished plan for edit.json. asked: {"who", "model", "asks": [the brief, then each thing to change]}."""
+    from ink import jobs
     job, who = Path(job), asked["who"]
     spent = {"input": 0, "output": 0, "dollars": 0}
+
+    director, _, maker = (asked.get("model") or helper.models(who, config)[1]).rpartition("+")
+
+    def answer_of(text, pictures, model):
+        answer, used = helper.ask(who, text, pictures, config, model)
+        for k in ("input", "output"):
+            spent[k] += used.get(k) or 0
+        spent["dollars"] = None if used.get("dollars") is None or spent["dollars"] is None else spent["dollars"] + used["dollars"]
+        return answer
 
     def ask(text, pictures):
         """One answer as a checked plan. A mistake in it goes back once with what was wrong."""
         nonlocal latest
         for attempt in (0, 1):
-            answer, used = helper.ask(who, text, pictures, config)
-            for k in ("input", "output"):
-                spent[k] += used.get(k) or 0
-            spent["dollars"] = None if used.get("dollars") is None or spent["dollars"] is None else spent["dollars"] + used["dollars"]
+            answer = answer_of(text, pictures, maker)
             try:
                 return clean(read_answer(answer), heard, latest)
             except ValueError as e:
@@ -301,14 +331,21 @@ def work(job, heard, choices, view, long, asked, config, before=None, tell=lambd
                 text += f"\n\nYour last answer could not be used: {e}. Send the whole corrected JSON."
 
     latest = before
-    base = _brief(heard, choices, asked["asks"])
+    start, end = clip._part(heard, choices)
+    face = find_face(job / jobs.BASE, end - start, start)
+    height = caption_height(choices, face)
+    base = _brief(heard, choices, asked["asks"], face, height)
     first = stills(job, heard, choices, view, long)
     changing = f"\n\n# Your plan so far\n{json.dumps(before, ensure_ascii=False)}\n\n{AGAIN}" if before else ""
+    if director:
+        idea = answer_of(f"{base}{changing}\n\n{DIRECT}", first, director).strip()[:12_000]
+        base += f"\n\n# The creative direction\n{idea}\n\n{FOLLOW}"
+        tell(0.2)
     latest = ask(base + changing, first)
     tell(0.45)
     unsaid = []
     for turn in range(ROUNDS + 1):
-        plan = film(heard, choices, latest)
+        plan = film(heard, choices, {**latest, "caption": height})
         if plan["seconds"] > MAX_SECONDS + 5:
             raise ValueError(f"the editor works on up to {MAX_SECONDS // 60} minutes of finished video: choose a shorter part")
         try:
@@ -332,7 +369,7 @@ def work(job, heard, choices, view, long, asked, config, before=None, tell=lambd
         latest = {**now, "say": now["say"] or latest["say"]}
         if same:
             break
-    return {**latest, "by": who, "unsaid": unsaid, "spent": spent}
+    return {**latest, "caption": height, "by": who, "model": asked.get("model", ""), "unsaid": unsaid, "spent": spent}
 
 
 def _original(heard, choices, job, view, long, at):
@@ -380,7 +417,7 @@ def _tokens(text):
 
 # --- what the editor is told ------------------------------------------------------------------------------------
 
-def _brief(heard, choices, asks):
+def _brief(heard, choices, asks, face, height):
     start, end = clip._part(heard, choices)
     fixed, lines = choices.get("words", {}), []
     for first, last in clip.sentences(heard["words"]):
@@ -390,7 +427,12 @@ def _brief(heard, choices, asks):
             lines.append(f"[{heard['words'][int(said[0].partition(':')[0])][1]:.1f}s] " + " ".join(said))
     wishes = [a for a in asks if a]
     request = "\n".join(f"- {a}" for a in wishes) or "- Nothing special: make the edit you would be proud of."
-    return f"{GUIDE}\n\n# What the author asked for\n{request}\n\n# What is said, as number:word\n" + "\n".join(lines)
+    (top, chin), half = _face_reach(face), face[2] * 540
+    place = (f"Over the full picture the captions take y = {height - CAPTION} to {height + CAPTION}, and the speaker's face is at about "
+             f"x = {round(face[0] * 1080 - half)} to {round(face[0] * 1080 + half)}, y = {max(0, top)} to {chin}. A graphic in a "
+             '"full" shot has to stay clear of both. When there is no room for it, use another layout, or set "captions" to false '
+             "if the graphic shows the same words.")
+    return f"{GUIDE}\n\n# This recording\n{place}\n\n# What the author asked for\n{request}\n\n# What is said, as number:word\n" + "\n".join(lines)
 
 
 GUIDE = f"""You are the senior editor of a short vertical video (1080 by 1920) of someone talking to the camera, for
@@ -426,7 +468,6 @@ Only one JSON object, nothing before or after it:
 {{"say": "two or three plain sentences to the author: what you did and why",
  "style": one of {json.dumps(list(clip.STYLES))}, the pace of the cuts and captions
  "look": "outline" (white captions with a dark edge) or "box" (captions on a solid box in the back colour),
- "place": "low" or "high", where captions sit over the full picture: away from the face,
  "theme": {{"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF", "display": font, "body": font}},
  "drop": [[first word number, last word number, "why"]],
  "strong": [word numbers to highlight in the captions: at most one in every eight words, only the ones that carry it],
@@ -457,12 +498,30 @@ and var(--body). Time starts at 0 when the shot starts.
   length of the shot, and lib has clamp, lerp(a,b,u), out(u), inOut(u), back(u), part(t, from, seconds) and random(i).
   Timers, transitions and requestAnimationFrame do nothing."""
 
+DIRECT = """For this step you are the creative director, and a colleague writes the code. So leave out the JSON and all code, and
+answer in plain text of at most 900 words. Write:
+- the one idea of the video, and the recurring picture that carries it
+- the look: the four colours, the two fonts, the style of drawing
+- the passages to drop, by word numbers, and why: every false start and slip of the tongue, but not the lines where the
+  speaker gets personal or builds up to something
+- each graphic, by its first and last word number and its layout: what exactly is drawn, where, how large, what moves or
+  changes on which word number, and how it ends. Let it run on for a second or more after its last change, over the next
+  words, so that the ending is seen. Be so exact that somebody who has never seen it draws it as you see it.
+Look for pictures that turn while the sentence turns: something that fills up, tips over, is crossed out, goes dark, or
+becomes the next thing. Leave out every idea that would only show the words. When a plan is already there, write only what
+has to change for the new request, and say that the rest stays."""
+
+FOLLOW = """This direction is from the creative director. Make it exactly: every picture, every change and the word it happens on, with
+the care of a motion designer. Do not swap a drawing for a box of text because it is simpler. Where the direction breaks a
+rule above, follow the rule. In your later corrections, compare the stills with this direction."""
+
 AGAIN = """The author has seen the video made from this plan. The last line of what they asked for is new: do exactly
 that and leave the rest as it is. Send the whole JSON again. For a shot that stays as it was write only {"keep": its
 number}, counted from 1; add a field to it to change just that field, such as {"keep": 3, "layout": "corner"}."""
 
 REVIEW = """The pictures are stills of the video this plan makes. Look at them as the demanding senior editor who has to
-sign it off. Is anything cut off, overlapping, empty, hard to read, on the speaker's face, or badly timed? Would the
+sign it off. Is anything cut off, overlapping, empty, hard to read, on the speaker's face, or badly timed? Does every
+shape and line stand out from what is behind it? Would the
 first seconds stop somebody who is scrolling? Does each graphic really show what is being said, or is it a weak box of
 text that deserves a better idea? Then send the whole JSON again with what you corrected. For a shot that is good, write
 only {"keep": its number}, counted from 1; add a field to it to change just that field. When all of it is good, keep

@@ -28,7 +28,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 17  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 18  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -336,7 +336,7 @@ def _edit_view(edit, asked):
     """What the author sees of an edit by Claude or Codex. Its code stays on the laptop: the phone gets the video."""
     if not edit or not asked:
         return None
-    return {"by": asked["who"], "say": edit["say"], "unsaid": edit.get("unsaid", []), "graphics": len(edit["shots"]),
+    return {"by": asked["who"], "model": edit.get("model", ""), "say": edit["say"], "unsaid": edit.get("unsaid", []), "graphics": len(edit["shots"]),
             "asks": [a for a in asked["asks"] if a]}
 
 
@@ -922,18 +922,20 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.get("/api/editors")
     def editors():
         """Which of Claude and Codex are on the laptop."""
-        return {"editors": helper.installed(), "longest": editor.MAX_SECONDS}
+        return {"editors": helper.installed(config), "longest": editor.MAX_SECONDS}
 
     @app.post("/api/jobs/{slug}/edit")
     def ask_editor(slug: str, payload: dict = Body(...)):
         """Claude or Codex edits the video, or changes its edit. Sends the words and some stills to that service."""
-        job, who, text = _idle(slug), payload.get("who"), payload.get("text", "")
-        if not isinstance(who, str) or not isinstance(text, str):
-            raise HTTPException(400, "who and text have the wrong type")
+        job, who, text, model = _idle(slug), payload.get("who"), payload.get("text", ""), payload.get("model", "")
+        if not all(isinstance(v, str) for v in (who, text, model)):
+            raise HTTPException(400, "who, text and model must be text")
         if who not in [e["id"] for e in helper.installed()]:
             raise HTTPException(400, "that editor is not installed on the laptop")
+        if model and model not in [m["id"] for m in helper.models(who, config)[0]]:
+            raise HTTPException(400, "that model is not one to choose from")
         try:
-            jobs.ask_editor(job, who, text)
+            jobs.ask_editor(job, who, text, model)
         except FileNotFoundError:
             raise HTTPException(409, "this video has not been listened to yet") from None
         except ValueError as e:

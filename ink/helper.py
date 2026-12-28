@@ -14,7 +14,13 @@ from pathlib import Path
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
 KEYS = {"claude": ("claude_key", "ANTHROPIC_API_KEY"), "codex": ("openai_key", "CODEX_API_KEY")}
-MODELS = {"claude": "opus", "codex": ""}  # "" is the program's own choice
+# With a + the first model writes the creative direction and the second one makes it (see ink/editor.py).
+# What the author may choose from, and what the page says about each. Codex uses the program's own choice.
+MODELS = {"claude": [
+    {"id": "claude-sonnet-5-6", "name": "Sonnet", "about": "Simpler ideas, for about a third of what Opus uses."},
+    {"id": "claude-opus-5-6+claude-sonnet-5-6", "name": "Both", "about": "Opus thinks of the ideas and Sonnet draws them, for a bit over half of what Opus uses."},
+    {"id": "claude-opus-5-6", "name": "Opus", "about": "The cleanest result. Uses the most of your plan."}], "codex": []}
+USUAL = {"claude": "claude-opus-5-6+claude-sonnet-5-6", "codex": ""}
 PATIENCE = 1500  # seconds for one answer
 
 
@@ -28,12 +34,21 @@ def _program(who):
     return None
 
 
-def installed():
-    """[{"id", "name"}] of the helpers on this laptop."""
-    return [{"id": who, "name": name} for who, name in NAMES.items() if _program(who)]
+def models(who, config):
+    """(the models to choose from, the one to start with). editor_model in config.json may name any other."""
+    own, listed = (config.get("editor_model") if who == "claude" else "") or "", MODELS[who]
+    if own and own not in [m["id"] for m in listed]:
+        listed = [*listed, {"id": own, "name": own, "about": "The model named in config.json."}]
+    return listed, own or USUAL[who]
 
 
-def ask(who, prompt, pictures, config):
+def installed(config=None):
+    """[{"id", "name", "models", "model"}] of the helpers on this laptop."""
+    return [{"id": who, "name": name, **dict(zip(("models", "model"), models(who, config or {})))}
+            for who, name in NAMES.items() if _program(who)]
+
+
+def ask(who, prompt, pictures, config, model=""):
     """(answer, {"input", "output", "dollars"}). dollars is None when nobody said what it cost."""
     program = _program(who)
     if not program:
@@ -45,7 +60,7 @@ def ask(who, prompt, pictures, config):
     if config.get(setting):
         env[variable] = config[setting]
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as empty:  # it starts where there is nothing to read
-        model = (config.get("editor_model") if who == "claude" else "") or MODELS[who]
+        model = model or models(who, config)[1]
         command, given = (_claude if who == "claude" else _codex)(program, model, prompt, pictures, Path(empty))
         try:
             done = subprocess.run(command, input=given.encode("utf-8"), capture_output=True, cwd=empty, env=env,
@@ -82,7 +97,7 @@ def _claude(program, model, prompt, pictures, folder):
     return [program, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "",
             "--no-session-persistence", "--model", model, "--effort", "medium",
-            "--system-prompt", "You are a senior video editor and motion designer. Answer with the JSON you are asked for."
+            "--system-prompt", "You are a senior video editor and motion designer. Answer in the form you are asked for."
             ], json.dumps(message) + "\n"
 
 

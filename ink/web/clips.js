@@ -808,7 +808,7 @@ function clipWriting(clip) {
   return kept.join(" ");
 }
 
-// Claude or Codex edits the video, then changes its edit when asked. ask(who, text) saves and sends the request.
+// Claude or Codex edits the video, then changes its edit when asked. ask(who, text, model) saves and sends the request.
 function clipEditor(clip, ask, drop, signal) {
   const edit = clip.edit;
   const node = el("section", { class: "clip-section clip-editor", hidden: true });
@@ -820,13 +820,31 @@ function clipEditor(clip, ask, drop, signal) {
     const go = sceneButton("", () => {
       if (edit && !text.value.trim()) return text.focus();
       localStorage.setItem("ink-editor", who);
-      ask(who, text.value.trim());
+      if (model) localStorage.setItem("ink-editor-model", model);
+      ask(who, text.value.trim(), model);
     }, !edit);
     if (edit) go.className = "btn secondary";
     const goes = el("p", { class: "muted" });
     const menu = el("div", { class: "clip-styles", role: "group", "aria-label": "Editor" });
+    let model = "";
+    const sizes = el("div", { class: "clip-styles", role: "group", "aria-label": "Model" });
+    const about = el("p", { class: "muted" });
+    function size(one) {
+      model = one?.id || "";
+      for (const button of sizes.children) button.setAttribute("aria-pressed", String(button.value === model));
+      about.textContent = one?.about || "";
+      about.hidden = sizes.hidden = !one;
+    }
     function choose(id) {
       who = id;
+      const { models = [], model: usual } = editors.find(e => e.id === id);
+      sizes.replaceChildren(...models.map(one => {
+        const button = sceneButton(one.name, () => size(one));
+        button.value = one.id;
+        return button;
+      }));
+      const wanted = [edit?.by === id && edit.model, localStorage.getItem("ink-editor-model"), usual];
+      size(wanted.map(name => models.find(m => m.id === name)).find(Boolean));
       for (const button of menu.children) button.setAttribute("aria-pressed", String(button.value === id));
       go.textContent = edit ? "Ask " + EDITORS[id] + " to change it" : "Edit with " + EDITORS[id];
       goes.textContent = "The words you say and some still pictures go to " + EDITORS[id] +
@@ -846,7 +864,7 @@ function clipEditor(clip, ask, drop, signal) {
     } else node.append(el("p", { class: "muted", text: "Cuts, a look of its own, and moving graphics drawn for what you say." }));
     if (long) node.append(el("p", { class: "muted", text: "This works on up to " + longest / 60 + " minutes. Choose a shorter part first." }));
     else if (who) node.append(el("label", { class: "field" }, edit ? "What should change?" : "What do you want? (optional)", text),
-      editors.length > 1 ? menu : null, goes, go);
+      editors.length > 1 ? menu : null, sizes, about, goes, go);
     if (edit) node.append(sceneButton("Go back to the simple edit", drop));
     node.hidden = false;
   }).catch(err => { if (!signal.aborted) toast(err.message); });
@@ -919,7 +937,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
   }
 
   const editor = clip.only_clips ? null : clipEditor(clip,
-    (who, text) => submit(true, () => api(base + "/edit", { json: { who, text } })),
+    (who, text, model) => submit(true, () => api(base + "/edit", { json: { who, text, model } })),
     () => submit(true, () => api(base + "/edit", { method: "DELETE" })), signal);
 
   async function openClip(chosen) {
