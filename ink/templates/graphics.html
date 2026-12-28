@@ -185,28 +185,88 @@
       bottom: r.bottom - scale * Math.max(0, m.fontBoundingBoxDescent - m.actualBoundingBoxDescent) };
   }
 
-  /* What a careful editor would notice in the frame on screen: text cut off, too small, or under the captions. */
+  /* The part of an element that shows: its box, cut by everything around it that hides what sticks out. */
+  function shown(e, body) {
+    let r = e.getBoundingClientRect(), box = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    for (let up = e.parentElement; up && up !== body; up = up.parentElement) {
+      if (getComputedStyle(up).overflow === "visible") continue;
+      r = up.getBoundingClientRect();
+      box = { left: Math.max(box.left, r.left), right: Math.min(box.right, r.right), top: Math.max(box.top, r.top), bottom: Math.min(box.bottom, r.bottom) };
+    }
+    return box;
+  }
+  const across = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  const tokens = (text) => text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}']+/gu) || [];
+  // A phone puts its own buttons and words outside this.
+  const SAFE = { left: 60, right: 1020, top: 200, bottom: 1250 };
+
+  /* How much of an element can be seen, from 0 to 1. */
+  function strength(e, body) {
+    let seen = 1;
+    for (; e && e !== body; e = e.parentElement) {
+      const style = getComputedStyle(e);
+      seen *= style.visibility === "hidden" || style.display === "none" ? 0 : +style.opacity;
+    }
+    return seen;
+  }
+
+  /* Whether an element itself paints something: a filled or outlined shape, a coloured or framed box, a canvas. */
+  function paints(e) {
+    const s = getComputedStyle(e), clear = (c) => c === "none" || /^rgba\(.*, 0\)$|\/ 0\)$/.test(c);
+    if (e.namespaceURI.endsWith("/svg"))
+      return e instanceof SVGGeometryElement && !e.closest("defs,clipPath,mask,pattern,marker,symbol")
+        && (!clear(s.fill) && +s.fillOpacity > 0.1 || !clear(s.stroke) && +s.strokeOpacity > 0.1);
+    return e.tagName === "CANVAS" || !clear(s.backgroundColor) || s.backgroundImage !== "none" || parseFloat(s.borderTopWidth) + parseFloat(s.borderLeftWidth) > 0;
+  }
+
+  /* What a careful editor would notice in the frame on screen: words or drawings cut off, too small, on the face, in the
+     way of the phone's buttons, on top of each other, or saying the same as the captions. */
   function look(i) {
     const { shot, body } = arts[i], found = [], said = [], caption = $("caption").firstChild?.getBoundingClientRect();
     const [top, height] = LAYOUTS[shot.layout].art, walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const [fx, fy, fw] = film.face, [x, y, scale] = ($("frame").style.transform.match(/-?[\d.]+(?:e-?\d+)?/g) || [0, 0, 1]).map(Number);
+    const half = fw * W * scale / 2, middle = { x: x + fx * W * scale, y: y + fy * H * scale };
+    const face = film.speaker && shot.layout === "full" ? { left: middle.x - half, right: middle.x + half, top: middle.y - half * 1.4, bottom: middle.y + half * 1.4 } : null;
+    const texts = [];
+    let drawings = 0;
     while (walk.nextNode()) {
       const text = walk.currentNode.data.trim(), holder = walk.currentNode.parentElement;
       if (!text || holder.closest("style,script,title")) continue;
       said.push(text);
-      let seen = 1;
-      for (let e = holder; e && e !== body; e = e.parentElement) {
-        const style = getComputedStyle(e);
-        seen *= style.visibility === "hidden" || style.display === "none" ? 0 : +style.opacity;
-      }
-      if (seen < 0.5) continue;
+      if (strength(holder, body) < 0.5) continue;
       const r = letters(walk.currentNode, text, holder), name = `"${text.slice(0, 40)}"`;
       if (!r.width) continue;
       if (r.left < 30 || r.right > W - 30 || r.top < 120 || r.bottom > top + height - 8) found.push(`${name} runs off the picture`);
       else if (caption && r.bottom > caption.top + 6 && r.top < caption.bottom - 6 && r.right > caption.left && r.left < caption.right)
         found.push(`${name} is under the captions`);
+      else if (r.left < SAFE.left - 8 || r.right > SAFE.right + 8 || r.top < SAFE.top - 8 || r.bottom > SAFE.bottom + 8)
+        found.push(`${name} is where a phone puts its own buttons`);
+      if (face && across(r, face) > 0.05 * (r.right - r.left) * (r.bottom - r.top)) found.push(`${name} is on the speaker's face`);
       if (parseFloat(getComputedStyle(holder).fontSize) < 26 && !holder.closest("svg")) found.push(`${name} is too small to read on a phone`);
+      for (const other of texts) {
+        const least = Math.min((r.right - r.left) * (r.bottom - r.top), (other.r.right - other.r.left) * (other.r.bottom - other.r.top));
+        if (across(r, other.r) > 0.25 * least) found.push(`${name} and ${other.name} are on top of each other`);
+      }
+      texts.push({ r, name, text });
     }
-    return { found, said };
+    for (const e of body.querySelectorAll("*")) {
+      if (e.closest("style,script") || !paints(e) || strength(e, body) < 0.3) continue;
+      const r = shown(e, body), wide = r.right - r.left, high = r.bottom - r.top;
+      if (wide < 0 || high < 0 || wide + high < 24) continue;
+      if (wide > 0.9 * W && high > 0.5 * height) continue;  // the ground everything stands on
+      drawings++;
+      const name = `the <${e.tagName.toLowerCase()}${e.getAttribute("class") ? "." + e.getAttribute("class").split(" ")[0] : ""}> drawing`;
+      if (face && across(r, face) > 0.08 * (face.right - face.left) * (face.bottom - face.top)) found.push(`${name} is on the speaker's face`);
+      // A ground line or a wall may leave the picture. Of anything else most has to be inside.
+      const box = { left: r.left, top: r.top, right: r.right + 1, bottom: r.bottom + 1 };
+      if (wide < 0.8 * W && across(box, SAFE) < 0.6 * (wide + 1) * (high + 1)) found.push(`${name} is where a phone puts its own buttons`);
+    }
+    if (caption) {
+      const line = tokens($("caption").textContent), words = new Set(texts.flatMap((t) => tokens(t.text)));
+      if (line.length > 2 && line.filter((w) => words.has(w)).length >= 0.75 * line.length)
+        found.push(`the graphic says the same words as the caption "${$("caption").textContent.slice(0, 40)}": draw something instead, or set "captions" to false`);
+    }
+    return { found: [...new Set(found)].slice(0, 6), said, words: texts.length, drawings };
   }
 </script>
 </body>
