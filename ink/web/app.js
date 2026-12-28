@@ -280,6 +280,10 @@ function changed(key, data, refresh) {
   lastData[key] = text;
 }
 
+function isDraft(post) {
+  return !post.id && ["planned", "needs run"].includes(post.state);
+}
+
 function projectCard(project, { home = false } = {}) {
   const saved = !!project.id;
   const id = saved ? project.id : project.slug;
@@ -301,12 +305,19 @@ function projectCard(project, { home = false } = {}) {
     });
     preview.append(image);
   }
+  if (!home) {
+    const icon = isReel(project) ? "\u25b6" : isCard(project) ? "\u270e" : "\u29c9";
+    preview.append(el("span", { class: "format-icon", "aria-hidden": "true", text: icon }));
+  }
+  const status = isDraft(project) && !home ? "Draft" : state === "Look it over" ? "To check" : state;
+  const statusClass = saved && !project.posted ? "status saved"
+    : !home && (saved || isDraft(project)) ? "status quiet" : "status";
   return el("a", { class: "project", href: saved ? `#/vault/${enc(id)}` : `#/job/${enc(id)}` },
     preview,
     el("div", { class: "details" },
       el("strong", { text: project.title }),
-      el("span", { class: "small", text: kind }),
-      el("span", { class: saved ? "status saved" : "status", text: home && state === "Look it over" ? "To check" : state }),
+      el("span", { class: "small", text: !home && kind === "Slides" ? "Carousel" : kind }),
+      el("span", { class: statusClass, text: status }),
       busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
 
@@ -332,7 +343,8 @@ async function libraryScreen(refresh) {
   }
   const filters = [
     ["All", () => true, "Your posts will appear here."],
-    ["To check", post => !post.id && post.state !== "approved", "You're all caught up."],
+    ["Draft", isDraft, "No drafts yet."],
+    ["To check", post => !post.id && !isDraft(post) && post.state !== "approved", "You're all caught up."],
     ["Ready to post", post => post.id && !post.posted, "Your approved posts will appear here until you mark them posted."],
     ["Posted", post => post.id && post.posted, "Posts you mark as posted will appear here."],
   ];
@@ -381,11 +393,12 @@ async function libraryScreen(refresh) {
   for (const filter of filters) {
     const [label, matches] = filter;
     controls.append(el("button", { class: "chip", "data-label": label,
-      text: label + " (" + entries.filter(matches).length + ")", onclick: () => show(filter) }));
+      text: (label === "All" ? "All posts" : label) + " (" + entries.filter(matches).length + ")", onclick: () => show(filter) }));
   }
   show(filters.find(([label]) => label === libraryFilter) || filters[0]);
   return [el("section", { class: "library" },
-    el("h1", { class: "prompt" }, "Your ", el("em", {}, "library")), controls, list)];
+    el("div", { class: "v-head" }, el("h1", {}, "Post ", el("em", {}, "library")),
+      el("a", { href: "#/words", class: "new-post" }, "+  Create")), controls, list)];
 }
 
 // The end of a draft's own screen, away from the buttons used every time.
@@ -480,7 +493,7 @@ function compositionScreen(single, reel = false) {
     placeholder: "Use the first line", value: draft.title });
   const text = el("textarea", {
     class: "poem", id: single ? "words" : "poem", "aria-describedby": "writing-count writing-error",
-    placeholder: reel ? "Paste a quote, tips, a story or a poem" : single ? "Type or paste a few lines…" : "Type or paste your poem here…",
+    placeholder: reel ? "Paste a quote, tips, a story or a poem" : single ? "Type or paste a few lines…" : "Type or paste your text here…",
   });
   text.value = draft.text || "";
   const paper = (single || reel) ? choice("Paper", PAPERS, draft.template || "ivory") : null;
@@ -556,7 +569,7 @@ function compositionScreen(single, reel = false) {
     event.preventDefault();
     if (go.disabled) return;
     if (!text.value.trim() || Array.from(text.value).length > limit) {
-      if (!text.value.trim()) error.textContent = reel ? "Enter your text first." : single ? "Enter a quote first." : "Enter your poem first.";
+      if (!text.value.trim()) error.textContent = reel ? "Enter your text first." : single ? "Enter a quote first." : "Enter your text first.";
       text.setAttribute("aria-invalid", "true");
       text.focus();
       return;
@@ -1570,27 +1583,30 @@ function jobContent(job, page) {
 async function itemScreen(id) {
   const item = await api(`/api/vault/${enc(id)}`);
   const label = item.number ? `ink-${String(item.number).padStart(3, "0")}` : "ink-card";
-  return [
+  return [el("section", { class: "vault-page" },
     ...header(item.title, "#/library", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
-    item.video === "reel.mp4"
-      ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
-      : slideStrip("vault", item.id, item.slide_files, item.approved_at),
-    item.video === "reel.mp4" ? saveReel(item.id, item.voice, item.content_type === CLIP) : el("div", { class: "btns" },
-      el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) })),
-    el("h2", { class: "label", text: "Caption" }),
-    el("pre", { class: "caption", text: item.caption }),
-    copyButton(item.caption),
-    useWords(item.text),
-    songsList(item.songs),
-    ...await postControls(item),
-    el("button", {
-      class: "btn secondary", type: "button", text: item.posted ? "Mark as not posted" : "Mark as posted",
-      onclick: async () => {
-        await api(`/api/vault/${enc(item.id)}/posted`, { json: { posted: !item.posted } });
-        render(true);
-      },
-    }),
-  ];
+    el("div", { class: "vault-body" },
+      el("div", { class: "vault-media" },
+        item.video === "reel.mp4"
+          ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
+          : slideStrip("vault", item.id, item.slide_files, item.approved_at),
+        item.video === "reel.mp4" ? saveReel(item.id, item.voice, item.content_type === CLIP) : el("div", { class: "btns" },
+          el("button", { class: "btn", type: "button", text: isCard(item) ? "Save card" : "Save all slides", onclick: () => saveAll("vault", item.id, item.slide_files, label, item.approved_at) }))),
+      el("div", { class: "vault-actions" },
+        el("h2", { class: "label", text: "Caption" }),
+        el("pre", { class: "caption", text: item.caption }),
+        copyButton(item.caption),
+        useWords(item.text),
+        songsList(item.songs),
+        ...await postControls(item),
+        el("button", {
+          class: "btn secondary", type: "button", text: item.posted ? "Mark as not posted" : "Mark as posted",
+          onclick: async () => {
+            await api(`/api/vault/${enc(item.id)}/posted`, { json: { posted: !item.posted } });
+            render(true);
+          },
+        }),
+      )))];
 }
 
 // Keep writes ordered even if the author leaves Settings and comes back.
@@ -1841,7 +1857,7 @@ async function render(keepScroll) {
   const y = window.scrollY;
   const focused = keepScroll && view.querySelector(".opening, .overview, .library") && view.querySelector(":focus");
   const library = nodes[0]?.matches?.(".library");
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .vault-page, .batch-heading, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   drawn = failed ? "" : route;
   if (keepScroll) {

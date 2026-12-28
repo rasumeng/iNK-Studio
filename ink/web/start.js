@@ -165,8 +165,6 @@ function wordsScreen() {
   update();
   return [createGallery(),
     el("h2", { class: "batch-title", text: "Make several formats from one text" }),
-    el("div", { class: "btns" }, el("a", { class: "chip", href: "#/live", text: "Something live" }),
-      el("a", { class: "chip", href: "#/upload", text: "Upload and edit" })),
     el("form", { class: "words", oninput: remember, onsubmit: submit },
       el("div", { class: "word-fields" },
         el("label", { class: "field" }, "Your text", text),
@@ -179,14 +177,15 @@ function wordsScreen() {
 
 async function makingScreen(slugs) {
   const formats = new Map(wordFormats());
-  const heading = el("h1");
+  const heading = el("h1", { class: "batch-heading" });
   const rows = slugs.map(slug => {
+    const cover = el("img", { alt: "", hidden: true, onerror: () => { cover.hidden = true; } });
     const label = el("strong");
     const status = el("span", { class: "small" });
     const fill = el("div");
     const bar = el("div", { class: "bar" }, fill);
-    const link = el("a", { class: "card", href: "#/job/" + enc(slug) }, label, status, bar);
-    return { slug, link, label, status, bar, fill };
+    const link = el("a", { class: "card", href: "#/job/" + enc(slug) }, cover, label, status, bar);
+    return { slug, link, cover, label, status, bar, fill };
   });
   const list = el("div", { class: "types making-list", "aria-live": "polite" }, rows.map(row => row.link));
   const problem = el("p", { class: "muted", role: "status" });
@@ -197,6 +196,15 @@ async function makingScreen(slugs) {
       const job = jobs.find(item => item.slug === row.slug);
       const busy = job && ["queued", "running"].includes(job.state);
       const label = job ? formats.get(job.content_type) || job.title : "Post unavailable";
+      const file = job?.slides?.[0];
+      if (!file) row.cover.hidden = true;
+      else {
+        const url = slideUrl("job", row.slug, file, job.slide_rev);
+        if (row.cover.getAttribute("src") !== url) {
+          row.cover.src = url;
+          row.cover.hidden = false;
+        }
+      }
       if (row.label.textContent !== label) row.label.textContent = label;
       if (!job) row.link.removeAttribute("href");
       else if (!row.link.hasAttribute("href")) row.link.href = "#/job/" + enc(row.slug);
