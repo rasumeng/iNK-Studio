@@ -118,6 +118,8 @@ function wordsScreen() {
   }
   update();
   return [...header("Words", "#/home"),
+    el("div", { class: "btns" }, el("a", { class: "chip", href: "#/live", text: "Something live" }),
+      el("a", { class: "chip", href: "#/upload", text: "Upload and edit" })),
     el("form", { class: "words", oninput: remember, onsubmit: submit },
       el("div", { class: "word-fields" },
         el("label", { class: "field" }, "Your text", text),
@@ -180,7 +182,7 @@ async function makingScreen(slugs) {
     el("div", { class: "chips" }, el("a", { class: "chip", href: "#/library", text: "Open Library" }))];
 }
 
-function videoScreen() {
+function uploadScreen() {
   const life = new AbortController();
   const account = accountField(null, life.signal);
   const file = el("input", { type: "file", accept: "video/*", required: true });
@@ -200,14 +202,14 @@ function videoScreen() {
       error, go, meter));
 
   function busy(on) {
-    list.inert = file.disabled = title.disabled = account.select.disabled = go.hidden = on;
+    file.disabled = title.disabled = account.select.disabled = go.hidden = on;
     meter.hidden = !on;
     if (on) cancel.focus();
     else go.focus();
   }
   function upload(event) {
     event.preventDefault();
-    if (choosing || request || life.signal.aborted) return;
+    if (request || life.signal.aborted) return;
     const video = file.files[0];
     if (!video) return file.focus();
     const query = new URLSearchParams({ title: title.value });
@@ -235,50 +237,238 @@ function videoScreen() {
     xhr.send(video);
   }
   form.dispose = () => { life.abort(); request?.abort(); };
-  const list = el("div", { class: "types", text: "Looking for videos..." });
-  const note = el("p", { role: "status" });
-  const problem = el("p", { role: "alert" });
-  let choosing = false;
-  async function choose(id) {
-    if (choosing || request || life.signal.aborted) return;
-    choosing = form.inert = account.select.disabled = true;
-    list.querySelectorAll("button").forEach(button => button.disabled = true);
-    note.textContent = "Opening video...";
-    problem.textContent = "";
+  return [...header("Upload and edit", "#/words"), account.field, form];
+}
+
+function videoScreen() {
+  const states = { new: "Not used", working: "Working", started: "In progress", clips: "Clips ready", posted: "Posted" };
+  const life = new AbortController();
+  const { signal } = life;
+  const endpoint = "/api/videos";
+  const button = (text, onclick, primary = false) =>
+    el("button", { class: primary ? "v-primary" : "v-action", text, onclick });
+  const search = el("input", { type: "search", placeholder: "Search videos", "aria-label": "Search videos", oninput: filter });
+  const status = el("select", { "aria-label": "Filter by status", onchange: filter },
+    el("option", { value: "", text: "All statuses" }),
+    Object.entries(states).map(([value, text]) => el("option", { value, text })));
+  const grid = el("div", { class: "v-grid" });
+  const panel = el("aside", { hidden: true, "aria-label": "Video details" });
+  const errors = el("div", { role: "alert" });
+  const transfers = el("div", { "aria-live": "polite" });
+  const picker = el("input", { type: "file", accept: "video/*", multiple: true, hidden: true,
+    onchange: () => { add(picker.files); picker.value = ""; } });
+  const more = button("Show more", () => {
+    const first = grid.children.length;
+    limit += 48;
+    draw();
+    grid.children[first]?.focus();
+  });
+  const folders = el("dialog", { "aria-label": "Folders" });
+  const folderRows = el("div");
+  const path = el("input", { placeholder: "Paste folder path", required: true, "aria-label": "Folder path" });
+  const folderError = el("div", { role: "alert" });
+  folders.append(el("div", { class: "row" }, el("h2", {}, "Folders"), button("Close", () => folders.close())),
+    folderRows, el("p", {}, "In File Explorer, right-click the folder and choose Copy as path. Stopping the watch keeps your files."),
+    el("form", { onsubmit: event => {
+      event.preventDefault();
+      changeFolders("", { path: path.value.trim().replace(/^"(.*)"$/, "$1") });
+    } }, path, el("button", { class: "v-primary", text: "Watch a folder" })), folderError);
+  const shelf = el("section", { class: "shelf",
+    ondragover: e => { e.preventDefault(); shelf.classList.add("dropping"); },
+    ondragleave: e => { if (!shelf.contains(e.relatedTarget)) shelf.classList.remove("dropping"); },
+    ondrop: e => { e.preventDefault(); shelf.classList.remove("dropping"); add(e.dataTransfer.files); }
+  }, el("div", { class: "v-main" },
+    el("div", { class: "v-head" }, el("h1", {}, "Your ", el("em", {}, "videos")),
+      button("Folders", () => folders.showModal()), button("Add videos", () => picker.click(), true)),
+    picker, transfers, errors, el("div", { class: "v-tools" }, search, status), grid, more), panel, folders);
+  let videos = [], limit = 48, selected, revision = 0, timer;
+  const requests = new Set();
+  const lengths = new Map();
+  const observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting || !target.isConnected) continue;
+      observer.unobserve(target);
+      const id = target.dataset.id;
+      if (!lengths.has(id)) {
+        lengths.set(id, api(endpoint + "/info?id=" + enc(id), { signal }).then(info => info.seconds).catch(() => null));
+      }
+      lengths.get(id).then(seconds => target.textContent = duration(seconds));
+    }
+  });
+  function duration(seconds) {
+    if (seconds == null) return "";
+    const total = Math.round(seconds);
+    return Math.floor(total / 60) + ":" + String(total % 60).padStart(2, "0");
+  }
+  function meta(v) {
+    const date = new Date(v.changed * 1000).toLocaleDateString("en-US", { dateStyle: "medium" });
+    const size = v.bytes >= 1e9 ? (v.bytes / 1e9).toFixed(1) + " GB" :
+      v.bytes >= 1e6 ? Math.round(v.bytes / 1e6) + " MB" : Math.ceil(v.bytes / 1000) + " KB";
+    return el("span", { class: "v-meta" }, date + "   ·   " + size,
+      el("span", { class: "v-state " + v.state, text: states[v.state] }));
+  }
+  function card(v) {
+    const time = el("span", { class: "v-time", "data-id": v.id, text: duration(v.seconds) });
+    if (v.seconds == null) observer.observe(time);
+    return el("button", { class: "v-card", "data-id": v.id, "aria-expanded": String(selected === v.id),
+      onclick: () => open(v) },
+      el("span", { class: "v-thumb" }, el("img", { loading: "lazy", alt: "",
+        onerror: event => event.target.remove(), src: endpoint + "/picture?id=" + enc(v.id) }), time),
+      el("strong", { text: v.name }), meta(v));
+  }
+  function draw() {
+    observer.disconnect();
+    const query = search.value.trim().toLowerCase();
+    const matches = videos.filter(v => (!status.value || status.value === v.state) && v.name.toLowerCase().includes(query));
+    const focus = document.activeElement.dataset.id;
+    grid.replaceChildren(...matches.slice(0, limit).map(card));
+    more.hidden = matches.length <= limit;
+    if (!matches.length) grid.append(el("p", {}, videos.length ? "No matching videos." :
+      "Drop videos here, choose Add videos or watch a folder to get started."));
+    if (focus) [...grid.children].find(node => node.dataset.id === focus)?.focus({ preventScroll: true });
+  }
+  function filter() {
+    limit = 48;
+    draw();
+  }
+  function current() {
+    return [...grid.children].find(node => node.dataset.id === selected);
+  }
+  function close() {
+    panel.replaceChildren();
+    panel.hidden = true;
+    syncSheet();
+    current()?.setAttribute("aria-expanded", "false");
+    (current() || search).focus({ preventScroll: true });
+    selected = undefined;
+  }
+  const account = accountField(null, signal);
+  const details = el("div");
+  const actionError = el("div", { role: "alert" });
+  let opening = false;
+  async function start(id) {
+    if (opening) return;
+    opening = true;
+    actionError.textContent = "";
+    details.inert = true;
     try {
-      const job = await api("/api/videos", { json: { id, account: account.select.value || undefined } });
-      if (!life.signal.aborted) location.hash = "#/job/" + enc(job.slug);
+      const job = await api(endpoint, { json: { id, account: account.select.value || undefined }, signal });
+      if (!signal.aborted) location.hash = "#/job/" + enc(job.slug);
     } catch (err) {
-      problem.textContent = err.message;
-      note.textContent = "";
-      choosing = form.inert = account.select.disabled = false;
-      list.querySelectorAll("button").forEach(button => button.disabled = false);
+      actionError.textContent = err.message;
+    } finally {
+      opening = details.inert = false;
     }
   }
-  function row(video) {
-    const date = new Date(video.changed * 1000).toLocaleDateString("en", { dateStyle: "long" });
-    const size = video.bytes >= 1e9 ? (video.bytes / 1e9).toFixed(2) + " GB"
-      : video.bytes >= 1e6 ? (video.bytes / 1e6).toFixed(1) + " MB" : Math.ceil(video.bytes / 1000) + " KB";
-    return el("button", { class: "card video-choice", onclick: () => choose(video.id) },
-      el("strong", { text: video.name }), el("span", { class: "muted", text: date + " \u00b7 " + size }));
+  function updateDetails(v) {
+    const made = v.made || [];
+    details.replaceChildren(meta(v), account.field, button(made.length ? "Start another" : "Open in the studio", () => start(v.id), true),
+      el("p", { class: "muted" }, "We find clips for videos over 2 minutes. Shorter videos open in the editor. Claude or Codex can edit videos up to 3 minutes long."));
+    if (made.length) details.append(el("h2", {}, "Made from ", el("em", {}, "this video")),
+      ...made.map(job => el("a", { class: "card", href: "#/job/" + enc(job.slug) },
+        job.title || job.slug, el("span", { class: "small", text: job.kind }))));
   }
-  api("/api/videos", { signal: life.signal }).then(({ folder, videos }) => {
-    if (videos.length) {
-      const rows = videos.sort((a, b) => b.changed - a.changed).map(row), rest = rows.splice(6);
-      const all = el("button", { class: "btn secondary", text: `Show ${rest.length} more`, onclick: () => {
-        all.replaceWith(...rest);
-        rest[0].focus();
-      } });
-      list.replaceChildren(...rows, ...(rest.length ? [all] : [])); // a full folder must not push the upload away
+  function open(v) {
+    current()?.setAttribute("aria-expanded", "false");
+    selected = v.id;
+    current().setAttribute("aria-expanded", "true");
+    actionError.textContent = "";
+    const exit = button("×", close);
+    exit.setAttribute("aria-label", "Close video");
+    const query = "?id=" + enc(v.id);
+    panel.replaceChildren(el("div", { class: "row" }, el("h2", {}, v.name), exit),
+      el("video", { controls: true, playsinline: true, preload: "metadata",
+        poster: endpoint + "/picture" + query, src: endpoint + "/file" + query }), details, actionError);
+    updateDetails(v);
+    panel.hidden = false;
+    syncSheet();
+    panel.scrollTop = 0;
+    exit.focus({ preventScroll: true });
+  }
+  shelf.onkeydown = event => {
+    if (event.key === "Escape" && !folders.open && !panel.hidden) {
+      event.preventDefault();
+      close();
     }
-    else list.replaceChildren(el("p", {}, "No videos found in ", el("strong", { text: folder }),
-      ". To change folders, run ", el("code", { text: "ink videos <folder>" }), " on the laptop."));
-  }).catch(err => { list.textContent = err.message || "Pair this device again."; });
-  const sources = el("div", { class: "scene-grid video-source" },
-    el("section", { class: "scene-stack" }, el("h2", {}, "On the ", el("em", {}, "laptop")),
-      note, problem, list), form);
-  sources.dispose = form.dispose;
-  return [...header("A video", "#/home",
-    "Recordings over 10 minutes take a while. With notifications on, you hear when yours is ready."),
-    account.field, sources];
+  };
+  async function refresh(data) {
+    const mine = ++revision;
+    clearTimeout(timer);
+    try {
+      const result = data || await api(endpoint, { signal });
+      if (signal.aborted || mine !== revision) return;
+      errors.textContent = "";
+      const previous = videos.find(v => v.id === selected);
+      const changed = !grid.childElementCount || JSON.stringify(videos) !== JSON.stringify(result.videos);
+      videos = result.videos;
+      folderRows.replaceChildren(...result.folders.map(f => el("div", { class: "row" },
+        el("span", {}, f.path, " (", f.count, ")", f.missing ? " · Missing" : ""),
+        button("Stop watching", () => changeFolders("/remove", { id: f.id })))));
+      if (changed) draw();
+      if (previous) {
+        const next = videos.find(v => v.id === selected);
+        if (!next) close();
+        else if (JSON.stringify(previous) !== JSON.stringify(next)) updateDetails(next);
+      }
+    } catch (err) {
+      if (mine === revision) errors.textContent = err.message || "Could not load videos.";
+    } finally {
+      if (!signal.aborted && mine === revision && videos.some(v => v.state === "working")) timer = setTimeout(refresh, 5000);
+    }
+  }
+  async function changeFolders(suffix, json) {
+    folderError.textContent = "";
+    folderRows.inert = path.form.inert = true;
+    try {
+      await refresh(await api(endpoint + "/folders" + suffix, { json, signal }));
+      if (!suffix) path.value = "";
+    } catch (err) {
+      folderError.textContent = err.message;
+    } finally {
+      folderRows.inert = path.form.inert = false;
+    }
+  }
+  function add(files) {
+    for (const file of files) {
+      const xhr = new XMLHttpRequest();
+      const progress = el("progress", { max: 100, value: 0, "aria-label": file.name });
+      const cancel = button("Cancel", () => xhr.abort());
+      const row = el("div", { class: "row" }, el("span", { text: file.name }), progress, cancel);
+      transfers.append(row);
+      requests.add(xhr);
+      xhr.open("POST", endpoint + "/add?name=" + enc(file.name));
+      xhr.responseType = "json";
+      xhr.upload.onprogress = e => { if (e.lengthComputable) progress.value = 100 * e.loaded / e.total; };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          row.remove();
+          refresh();
+        } else progress.replaceWith(xhr.response?.detail || "Could not add video.");
+      };
+      xhr.onerror = () => progress.replaceWith("Connection lost. Try again.");
+      xhr.onabort = () => row.remove();
+      xhr.onloadend = () => { requests.delete(xhr); cancel.remove(); };
+      xhr.send(file);
+    }
+  }
+  const narrow = matchMedia("(max-width: 1139px)");
+  function syncSheet() {
+    const modal = narrow.matches && !panel.hidden;
+    shelf.firstChild.inert = document.querySelector(".top").inert = modal;
+    panel.setAttribute("role", modal ? "dialog" : "complementary");
+  }
+  narrow.addEventListener("change", syncSheet, { signal });
+  shelf.refresh = refresh;
+  shelf.dispose = () => {
+    life.abort();
+    panel.hidden = true;
+    syncSheet();
+    clearTimeout(timer);
+    observer.disconnect();
+    requests.forEach(xhr => xhr.abort());
+    panel.replaceChildren();
+  };
+  more.hidden = true;
+  refresh();
+  return [shelf];
 }
