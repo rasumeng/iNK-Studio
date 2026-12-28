@@ -58,6 +58,13 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   light copy to preview (`base.mp4`), is heard in pieces, and its clips are drawn from the original and keep only the words around them. Over 30 minutes
   it only gives clips. It also raises the limits in `clip.py` from outside. Not hashed: raise `DRAWN` to redraw finished clips on purpose
 - `ink/frame.py`, `ink/data/yunet.onnx`: finds the speaker in a wide video (`frame.json`) so that it can fill the screen. Only where a face is gets saved
+- `ink/editor.py`: Claude or Codex as the editor of a recorded video of up to 3 minutes, only when the author asks. It answers with
+  one plan (`edit.json`: cuts by word number, a look, `shots`); the studio times it, draws stills, and lets it correct its work twice.
+  `ink/helper.py` runs the author's own `claude` or `codex` program without tools; the studio never handles a sign-in. Only the
+  words and some stills are sent, never the video or its sound. Captions stay the words that were heard, and words in a graphic
+  that nobody said are listed. `ink/paint.py` and `ink/templates/graphics.html` draw it: the graphics are a model's code, so
+  they run only in that closed browser (no network, no files, a time limit) and never on the phone. Editing `editor.py`,
+  `paint.py` or `graphics.html` un-approves finished videos edited this way, and no others
 - `ink/live.py`: marks moments while OBS records, over OBS's own WebSocket server on this laptop. The marks (`marks` in the job) become the first clips
 - `ink/usual.py`: the usual look new videos start with (`<jobs>/usual.json`)
 - `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches. Only the search words leave the

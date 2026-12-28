@@ -22,13 +22,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import clip, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, usual, vault, voice
+from ink import clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, speak, stock, usual, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 16  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 17  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -41,6 +41,7 @@ STAGE_LABELS = {
     "voice": "Timing the words to the voice",
     "slides": "Rendering slides",
     "caption": "Writing the caption",
+    "edit": "Editing your video",
     "songs": "Picking songs",
 }
 
@@ -271,6 +272,7 @@ def job_view(job, config, worker):
         "account": profile.account_name(job.parent, data.get("account")),
         "quote": analysis.get("quote", ""),
         "caption_by": data.get("caption_by", ""),
+        "editor": data.get("edit", {}).get("who", ""),
         "state": state,
         "progress": progress,
         "fixed": analysis.get("fixed", []),
@@ -324,10 +326,18 @@ def _clip_view(job, data, config):
         heard = {**heard, "words": [], "quiet": []}
     return {**film, "view": view, "only_clips": only_clips, "kind": heard.get("kind", ""), "suggested": heard["style"], "why": heard["why"],
             "captions_on": data["clip"].get("captions", True), "fps": clip.FPS, "original_seconds": heard["seconds"],
-            "moments": _moments(job, heard), "clipping": bool(data.get("clipping")), "whole": not data["clip"].get("part"),
+            "edit": _edit_view(heard.get("edit"), data.get("edit")), "shots": [], "moments": _moments(job, heard), "clipping": bool(data.get("clipping")), "whole": not data["clip"].get("part"),
             "chosen": data["clip"].get("shows", []), "stock": bool(config.get("pixabay_key")),
             "ideas": clip.ideas([[fixed.get(str(i), w), at] for i, (w, at) in enumerate(heard["words"])]),
             "words": [{"text": fixed.get(str(i), w), "heard": w, "at": at} for i, (w, at) in enumerate(heard["words"])]}
+
+
+def _edit_view(edit, asked):
+    """What the author sees of an edit by Claude or Codex. Its code stays on the laptop: the phone gets the video."""
+    if not edit or not asked:
+        return None
+    return {"by": asked["who"], "say": edit["say"], "unsaid": edit.get("unsaid", []), "graphics": len(edit["shots"]),
+            "asks": [a for a in asked["asks"] if a]}
 
 
 def _moments(job, heard):
@@ -904,6 +914,38 @@ def create_app(config=None, run=None, token=None, pairing=None):
             raise HTTPException(409, "there is no finished plan to make a video from")
         try:
             jobs.make_video(job)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.get("/api/editors")
+    def editors():
+        """Which of Claude and Codex are on the laptop."""
+        return {"editors": helper.installed(), "longest": editor.MAX_SECONDS}
+
+    @app.post("/api/jobs/{slug}/edit")
+    def ask_editor(slug: str, payload: dict = Body(...)):
+        """Claude or Codex edits the video, or changes its edit. Sends the words and some stills to that service."""
+        job, who, text = _idle(slug), payload.get("who"), payload.get("text", "")
+        if not isinstance(who, str) or not isinstance(text, str):
+            raise HTTPException(400, "who and text have the wrong type")
+        if who not in [e["id"] for e in helper.installed()]:
+            raise HTTPException(400, "that editor is not installed on the laptop")
+        try:
+            jobs.ask_editor(job, who, text)
+        except FileNotFoundError:
+            raise HTTPException(409, "this video has not been listened to yet") from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        worker.submit(job)
+        return job_view(job, config, worker)
+
+    @app.delete("/api/jobs/{slug}/edit")
+    def drop_edit(slug: str):
+        job = _idle(slug)
+        try:
+            jobs.drop_edit(job)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         worker.submit(job)

@@ -675,6 +675,7 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 .clip-player video { width: 100%; height: 100%; transform-origin: center; }
 .clip-player input { min-width: 44px; min-height: 44px; }
 .clip-player > .muted { font-size: 13px; margin-top: 6px; }
+.clip-editor[hidden] { display: none; }
 .clip-section > [role=switch] { justify-content: space-between; text-align: left; }
 .clip-section [role=switch]::after { flex-shrink: 0; }
 .clip-player .row { margin-top: 10px; gap: 8px; }

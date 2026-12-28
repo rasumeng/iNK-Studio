@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>graphics</title>
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("/fonts/EBGaramond.ttf"); font-weight: 400 800; }
+  @font-face { font-family: "EB Garamond"; src: url("/fonts/EBGaramond-Italic.ttf"); font-weight: 400 800; font-style: italic; }
+  @font-face { font-family: "Bricolage Grotesque"; src: url("/fonts/BricolageGrotesque.woff2"); font-weight: 200 800; }
+  @font-face { font-family: "Instrument Serif"; src: url("/fonts/InstrumentSerif.woff2"); }
+  @font-face { font-family: "Instrument Serif"; src: url("/fonts/InstrumentSerif-Italic.woff2"); font-style: italic; }
+  @font-face { font-family: "Anton"; src: url("/fonts/Anton.woff2"); }
+  @font-face { font-family: "JetBrains Mono"; src: url("/fonts/JetBrainsMono.woff2"); font-weight: 100 800; }
+  @font-face { font-family: "Caveat"; src: url("/fonts/Caveat.woff2"); font-weight: 400 700; }
+
+  html, body { margin: 0; background: #000; }
+  #film { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: var(--back); color: var(--ink); font-family: var(--body); }
+  #speaker { position: absolute; overflow: hidden; left: 0; top: 0; }
+  #speaker img { position: absolute; transform-origin: 0 0; left: 0; top: 0; width: 1080px; height: 1920px; }
+  .art { position: absolute; left: 0; top: 0; width: 1080px; overflow: hidden; visibility: hidden; }
+  #caption { position: absolute; margin: 0; text-align: center; text-wrap: balance; font: 700 62px/1.22 var(--body); transform: translateY(-50%); }
+  #caption.big { font-size: 92px; font-weight: 800; line-height: 1.1; }
+  #caption.outline { color: #fff; paint-order: stroke fill; -webkit-text-stroke: 12px rgb(0 0 0 / 0.72); text-shadow: 0 4px 20px rgb(0 0 0 / 0.45); }
+  #caption.box span { background: var(--back); color: var(--ink); padding: 0.06em 0.2em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+  #caption i { font-style: normal; }
+  #caption .now { color: var(--accent); }
+  #caption.outline .now { color: color-mix(in srgb, var(--accent), white 40%); }
+  #caption .strong { background: var(--accent); color: var(--on-accent); border-radius: 0.16em; padding: 0 0.14em; -webkit-text-stroke: 0; text-shadow: none; }
+</style>
+</head>
+<body>
+<div id="film"><div id="speaker"><img id="frame" alt=""></div><div id="arts"></div><p id="caption"></p></div>
+<script>
+  /* Draws one frame of a video that Claude or Codex edited: the speaker, the graphics it wrote, and the captions.
+     Every frame is worked out from the time alone, so any frame can be drawn in any order and always looks the same.
+     The graphics are code from a model. This page is only ever opened by ink/paint.py, in a browser with no network
+     and no files; it is never sent to the phone. */
+  const W = 1080, H = 1920;
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const inOut = (u) => { u = clamp(u); return u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2; };
+  // Where the speaker is, and the space the graphics get, in each layout.
+  const LAYOUTS = {
+    full: { speaker: [0, 0, W, H, 0], art: [0, H] },
+    split: { speaker: [0, 1060, W, 860, 0], art: [0, 1060] },
+    corner: { speaker: [60, 1010, 360, 440, 44], art: [0, H] },
+    away: { speaker: [0, H, W, 860, 0], art: [0, H] },
+  };
+  const MOVE = 0.5;  // seconds the speaker takes to move to the next layout
+
+  /* What the graphics may use, besides plain CSS animations. */
+  const lib = {
+    clamp, inOut,
+    out: (u) => 1 - (1 - clamp(u)) ** 3,
+    back: (u) => { u = clamp(u) - 1; return 1 + 2.2 * u ** 3 + 1.2 * u ** 2; },
+    lerp: (a, b, u) => a + (b - a) * u,
+    part: (t, from, seconds) => clamp((t - from) / seconds),
+    random: (i, k = 1) => { const v = Math.sin(i * 127.1 * k + k * 311.7) * 43758.5453; return v - Math.floor(v); },
+  };
+  // Nothing in a graphic may depend on the real clock or on chance: several tabs draw parts of the same video.
+  let clock = 0, seed = 0;
+  Math.random = () => lib.random(++seed, 3);
+  Date.now = () => Math.round(clock * 1000);
+  performance.now = () => clock * 1000;
+  window.setTimeout = window.setInterval = window.requestAnimationFrame = () => 0;
+
+  const $ = (id) => document.getElementById(id);
+  let film, arts = [], errors = [];
+  const complain = (i, e) => { const text = `graphic ${film.shots[i].n}: ${e?.message || e}`; if (!errors.includes(text)) errors.push(text); };
+
+  function start(data) {
+    film = data;
+    for (const [name, value] of Object.entries(film.theme)) $("film").style.setProperty("--" + name, value);
+    arts = film.shots.map((shot, i) => {
+      const host = document.createElement("div"), [top, height] = LAYOUTS[shot.layout].art;
+      host.className = "art";
+      host.style.top = top + "px";
+      host.style.height = height + "px";
+      for (const [n, at] of Object.entries(shot.words)) host.style.setProperty("--w" + n, at + "s");
+      host.style.setProperty("--end", shot.end - shot.start + "s");
+      $("arts").append(host);
+      const root = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style"), body = document.createElement("div");
+      style.textContent = "*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}"
+        + ".stage{position:absolute;inset:0;color:var(--ink);font-family:var(--body)}" + (shot.css || "");
+      body.className = "stage";
+      body.innerHTML = shot.html;
+      root.append(style, body);
+      let draw = null;
+      if (shot.js) try {
+        draw = new Function("root", "at", "lib", "seconds", shot.js + "\n;return typeof draw === 'function' ? draw : null")(
+          body, (n) => shot.words[n] ?? 0, lib, shot.end - shot.start);
+      } catch (e) { complain(i, e); }
+      return { shot, host, root, body, draw, moving: new Set() };
+    });
+  }
+
+  function place(rect, zoom) {
+    const [x, y, w, h, round] = rect, box = $("speaker"), [fx, fy, fw] = film.face;
+    box.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px;border-radius:${round}px`;
+    // The face is kept as large as a third of the box; a full screen shows the picture as it was filmed.
+    const near = w === W && h === H ? 1 : clamp(0.34 / fw, 1, 1.8);
+    const scale = Math.max(w / W, h / H) * near * zoom;
+    const left = clamp(w / 2 - fx * W * scale, w - W * scale, 0);
+    const top = clamp(h * (h === H ? fy : 0.42) - fy * H * scale, h - H * scale, 0);
+    $("frame").style.transform = `translate(${left}px,${top}px) scale(${scale})`;
+  }
+
+  /* The layout at t, on the way from the one before. */
+  function layout(t) {
+    let i = film.spans.findLastIndex((s) => s.start <= t);
+    if (i < 0) i = 0;
+    const now = film.spans[i], was = film.spans[i - 1] || now, u = inOut((t - now.start) / MOVE);
+    const a = LAYOUTS[was.layout].speaker, b = LAYOUTS[now.layout].speaker;
+    return { name: now.layout, rect: b.map((v, k) => lib.lerp(a[k], v, u)), zoom: lib.lerp(was.zoom, now.zoom, u) };
+  }
+
+  function drawArt(art, i, t) {
+    const { shot, host, root, body, draw, moving } = art, at = t - shot.start;
+    const on = t >= shot.start - 1e-6 && t < shot.end - 1e-6;
+    host.style.visibility = on ? "visible" : "hidden";
+    if (!on) return;
+    // The top half comes down together with the speaker, as one move.
+    const was = film.spans[film.spans.findIndex((s) => s.start === shot.start) - 1]?.layout;
+    host.style.transform = shot.layout === "split" && was !== "split" ? `translateY(${(inOut(at / MOVE) - 1) * 1060}px)` : "";
+    host.style.opacity = shot.end >= film.seconds - 0.05 ? 1 : clamp((shot.end - t) / 0.18);
+    try {
+      for (const a of root.getAnimations()) moving.add(a);
+      for (const a of moving) { a.pause(); a.currentTime = at * 1000; }
+      for (const svg of root.querySelectorAll("svg")) { svg.pauseAnimations(); svg.setCurrentTime(at); }
+      if (draw) draw(at, body);
+    } catch (e) { complain(i, e); }
+  }
+
+  const CAPTION = { full: [110, 860], split: [90, 900], corner: [450, 500], away: [110, 860] };
+  function drawCaption(t, name) {
+    const p = $("caption"), shot = film.shots.find((s) => s.start <= t && t < s.end);
+    const line = shot && !shot.captions ? null : film.captions.find((c) => c.times[0] <= t && t < c.end);
+    if (!line) return p.replaceChildren();
+    const now = line.times.findLastIndex((at) => at <= t), box = document.createElement("span");
+    line.words.forEach((word, k) => {
+      const one = document.createElement("i");
+      one.textContent = word;
+      if (line.strong.includes(k)) one.className = "strong";
+      else if (k === now) one.className = "now";
+      box.append(...(k ? [" ", one] : [one]));
+    });
+    p.className = film.look + (line.words.length <= 4 && name !== "corner" ? " big" : "");
+    const [left, width] = CAPTION[name];
+    const y = { full: film.place === "high" ? 360 : 1170, split: 1060, corner: 1230, away: 1170 }[name];
+    p.style.cssText = `left:${left}px;width:${width}px;top:${y}px`;
+    p.replaceChildren(box);
+  }
+
+  function seek(t) {
+    clock = t;
+    seed = 0;
+    const now = layout(t);
+    if (film.speaker) place(now.rect, now.zoom);
+    $("speaker").hidden = !film.speaker;
+    arts.forEach((art, i) => drawArt(art, i, t));
+    drawCaption(t, now.name);
+  }
+
+  async function show(url) {
+    const img = $("frame");
+    img.src = url;
+    await img.decode();
+  }
+
+  /* What a careful editor would notice in the frame on screen: text cut off, too small, or under the captions. */
+  function look(i) {
+    const { shot, body } = arts[i], found = [], said = [], caption = $("caption").firstChild?.getBoundingClientRect();
+    const [top, height] = LAYOUTS[shot.layout].art, walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) {
+      const text = walk.currentNode.data.trim(), holder = walk.currentNode.parentElement;
+      if (!text || holder.closest("style,script,title")) continue;
+      said.push(text);
+      let seen = 1;
+      for (let e = holder; e && e !== body; e = e.parentElement) {
+        const style = getComputedStyle(e);
+        seen *= style.visibility === "hidden" || style.display === "none" ? 0 : +style.opacity;
+      }
+      if (seen < 0.5) continue;
+      const range = document.createRange();
+      range.selectNodeContents(walk.currentNode);
+      const r = range.getBoundingClientRect(), name = `"${text.slice(0, 40)}"`;
+      if (!r.width) continue;
+      if (r.left < 30 || r.right > W - 30 || r.top < 120 || r.bottom > top + height - 8) found.push(`${name} runs off the picture`);
+      else if (caption && r.bottom > caption.top + 6 && r.top < caption.bottom - 6 && r.right > caption.left && r.left < caption.right)
+        found.push(`${name} is under the captions`);
+      if (parseFloat(getComputedStyle(holder).fontSize) < 26 && !holder.closest("svg")) found.push(`${name} is too small to read on a phone`);
+    }
+    return { found, said };
+  }
+</script>
+</body>
+</html>

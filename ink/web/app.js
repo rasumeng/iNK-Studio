@@ -9,6 +9,7 @@ const REEL = "post.reel.text";
 const SCENE = "post.reel.scene";
 const CLIP = "post.reel.clip";
 const CLIP_STAGES = ["listen", "look", "frame", "finds", "analysis", "caption", "songs", "slides"];
+const EDITORS = { claude: "Claude", codex: "Codex" };
 const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
@@ -39,7 +40,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 16;
+const API_VERSION = 17;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -82,6 +83,8 @@ function slideUrl(kind, id, name, rev) {
 function percent(job) {
   const p = job.progress || {};
   if (job.state === "queued") return 4;
+  if (job.editor && p.stage === "edit") return Math.round(5 + 55 * (p.share ?? 0));
+  if (job.editor && p.stage === "slides") return Math.round(60 + 39 * (p.share ?? 0));
   const stages = job.content_type === CLIP ? CLIP_STAGES : STAGES;
   const i = stages.indexOf(p.stage);
   return i < 0 ? 8 : Math.round(((i + (p.share ?? 0.5)) / stages.length) * 100);
@@ -106,6 +109,7 @@ function statusLine(status, account) { return account ? `${status} · For ${acco
 
 function busyLabel(job) {
   if (isCard(job) && ["storyboard", "slides"].includes(job.progress.stage)) return "Drawing the card";
+  if (job.editor && job.progress.stage === "edit") return EDITORS[job.editor] + " is editing your video";
   return job.progress.label || STATE_TEXT[job.state];
 }
 

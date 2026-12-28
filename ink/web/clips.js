@@ -808,6 +808,51 @@ function clipWriting(clip) {
   return kept.join(" ");
 }
 
+// Claude or Codex edits the video, then changes its edit when asked. ask(who, text) saves and sends the request.
+function clipEditor(clip, ask, drop, signal) {
+  const edit = clip.edit;
+  const node = el("section", { class: "clip-section clip-editor", hidden: true });
+  const text = el("textarea", { class: "text", rows: 3, maxlength: 1000,
+    placeholder: edit ? "Make the opening stronger, and keep me on screen for the last line" : "Calm and warm. Draw the three steps as I say them." });
+  api("/api/editors", { signal }).then(({ editors, longest }) => {
+    if (!editors.length && !edit) return;
+    let who = (editors.find(e => e.id === (edit?.by || localStorage.getItem("ink-editor"))) || editors[0])?.id;
+    const go = sceneButton("", () => {
+      if (edit && !text.value.trim()) return text.focus();
+      localStorage.setItem("ink-editor", who);
+      ask(who, text.value.trim());
+    }, !edit);
+    if (edit) go.className = "btn secondary";
+    const goes = el("p", { class: "muted" });
+    const menu = el("div", { class: "clip-styles", role: "group", "aria-label": "Editor" });
+    function choose(id) {
+      who = id;
+      for (const button of menu.children) button.setAttribute("aria-pressed", String(button.value === id));
+      go.textContent = edit ? "Ask " + EDITORS[id] + " to change it" : "Edit with " + EDITORS[id];
+      goes.textContent = "The words you say and some still pictures go to " + EDITORS[id] +
+        ". The video and its sound stay on your laptop. It takes several minutes.";
+    }
+    for (const one of editors) {
+      const button = sceneButton(one.name, () => choose(one.id));
+      button.value = one.id;
+      menu.append(button);
+    }
+    if (who) choose(who);
+    const long = clip.seconds > longest + 5;
+    node.append(el("h2", { class: "title", text: edit ? "Edited by " + EDITORS[edit.by] : "Have it edited for you" }));
+    if (edit) {
+      node.append(el("p", { text: edit.say }));
+      if (edit.unsaid.length) node.append(el("p", { class: "muted", text: "Words on screen that you did not say: " + edit.unsaid.join(", ") }));
+    } else node.append(el("p", { class: "muted", text: "Cuts, a look of its own, and moving graphics drawn for what you say." }));
+    if (long) node.append(el("p", { class: "muted", text: "This works on up to " + longest / 60 + " minutes. Choose a shorter part first." }));
+    else if (who) node.append(el("label", { class: "field" }, edit ? "What should change?" : "What do you want? (optional)", text),
+      editors.length > 1 ? menu : null, goes, go);
+    if (edit) node.append(sceneButton("Go back to the simple edit", drop));
+    node.hidden = false;
+  }).catch(err => { if (!signal.aborted) toast(err.message); });
+  return node;
+}
+
 function clipScreen(job, out, spelling, actions, title, caption, editing) {
   const base = "/api/jobs/" + enc(job.slug), link = "#/job/" + enc(job.slug);
   const clip = job.clip;
@@ -840,7 +885,8 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     details.querySelectorAll(".review-actions:not(.clip-actions) button").forEach(button => button.disabled = dirty);
   }
   title.oninput = caption.oninput = mark;
-  async function submit(make = false) {
+  // then(): what follows once the changes are saved, instead of making the video.
+  async function submit(make = false, then) {
     if (root.inert) return;
     root.inert = true;
     root.dataset.dirty = "true";
@@ -857,7 +903,8 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
           await new Promise(resolve => { timer = setTimeout(resolve, 600); });
           state = await api(base, { signal });
         }
-        if (state.state === "planned") await api(base + "/make", { method: "POST", signal });
+        if (then) await then();
+        else if (state.state === "planned") await api(base + "/make", { method: "POST", signal });
         else if (!state.video || state.state === "error") throw new Error(state.progress?.error || "Could not save the edit.");
       }
       if (signal.aborted) return;
@@ -870,6 +917,10 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       mark();
     }
   }
+
+  const editor = clip.only_clips ? null : clipEditor(clip,
+    (who, text) => submit(true, () => api(base + "/edit", { json: { who, text } })),
+    () => submit(true, () => api(base + "/edit", { method: "DELETE" })), signal);
 
   async function openClip(chosen) {
     if (root.inert) return;
@@ -913,7 +964,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
   } else if (job.video && !editing && job.state !== "planned") {
     root.append(reelPlayer(base + "/video?v=" + enc(job.slide_rev), job.slides.length ?
       slideUrl("job", job.slug, job.slides[0], job.slide_rev) : undefined));
-    details.append(el("div", { class: "review-actions" }, actions),
+    details.append(el("div", { class: "review-actions" }, actions), editor,
       el("a", { class: "btn secondary", href: link + "/plan", text: "Change the edit" }));
   } else {
     player = clipPlayer(base, clip.fps, time => shows.position(time));
@@ -991,7 +1042,8 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       } catch (err) { if (!signal.aborted) message.textContent = err.message; }
     }
     display(clip, clip.view);
-    details.append(part.node, el("section", { class: "clip-section" },
+    if (clip.edit) details.append(el("p", { class: "muted", text: "This preview shows the cuts and captions. The graphics and the look appear in the finished video." }));
+    details.append(editor, part.node, el("section", { class: "clip-section" },
       el("div", { class: "row" }, el("h2", { class: "title", text: "Style" }), clip.words.length ? toggle : null),
       fill, menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." }),
       el("div", { class: "row" }, high)), shows.node, transcript.node);

@@ -103,4 +103,5 @@ Read CLAUDE.md first. Work in ink/web/: index.html, app.css, app.js, start.js (S
 | 47 | Linked publishing|Later|Connect, choose destination, preview, confirm, receipt|Authorization return and explicit confirmation|Revoked access and duplicate prevention |
 | 48 | Long recordings|Built (up to 2 hours; over 30 minutes only clips)|Clip list, player with Start here and End here|Same|One finished video is at most 30 minutes |
 | 49 | Clip list|Built (`clipList` in `clips.js`, `#/job/<slug>` of a video over 2 minutes)|Keep or skip each clip, play it in place, make many at once|Same rows, sticky Make bar|The whole video is at `/whole`; none found offers both ways on |
+| 50 | Edit with Claude or Codex|Built (`clipEditor` in `clips.js`)|A request, who edits, what is sent; afterwards what it did and a box for changes|Same|On the edit page and the finished video; hidden when neither is installed; up to 3 minutes |
 
