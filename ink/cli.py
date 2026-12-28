@@ -1,4 +1,4 @@
-"""The `ink` command: new, run, status, approve, vault, pixabay, editor, serve."""
+"""The `ink` command: open, stop, shortcut, new, run, status, approve, vault, pixabay, editor, serve."""
 
 import argparse
 import getpass
@@ -173,6 +173,32 @@ def _serve(args, config):
     return 0
 
 
+def _open(args, config):
+    from ink import launch
+
+    launch.open_studio(config, browser=not args.no_browser)
+    return 0
+
+
+def _stop(args, config):
+    from ink import launch
+    from ink.server import load_token
+
+    if not launch.stop(load_token(jobs.jobs_dir(config))):
+        raise ValueError("it did not stop: close the window the studio is running in")
+    print("The studio is stopped.")
+    return 0
+
+
+def _shortcut(args, config):
+    from ink import launch
+
+    launch.make_shortcuts(at_login=not args.no_login)
+    print("There is now an iNK Studio icon on your desktop"
+          + ("." if args.no_login else ", and the studio starts when you sign in to Windows."))
+    return 0
+
+
 def _parser():
     p = argparse.ArgumentParser(prog="ink", description="Poem to carousel slides, a caption and song picks.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -218,6 +244,16 @@ def _parser():
     videos_p.add_argument("folder")
     videos_p.set_defaults(handler=_videos)
 
+    open_p = sub.add_parser("open", help="start the studio if needed and open it in the browser")
+    open_p.add_argument("--no-browser", action="store_true")
+    open_p.set_defaults(handler=_open)
+
+    sub.add_parser("stop", help="stop the studio running in the background").set_defaults(handler=_stop)
+
+    shortcut_p = sub.add_parser("shortcut", help="put an iNK Studio icon on the desktop and start it at sign-in")
+    shortcut_p.add_argument("--no-login", action="store_true", help="only the desktop icon")
+    shortcut_p.set_defaults(handler=_shortcut)
+
     serve_p = sub.add_parser("serve", help="run the local server and phone app")
     serve_p.add_argument("--host", default="127.0.0.1")
     serve_p.add_argument("--port", type=int, default=8765)
@@ -229,12 +265,17 @@ def _parser():
 
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
+        if stream:  # the desktop icon runs without a console
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = _parser().parse_args(argv)
     try:
         return args.handler(args, load_config())
     except EXPECTED as e:
         print(f"error: {e}", file=sys.stderr)
+        if sys.stderr is None and sys.platform == "win32":
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(None, str(e), "iNK Studio", 0x10)
         return 1
 
 

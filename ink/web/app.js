@@ -40,7 +40,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 18;
+const API_VERSION = 19;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -1581,6 +1581,7 @@ async function itemScreen(id) {
     copyButton(item.caption),
     useWords(item.text),
     songsList(item.songs),
+    ...await postControls(item),
     el("button", {
       class: "btn secondary", type: "button", text: item.posted ? "Mark as not posted" : "Mark as posted",
       onclick: async () => {
@@ -1651,9 +1652,10 @@ async function videoDefaults() {
 }
 
 async function settingsScreen() {
-  const [profile, look] = await Promise.all([api("/api/profile"), videoDefaults()]);
+  const [profile, look, posting] = await Promise.all([api("/api/profile"), videoDefaults(), bufferSettings()]);
   return [
     ...header("Settings"),
+    ...posting,
     look,
     el("h2", { class: "label", text: "Accounts" }),
     el("p", { class: "muted", text: "Handles stay on your laptop and never appear in exports." }),
@@ -1697,7 +1699,7 @@ async function accountScreen(id) {
     el("div", { class: "field" }, "Platform", platform),
     el("label", { class: "field", for: "name", text: "Name in the studio" }, name),
     el("label", { class: "field", for: "handle", text: "Handle" }, handle),
-    el("p", { class: "muted", text: "This is a label only. The studio never signs in or posts for you." }),
+    el("p", { class: "muted", text: "This is a label only. Posting goes through the accounts you connect in Buffer." }),
     save);
   const out = [...header(id ? "Edit account" : "Link account", "#/settings"), form];
   if (!id) return out;
@@ -1793,7 +1795,7 @@ async function render(keepScroll) {
   }
   const mine = ++renderToken;
   const activeTab = ["library", "projects", "vault", "job"].includes(name) ? "library"
-    : ["settings", "profile", "account"].includes(name) ? "settings" : "home";
+    : ["settings", "profile", "account"].includes(name) ? "settings" : name === "post" ? "post" : "home";
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
     const on = tab === activeTab;
@@ -1804,6 +1806,7 @@ async function render(keepScroll) {
   try {
     const id = arg ? decodeURIComponent(arg) : "";
     if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
+    else if (name === "post") nodes = await postScreen();
     else if (name === "words") nodes = wordsScreen();
     else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
     else if (name === "live") nodes = liveScreen();

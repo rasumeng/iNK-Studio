@@ -825,3 +825,7 @@ main:has(.review) { max-width: none; margin-top: 8px; }
 .video-defaults input { width: 22px; height: 22px; accent-color: var(--accent); margin: 0 8px; flex: none; }
 .video-defaults .warn:empty { display: none; }
 .video-defaults [role=status] { min-height: 20px; }
+
+.tick { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px; cursor: pointer; }
+.tick input { width: 20px; height: 20px; flex: 0 0 auto; accent-color: var(--accent); }
+input.text[hidden] { display: none; }
