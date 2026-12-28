@@ -52,6 +52,12 @@ seconds at any word; when you say a list ("First, … Second, …"), it suggests
 To search free pictures and clips too, make a free [Pixabay](https://pixabay.com/api/docs/) account and run `ink pixabay`
 once. It asks for your key and saves it in `config.json`. Only your search words go to Pixabay.
 
+**Have Claude or Codex edit it.** On a video of up to 3 minutes, press "Edit with Claude" (or Codex) and say what you
+want. It cuts, picks a look and draws moving graphics for what you say, checks stills of its own work, and you can then ask for
+changes in plain words. It uses the Claude Code or Codex program on your laptop, with the account you signed in to there. The
+words you say and some still pictures are sent; the video and its sound stay on your laptop. `ink editor` shows what is
+installed, and `ink editor --key claude` saves an API key if you would rather pay by use.
+
 **Something live** marks good moments while [OBS](https://obsproject.com) records on the laptop. In OBS, open Tools, WebSocket
 Server Settings, and turn the server on. Then open Start, Something live on the phone, and press the big button whenever something good
 happens. When you stop, the studio suggests clips around your marks.

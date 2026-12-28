@@ -1,4 +1,4 @@
-"""The `ink` command: new, run, status, approve, vault, pixabay, serve."""
+"""The `ink` command: new, run, status, approve, vault, pixabay, editor, serve."""
 
 import argparse
 import getpass
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
 
-from ink import jobs, stock, vault
+from ink import helper, jobs, stock, vault
 from ink.jobs import (CAROUSEL, CLIP, REEL, SCENE, SINGLE, approve, create_job, job_folder, jobs_dir, load_config,
                       make_video, read_job, run_job, status, title_from, update_options)
 
@@ -149,6 +149,23 @@ def _videos(args, config):
     return 0
 
 
+def _editor(args, config):
+    """Which of Claude and Codex can edit videos here, and an API key for those who have no subscription."""
+    ready = [e["id"] for e in helper.installed()]
+    for who, name in helper.NAMES.items():
+        print(f"{name}: {'installed' if who in ready else 'not installed'}"
+              + (", uses the API key you saved" if config.get(helper.KEYS[who][0]) else ""))
+    if not args.key:
+        print("Each uses the account you signed in to in its own program. To pay by use instead: ink editor --key claude")
+        return 0
+    key = getpass.getpass(f"Paste your {helper.NAMES[args.key]} API key and press Enter (nothing shows; empty removes it): ").strip()
+    path = jobs.ROOT / "config.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    path.write_text(json.dumps({**saved, helper.KEYS[args.key][0]: key}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Saved. Restart ink serve to use it." if key else "The key is removed. Restart ink serve.")
+    return 0
+
+
 def _serve(args, config):
     from ink.server import serve
 
@@ -192,6 +209,10 @@ def _parser():
     sub.add_parser("vault", help="list approved posts in the vault").set_defaults(handler=_vault)
 
     sub.add_parser("pixabay", help="save your free Pixabay key, to search pictures and clips").set_defaults(handler=_pixabay)
+
+    editor_p = sub.add_parser("editor", help="see whether Claude or Codex can edit videos, or save an API key for one")
+    editor_p.add_argument("--key", choices=tuple(helper.NAMES))
+    editor_p.set_defaults(handler=_editor)
 
     videos_p = sub.add_parser("videos", help="choose the folder with your recordings")
     videos_p.add_argument("folder")

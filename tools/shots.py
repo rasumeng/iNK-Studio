@@ -91,6 +91,24 @@ def sample_clip(root, folder, said=SAID, wide=False):
     return jobs.create_clip(root, video, "Tomato tips", "")
 
 
+def sample_edit(job, config):
+    """An edit with made-up graphics, so neither Claude nor Codex is asked."""
+    import json
+
+    from ink import helper, jobs
+
+    svg = ("<svg viewBox='0 0 1080 1060'><rect y='560' width='1080' height='500' fill='#5a3d28'/><g><path d='M540 860V300' "
+           "stroke='#8FB56A' stroke-width='22'/><path d='M540 420C400 380 360 300 350 250C470 250 530 320 540 420Z' fill='#8FB56A'/></g></svg>")
+    first = {"say": "I opened on the promise of three things and drew each one as you say it. You are back on full screen at the end.",
+             "theme": {"back": "#1E2A1C", "ink": "#F4EEDC", "accent": "#F2B134", "second": "#8FB56A"}, "strong": [4],
+             "shots": [{"from": 14, "to": 22, "layout": "split", "html": svg,
+                        "css": "g{animation:a .8s both var(--w16)}@keyframes a{from{transform:translateY(-200px)}}"}]}
+    answers = [first, {"shots": [{"keep": 1}]}]
+    helper.ask = lambda *a: (json.dumps(answers.pop(0)), {})
+    jobs.ask_editor(job, "claude", "Warm, and draw the steps")
+    jobs.run_job(job, config)
+
+
 def sample_obs(state):
     """An OBS that is ready, recording, paused, stopped, off or locked, so the real one is never touched."""
     from ink import live
@@ -153,7 +171,7 @@ def sample_stock(folder):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel}, {clip}, {talk} (over 2 minutes),\n"
+    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel}, {clip}, {edited} (by Claude), {talk} (over 2 minutes),\n"
                     "{wide} (a wide video) and {long} (it only gives clips) become the sample jobs")
     ap.add_argument("name")
     ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
@@ -164,7 +182,7 @@ def main():
     import uvicorn
     from playwright.sync_api import sync_playwright
 
-    from ink import jobs, live, server
+    from ink import helper, jobs, live, server
 
     out = REPO / "design"
     out.mkdir(exist_ok=True)
@@ -176,7 +194,7 @@ def main():
         card = jobs.create_job(root, "I leave the second cup out\nin case the day has company.", "Company", "", {},
                                content_type=jobs.SINGLE)
         reel = jobs.create_job(root, TIPS, "Three small habits", "", {}, content_type=jobs.REEL)
-        kind = "".join(re.findall("{(clip|talk|wide|long)}", a.route)) or ("talk" if a.route == "library" else "")
+        kind = "".join(re.findall("{(clip|edited|talk|wide|long)}", a.route)) or ("talk" if a.route == "library" else "")
         clip = sample_clip(root, tmp, TALK if kind in ("talk", "long") else SAID, kind == "wide") if kind else None
         if clip:
             sample_stock(tmp)
@@ -186,6 +204,9 @@ def main():
             jobs._save(clip, {**data, "long": 2400})
         for job in filter(None, (poem, card, reel, clip)):
             jobs.run_job(job, config)
+        helper.installed = lambda: [{"id": who, "name": name} for who, name in helper.NAMES.items()]
+        if kind == "edited":
+            sample_edit(clip, config)
         if kind == "talk":
             for made in jobs.make_clips(clip, [c["part"] for c in jobs.clips(clip)[:2]], make=False):
                 jobs.run_job(made, config)
@@ -204,7 +225,7 @@ def main():
         while not web.started:
             time.sleep(0.05)
         base = f"http://127.0.0.1:{port}"
-        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, **dict.fromkeys(("clip", "talk", "wide", "long"), clip and clip.name))
+        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, **dict.fromkeys(("clip", "edited", "talk", "wide", "long"), clip and clip.name))
         with sync_playwright() as p:
             browser = p.chromium.launch()
             for size, (w, h) in SIZES.items():

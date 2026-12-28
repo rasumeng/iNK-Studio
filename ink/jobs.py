@@ -9,15 +9,15 @@ import shutil
 import time
 from pathlib import Path
 
-from ink import card, clip, extras, frame, llm, look, moments, poem, recording, reel, render, scene, speak, usual, voice
+from ink import card, clip, editor, extras, frame, helper, llm, look, moments, poem, recording, reel, render, scene, speak, usual, voice
 
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
 DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": "", "pixabay_key": "",
-            "videos_dir": ""}
+            "videos_dir": "", "claude_key": "", "openai_key": "", "editor_model": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last
-CLIP_STAGES = ["listen", "look", "frame", "finds", "analysis", "caption", "songs", "slides"]
+CLIP_STAGES = ["listen", "look", "frame", "finds", "analysis", "caption", "songs", "edit", "slides"]
 OUTPUTS = {
     "listen": "heard.json",
     "look": "look.json",
@@ -27,6 +27,7 @@ OUTPUTS = {
     "storyboard": "storyboard.json",
     "plan": "plan.json",
     "voice": "voice.json",
+    "edit": "edit.json",
     "slides": "slides/01.png",
     "caption": "caption.txt",
     "songs": "songs.txt",
@@ -498,6 +499,8 @@ def _shape_ok(name, obj):
         return isinstance(obj.get("words"), list) and isinstance(obj.get("quiet"), list) and "seconds" in obj
     if name == "look.json":
         return obj.get("style") in list(clip.STYLES) and isinstance(obj.get("why"), str)
+    if name == "edit.json":
+        return editor.shape_ok(obj)
     if name == "frame.json":
         return isinstance(obj.get("looks"), list) and isinstance(obj.get("size"), list)
     if name == "finds.json":
@@ -571,7 +574,7 @@ def has_plan(data):
 def _stages(data):
     if _is_clip(data):
         # Videos from before clips look for them only once the author asks, so finished ones stay approved.
-        skip = {"finds": not data.get("clipping"), "frame": not data.get("wide")}
+        skip = {"finds": not data.get("clipping"), "frame": not data.get("wide"), "edit": not data.get("edit")}
         if _only_clips(data):  # too long to post, so only its clips get a caption
             skip |= dict.fromkeys(("analysis", "caption", "songs"), True)
         return [s for s in CLIP_STAGES if not skip.get(s)]
@@ -656,8 +659,9 @@ def _clip_hashes(job, data, config):
         "caption": _json_hash({"title": data["title"], "signature": config.get("signature", ""), **_set(data, "caption"),
                                "line": [data["model"], analysis["text"]] if _asks_line(data) else None}) if analysis else None,
         "songs": _json_hash({"moods": analysis["moods"], "songs": _file_sha(SONGS)}) if analysis else None,
+        "edit": _json_hash(data["edit"]) if heard and data.get("edit") else None,
         "slides": _json_hash({"source": data["source"], "film": clip_film(heard, data),
-                              "design": [_file_sha(p) for p in CLIP_FILES],
+                              "design": [_file_sha(p) for p in CLIP_FILES + (editor.DESIGN if "edit" in heard else [])],
                               **({"drawn": recording.DRAWN} if data.get("long") or view["fill"] else {}),
                               **({"camera": view["camera"]} if view["fill"] else {})}) if heard else None,
     }
@@ -666,7 +670,7 @@ def _clip_hashes(job, data, config):
 def clip_film(heard, data):
     """clip.plan, or for a recording that only gives clips all of it, uncut: planning two hours takes too long."""
     if not _only_clips(data):
-        return clip.plan(heard, data["clip"])
+        return editor.film(heard, data["clip"], heard["edit"]) if "edit" in heard else clip.plan(heard, data["clip"])
     return {"style": data["clip"].get("style") or heard["style"], "zoom": False, "cuts": [], "captions": [], "shows": [],
             "parts": [(0, round(heard["seconds"] * clip.FPS))], "part": [0, heard["seconds"]],
             "place": data["clip"].get("place", "low"), "seconds": heard["seconds"]}
@@ -686,8 +690,9 @@ def clip_view(job, data):
 
 
 def clip_heard(job):
-    """What the studio heard and saw in the video, with the style it suggests."""
-    return {**_read_json(job, "heard.json"), **_read_json(job, "look.json")}
+    """What the studio heard and saw in the video, with the style it suggests, and the edit by Claude or Codex if any."""
+    edit = {"edit": _read_json(job, "edit.json")} if (Path(job) / "edit.json").exists() else {}
+    return {**_read_json(job, "heard.json"), **_read_json(job, "look.json"), **edit}
 
 
 def _scene_hashes(job, data, texts):
@@ -803,7 +808,7 @@ def run_job(job, config, on_stage=None):
     job = Path(job)
     sig = config.get("signature", "")
     sig_img = _signature_image(config)
-    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json", "heard.json", "look.json", "frame.json", "finds.json"):
+    for name in ("analysis.json", "storyboard.json", "plan.json", "voice.json", "heard.json", "look.json", "frame.json", "finds.json", "edit.json"):
         if (job / name).exists():
             _read_json(job, name)  # hand edits are checked before anything is written
     data = read_job(job)
@@ -898,10 +903,22 @@ def run_job(job, config, on_stage=None):
             out = _put(job, data, "voice.json", _dump(timed))
             failed = timed["matched"] is None if "matched" in timed else bool(data.get("speaker"))
             _done(job, data, ran, stage, digest, out, retry=failed)
+        elif stage == "edit":
+            heard = clip_heard(job)
+            before = heard.pop("edit", None)
+            try:
+                made = editor.work(job, heard, data["clip"], clip_view(job, data), bool(data.get("long")), data["edit"],
+                                   config, before, tell)
+            except Exception:
+                _forget_ask(job, data)  # so the video can still be made, or asked for again
+                raise
+            _done(job, data, ran, stage, digest, _put(job, data, "edit.json", _dump(made)))
         elif stage == "slides" and _is_clip(data):
             heard = clip_heard(job)
             view = clip_view(job, data)
-            if data.get("long") or view["fill"]:
+            if "edit" in heard:
+                editor.render(job, clip_film(heard, data), view, bool(data.get("long")), job / "slides", tell)
+            elif data.get("long") or view["fill"]:
                 recording.render(job / SOURCE, clip_film(heard, data), clip.probe(job / SOURCE), job / "slides",
                                  view["camera"] if view["fill"] else None)
             else:
@@ -1000,6 +1017,53 @@ def make_video(job):
             raise ValueError(TOO_LONG)
     data["make"] = True
     _save(job, data)
+
+
+def ask_editor(job, who, text=""):
+    """Have Claude or Codex edit the video, or change the edit it made. The next run does it and makes the video.
+
+    The words of the video and some still pictures go to that service, so this is only ever called for the author."""
+    data = read_job(job)
+    if not _is_clip(data) or _only_clips(data):
+        raise ValueError("choose a clip of this recording first" if _is_clip(data) else "only a recorded video is edited this way")
+    if who not in helper.NAMES:
+        raise ValueError(f"the editor must be one of: {', '.join(helper.NAMES)}")
+    text = " ".join(text.split())
+    if len(text) > editor.MAX_BRIEF:
+        raise ValueError(f"that is longer than {editor.MAX_BRIEF} characters")
+    asks = data.get("edit", {}).get("asks", [])
+    if asks and not text:
+        raise ValueError("say what should change")
+    editor.check_length(clip_heard(job), data["clip"])
+    data["edit"] = {"who": who, "asks": [*asks, text]}
+    data["make"] = True
+    data["approved"] = False
+    _save(job, data)
+
+
+def _forget_ask(job, data):
+    asks = data["edit"]["asks"][:-1]
+    data["edit"]["asks"] = asks
+    if not asks:
+        data.pop("edit")
+    else:  # the edit from before still stands
+        data["edit"]["who"] = _read_json(job, "edit.json").get("by", data["edit"]["who"])
+        data["done"]["edit"]["in"] = _json_hash(data["edit"])
+    data.pop("make", None)
+    _save(job, data)
+
+
+def drop_edit(job):
+    """Go back to the studio's own cuts and captions."""
+    data = read_job(job)
+    if not data.pop("edit", None):
+        raise ValueError("there is no edit to take away")
+    data["approved"] = False
+    data["done"].pop("edit", None)
+    data["written"].pop("edit.json", None)
+    data.pop("make", None)
+    _save(job, data)
+    (Path(job) / "edit.json").unlink(missing_ok=True)
 
 
 def set_recording(job, recording, speaker=None):
@@ -1179,7 +1243,9 @@ def preview(job, config, **changes):
     if changes:
         _apply(job, data, **changes)
     if _is_clip(data):
-        return {"film": clip_film(clip_heard(job), data), "view": clip_view(job, data)}
+        film = clip_film(clip_heard(job), data)
+        film.pop("shots", None)  # the graphics are a model's code: only the closed browser in ink/paint.py runs them
+        return {"film": film, "view": clip_view(job, data)}
     storyboard = _read_json(job, "storyboard.json")
     if "breaks" in changes:
         analysis = _read_json(job, "analysis.json")
