@@ -256,7 +256,8 @@ def create_clip(root, video, title, model, account=None, stays=False, marks=()):
             **({"account": account} if account else {}), **({"marks": sorted(marks)} if marks else {}),
             **({"long": info["seconds"]} if info["seconds"] > recording.PLAIN else {}),
             **({"wide": True} if frame.installed() and recording.is_wide(video) else {}),
-            **({} if fill else {"fill": False}), **({"file": str(video.resolve())} if stays else {})}
+            **({} if fill else {"fill": False}), **({"minute": True} if usual.load(root)["minute"] else {}),
+            **({"file": str(video.resolve())} if stays else {})}
     job.mkdir(parents=True)
     if not stays:
         replace(video, job / SOURCE)
@@ -278,12 +279,18 @@ def remove_job(job):
     shutil.rmtree(gone, ignore_errors=True)
 
 
-def find_clips(job):
-    """Look for clips in a video from before the studio did so by itself. The next run finds them."""
+def find_clips(job, minute=None):
+    """Look for clips in a video from before the studio did so by itself, or again for clips of another length.
+
+    minute: True for only clips that last over a minute, False for any length, None to leave that. The next run finds them."""
     data = read_job(job)
     if not _is_clip(data) or data.get("from"):
         raise ValueError("clips are found in a whole recording")
     data["clipping"] = True
+    if minute is not None:
+        data.pop("minute", None)
+        if minute:
+            data["minute"] = True
     _save(job, data)
 
 
@@ -654,7 +661,7 @@ def _clip_hashes(job, data, config):
         "listen": _json_hash({"source": data["source"], "ears": 2}),  # a new number listens again to videos heard before
         "look": _json_hash({"source": data["source"]}) if listened else None,
         "frame": _json_hash({"source": data["source"]}) if listened else None,
-        "finds": _json_hash({"words": heard["words"], **_set(data, "marks")}) if heard else None,
+        "finds": _json_hash({"words": heard["words"], **_set(data, "marks", "minute")}) if heard else None,
         "analysis": _json_hash({"text": clip.transcript(heard, data["clip"])}) if heard else None,
         "caption": _json_hash({"title": data["title"], "signature": config.get("signature", ""), **_set(data, "caption"),
                                "line": [data["model"], analysis["text"]] if _asks_line(data) else None}) if analysis else None,
@@ -693,6 +700,20 @@ def clip_heard(job):
     """What the studio heard and saw in the video, with the style it suggests, and the edit by Claude or Codex if any."""
     edit = {"edit": _read_json(job, "edit.json")} if (Path(job) / "edit.json").exists() else {}
     return {**_read_json(job, "heard.json"), **_read_json(job, "look.json"), **edit}
+
+
+def clip_length(heard, choices):
+    """A function (start, end) -> seconds: about how long a clip from there is after its cuts.
+
+    A clip's own cuts are only planned once it is opened, and planning every candidate in a long talk is slow."""
+    off = choices.get("keep", [])
+    cuts = [c for c in clip.find_cuts(heard, heard["seconds"], choices.get("style") or heard["style"]) if c["id"] not in off]
+    kept = clip.kept_parts(cuts, heard["seconds"])
+
+    def lasts(start, end):
+        start, end = clip._part(heard, {"part": [start, end]})
+        return round(sum(max(0, min(b / clip.FPS, end) - max(a / clip.FPS, start)) for a, b in kept), 1)
+    return lasts
 
 
 def _scene_hashes(job, data, texts):
@@ -850,8 +871,9 @@ def run_job(job, config, on_stage=None):
             seen = frame.track(job / BASE, heard["seconds"], size, tell)
             _done(job, data, ran, stage, digest, _put(job, data, "frame.json", json.dumps(seen) + "\n"))
         elif stage == "finds":
-            heard = _read_json(job, "heard.json")
-            found, failed = moments.find(heard["words"], heard["seconds"], data["model"], data.get("marks", ()), tell)
+            heard = clip_heard(job)
+            found, failed = moments.find(heard["words"], heard["seconds"], data["model"], data.get("marks", ()), tell,
+                                         clip_length(heard, data["clip"]) if data.get("minute") else None)
             _done(job, data, ran, stage, digest, _put(job, data, "finds.json", _dump({"clips": found})), retry=failed)
         elif stage == "analysis" and _is_clip(data):
             text = clip.transcript(clip_heard(job), data["clip"])  # as spoken: no spelling is changed in it

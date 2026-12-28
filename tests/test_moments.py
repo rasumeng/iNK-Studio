@@ -35,6 +35,37 @@ def test_every_part_of_a_long_talk_is_read_and_clips_never_overlap(monkeypatch):
     assert all(clip.MOMENT[0] <= b - a <= clip.MOMENT[1] for a, b in spans)
 
 
+def raw(start, end):
+    return round(end - start, 1)
+
+
+@pytest.mark.parametrize("model", ["m", ""])
+def test_clips_over_a_minute_last_that_long_after_their_cuts(monkeypatch, model):
+    asked = answers(monkeypatch, '{"moments": [{"about": "x", "first": 3, "last": 9}, {"about": "x", "first": 30, "last": 34}]}')
+    found, _ = moments.find(LONG, SECONDS, model, lasts=lambda a, b: (b - a) * 0.8)  # a fifth of the talk is cut
+    assert len(found) >= 3 and all(moments.MINUTE / 0.8 <= raw(c["start"], c["end"]) <= moments.FAR for c in found)
+    spans = sorted((c["start"], c["end"]) for c in found)
+    assert all(b <= c for (_, b), (c, _) in zip(spans, spans[1:]))
+    assert all("80 to 120 seconds" in a for a in asked if "numbered sentences" in a)
+
+
+def test_a_clip_over_a_minute_ends_on_a_pause_or_starts_earlier_at_the_end_of_a_talk():
+    said = clip.sentences(LONG)
+    [(start, end)] = moments._over_a_minute(LONG, said, 2, 4, SECONDS, raw)
+    assert (start, end) == (9.9, 105.9)  # the pause before sentence 21
+    [(start, end)] = moments._over_a_minute(LONG, said, 97, 99, SECONDS, raw)
+    assert end == SECONDS and end - start >= moments.MINUTE
+    [(start, end)] = moments._over_a_minute(LONG, said, 0, 15, SECONDS, raw)
+    assert end == 82.9  # long enough as it was picked
+    assert moments._over_a_minute(LONG[:40], said[:10], 0, 9, 50.0, raw) == []
+
+
+def test_a_mark_reaches_back_for_over_a_minute_and_is_never_lost():
+    [one] = moments.find(LONG, SECONDS, marks=[200.0], lasts=raw)[0][:1]
+    assert one["why"] == moments.MARKED and one["end"] >= 200 and raw(one["start"], one["end"]) >= moments.MINUTE
+    assert len(moments.find(LONG[:120], 170.0, marks=[20.0], lasts=lambda a, b: 5)[0]) == 1  # not enough talk: stays short
+
+
 def test_reading_aloud_comes_last_and_a_goodbye_is_left_out(monkeypatch):
     words = [[("I'm" if i >= 80 and w == "We" else w), at] for i, (w, at) in enumerate(LONG[:120])]  # the last part is talking
     whys = iter(["tip", "story", "greeting or goodbye"])  # talking is looked at first
@@ -171,3 +202,30 @@ def test_a_finished_video_from_before_clips_stays_approved(studio, root, tmp_pat
 def test_a_still_is_a_small_picture(tmp_path):
     clip._ffmpeg("-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:duration=2", tmp_path / "base.mp4")
     assert moments.still(tmp_path / "base.mp4", 1.0)[:3] == b"\xff\xd8\xff"
+
+
+def test_the_author_asks_for_clips_over_a_minute(client, root, studio, tmp_path, monkeypatch):  # noqa: F811
+    from ink import usual
+    lengths = []
+
+    def find(words, seconds, model, marks, tell, lasts):
+        lengths.append(lasts and lasts(0, seconds))
+        return [], False
+    monkeypatch.setattr(moments, "find", find)
+    slug = client.post("/api/clips?title=Talk", content=b"a video").json()["slug"]
+    settle(client)
+    url = f"/api/jobs/{slug}/clips"
+    assert client.get(url).json()["minute"] is False and lengths == [None]
+    assert client.post(url + "/find", json={"minute": "yes"}).status_code == 400
+    assert client.post(url + "/find", json={"minute": True}).status_code == 200
+    settle(client)
+    assert client.get(url).json()["minute"] is True and len(lengths) == 2 and lengths[1] > 0
+    client.post(url + "/find")  # leaves the length as it is
+    settle(client)
+    assert client.get(url).json()["minute"] is True and len(lengths) == 2
+    client.post(url + "/find", json={"minute": False})
+    settle(client)
+    assert "minute" not in jobs.read_job(root / slug) and lengths[2:] == [None]
+    usual.save(root, {"minute": True})
+    (tmp_path / "v").write_bytes(b"a video")
+    assert jobs.read_job(jobs.create_clip(root, tmp_path / "v", "New", ""))["minute"] is True

@@ -66,7 +66,7 @@ def test_a_clip_of_a_long_recording_keeps_only_the_talk_around_it(root, long_stu
 
 
 def test_the_model_reads_all_of_a_long_talk_and_clips_come_from_all_over_it(monkeypatch):
-    monkeypatch.setattr(llm, "video_moments", lambda texts, model: [(2, 9), (12, 19)])
+    monkeypatch.setattr(llm, "video_moments", lambda texts, model, long=False: [(2, 9), (12, 19)])
     monkeypatch.setattr(llm, "clip_kind", lambda *a: "tip")
     long = [[w, i * 1.25 + (i // 40) * 3] for i, w in enumerate(["I'm", "growing", "food", "here."] * 1300)]
     found, failed = moments.find(long, 6900.0, "m")

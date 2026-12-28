@@ -8,7 +8,7 @@ from pathlib import Path
 from ink import clip
 
 FILE = "usual.json"  # in the jobs folder
-STUDIO = {"style": None, "captions": True, "place": "low", "fill": True}
+STUDIO = {"style": None, "captions": True, "place": "low", "fill": True, "minute": False}  # minute: only clips that last over a minute
 
 
 def load(root):
@@ -33,7 +33,7 @@ def _clean(look):
     look = {**STUDIO, **look}
     if look["style"] is not None and look["style"] not in list(clip.STYLES):
         raise ValueError(f"style must be one of: {', '.join(clip.STYLES)}")
-    if look["place"] not in ("low", "high") or not all(isinstance(look[k], bool) for k in ("captions", "fill")):
+    if look["place"] not in ("low", "high") or not all(isinstance(look[k], bool) for k in ("captions", "fill", "minute")):
         raise ValueError("the usual look has the wrong type")
     return look
 
