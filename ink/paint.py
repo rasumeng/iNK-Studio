@@ -121,7 +121,7 @@ def inspect(film, video, moments):
     """Looks at the film before it is made. moments: [(shot number or None, seconds)].
 
     Returns (one JPEG for each moment, [what is wrong], [{the words in the graphics of each shot}])."""
-    pictures, wrong, said = [], [], [set() for _ in film["shots"]]
+    pictures, wrong, said, drawn = [], [], [set() for _ in film["shots"]], [[0, 0] for _ in film["shots"]]
     last = max(0, round(film["seconds"] * FPS) - 1)
     with sync_playwright() as p:
         browser = _launch(p)
@@ -132,8 +132,11 @@ def inspect(film, video, moments):
                 if shot is not None:
                     seen = page.run(f"look({shot})")
                     said[shot] |= set(seen["said"])
+                    drawn[shot] = [max(drawn[shot][0], seen["words"]), max(drawn[shot][1], seen["drawings"])]
                     wrong += [f"graphic {film['shots'][shot]['n']} at {at - film['shots'][shot]['start']:.1f} s: {w}" for w in seen["found"]]
                 pictures.append(page.shot(80))
+            wrong += [f"graphic {s['n']} is only words: draw what the sentence is about" for s, (words, shapes)
+                      in zip(film["shots"], drawn) if words and not shapes]
             wrong += page.run("errors")
         finally:
             browser.close()

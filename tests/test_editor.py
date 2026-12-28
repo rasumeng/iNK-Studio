@@ -178,6 +178,27 @@ def test_the_example_the_editor_learns_from_works():
     assert not wrong and editor._rushed(shot) is None and len(set(pictures)) == 3
 
 
+def noticed(face=(0.5, 0.4, 0.3), **shot):
+    plan = film({**PLAN, "shots": [{**SHOT, **shot}]})
+    return " | ".join(paint.inspect(editor.page(plan, list(face)), None, [(0, plan["shots"][0]["start"] + 0.6)])[1])
+
+
+def test_drawings_keep_off_the_face_and_the_phones_own_buttons():
+    svg = "<svg viewBox='0 0 1080 1920' style='position:absolute;inset:0'><circle cx='%d' cy='%d' r='120' fill='red'/></svg>"
+    assert "face" in noticed(layout="full", html=svg % (540, 760))
+    assert "buttons" in noticed(layout="full", html=svg % (540, 1700)) and "buttons" in noticed(layout="full", html=svg % (1060, 400))
+    clean = noticed(layout="full", html=svg % (300, 340))
+    assert "face" not in clean and "buttons" not in clean and "only words" not in clean
+
+
+def test_words_on_words_and_words_twice_are_noticed():
+    css = "p{position:absolute;left:90px;top:300px;font-size:90px}"
+    assert "on top of each other" in noticed(html="<p>deep</p><p>roots</p>", css=css)
+    twice = noticed(html="<p>Plant them deep</p>", css=css)
+    assert "same words as the caption" in twice and "only words" in twice
+    assert "same words" not in noticed(html="<p>Plant them deep</p>", css=css, captions=False)
+
+
 def test_big_type_near_the_top_is_not_said_to_run_off():
     big = "h1{position:absolute;left:80px;top:%dpx;font:800 300px var(--display);line-height:1}"
     wrong = []
