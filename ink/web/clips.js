@@ -1,70 +1,26 @@
 "use strict";
 
-function clipUpload() {
-  const life = new AbortController();
-  const account = accountField(null, life.signal);
-  const file = el("input", { type: "file", accept: "video/*", required: true });
-  const title = el("input", { class: "text", maxlength: 80 });
-  const go = el("button", { class: "btn", text: "Upload video" });
-  const error = el("p", { role: "alert" });
-  const progress = el("progress", { max: 100, value: 0, "aria-label": "Upload progress" });
-  const status = el("span", { role: "status" });
-  let request;
-  const cancel = sceneButton("Cancel", () => request.abort());
-  const meter = el("div", { class: "scene-stack", hidden: true }, progress, el("div", { class: "row" }, status, cancel));
-  const form = el("form", { class: "clip-screen clip-upload scene-grid", onsubmit: upload },
-    el("div", { class: "scene-stack" },
-      el("label", { class: "field" }, "Choose a video", file),
-      el("p", { class: "muted", text: "Up to 10 minutes and 2 GB. Your original stays on your laptop and is never changed." })),
-    el("div", { class: "scene-stack" }, el("label", { class: "field" }, "Title (optional)", title),
-      account.field, error, go, meter));
-
-  function busy(on) {
-    file.disabled = title.disabled = account.select.disabled = go.hidden = on;
-    meter.hidden = !on;
-    if (on) cancel.focus();
-    else go.focus();
-  }
-  function upload(event) {
-    event.preventDefault();
-    if (request || life.signal.aborted) return;
-    const video = file.files[0];
-    if (!video) return file.focus();
-    if (video.size > 2e9) {
-      error.textContent = "Choose a video up to 2 GB.";
-      return;
-    }
-    const query = new URLSearchParams({ title: title.value });
-    if (account.select.value) query.set("account", account.select.value);
-    const xhr = request = new XMLHttpRequest();
-    xhr.open("POST", "/api/clips?" + query);
-    xhr.responseType = "json";
-    error.textContent = "";
-    progress.value = 0;
-    status.textContent = "Uploading…";
-    busy(true);
-    xhr.upload.onprogress = event => {
-      if (!event.lengthComputable) return;
-      progress.value = Math.floor(event.loaded * 100 / event.total);
-      status.textContent = progress.value === 100 ? "Checking the video…" : progress.value + "% uploaded";
-    };
-    xhr.onload = () => {
-      if (life.signal.aborted) return;
-      if (xhr.status >= 200 && xhr.status < 300 && xhr.response?.slug) location.hash = "#/job/" + enc(xhr.response.slug);
-      else error.textContent = xhr.response?.detail || "Could not upload this video.";
-    };
-    xhr.onerror = () => { error.textContent = "Could not reach your laptop. Try again."; };
-    xhr.onabort = () => { error.textContent = "Upload canceled."; };
-    xhr.onloadend = () => { request = null; if (!life.signal.aborted) busy(false); };
-    xhr.send(video);
-  }
-  form.dispose = () => { life.abort(); request?.abort(); };
-  return [...header("Edit a video", "#/reel"), form];
-}
-
 function clipTime(seconds) {
   const t = Math.round(seconds);
   return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
+}
+
+// frame.crop adds the eased steps on the recording clock, including across cuts.
+function cameraCenter(camera, time) {
+  if (!camera.length) return 0.5;
+  let i = camera.length - 1;
+  while (i > 0 && camera[i][0] > time) i--;
+  let center = camera[i][1];
+  while (i > 0 && time < camera[i][0] + 0.7) {
+    const [at, x] = camera[i];
+    const step = x - camera[i - 1][1];
+    i--;
+    if (Math.abs(step) < 0.35 - Number.EPSILON) {
+      const s = (time - at) / 0.7;
+      center -= step * (1 - s * s * (3 - 2 * s));
+    }
+  }
+  return center;
 }
 
 function clipPlayer(base, fps, onTime, autoplay = false) {
@@ -78,10 +34,24 @@ function clipPlayer(base, fps, onTime, autoplay = false) {
   const node = el("section", { class: "clip-player" }, box, el("div", { class: "row" }, play, bar, clock), warning);
   const resize = new ResizeObserver(() => frame.style.transform = "scale(" + box.clientWidth / 1080 + ")");
   resize.observe(box);
-  let film, parts, total, index, raf, lastLine, lastWord, lastShow;
+  const softness = el("p", { class: "muted", text: "This preview is softer than the finished video." });
+  let film, framing, parts, total, index, raf, lastLine, lastWord, lastShow;
   play.disabled = bar.disabled = true;
 
-  function draw(time) {
+  function draw(time, sourceTime = video.currentTime) {
+    // Closer towards the upper middle (30% down), like the finished video.
+    const zoom = parts[index].near ? "translateY(-20%) scale(1.12) translateY(20%)" : "";
+    let transform = zoom;
+    if (framing?.fill && framing.inset) {
+      const [x, y, width, height] = framing.inset;
+      const center = cameraCenter(framing.camera, sourceTime);
+      const left = Math.max(0, Math.min(width - height, width * center - height / 2));
+      // Translation is in frame shares after scaling.
+      const dx = (0.5 - x - left - height / 2) / height;
+      const dy = (0.5 - y - height / 2) / height;
+      transform = zoom + " translate(" + dx * 100 + "%," + dy * 100 + "%) scale(" + 1 / height + ")";
+    }
+    video.style.transform = transform;
     bar.value = time;
     onTime(time);
     const show = film.shows.find(s => s.start <= time && time < s.end) || null;
@@ -105,9 +75,9 @@ function clipPlayer(base, fps, onTime, autoplay = false) {
     index = parts.findIndex(p => time < p.until);
     if (index < 0) index = parts.length - 1;
     const part = parts[index];
-    video.style.transform = film.zoom && index % 2 ? "scale(1.12)" : "";
-    if (video.readyState) video.currentTime = Math.min(part.end - 1 / fps, part.start + (time - part.offset));
-    draw(time);
+    const sourceTime = Math.min(part.end - 1 / fps, part.start + (time - part.offset));
+    if (video.readyState) video.currentTime = sourceTime;
+    draw(time, sourceTime);
   }
   function pause() {
     cancelAnimationFrame(raf);
@@ -150,19 +120,31 @@ function clipPlayer(base, fps, onTime, autoplay = false) {
     if (autoplay && !document.hidden) toggle();
   };
   video.onerror = () => { pause(); warning.textContent = "Could not load the video."; };
-  frame.onload = () => { lastShow = undefined; lastWord = null; draw(+bar.value); };
+  frame.onload = () => {
+    if (!film) return;
+    lastShow = undefined;
+    lastWord = null;
+    seek(+bar.value);
+  };
   frame.src = "/template/clip.html";
   video.src = base + "/source";
-  function update(next) {
+  function update(next, view) {
     const resume = !video.paused;
     pause();
     film = next;
+    framing = view;
+    if (view?.inset) node.append(softness);
+    else softness.remove();
     // Offsets share the edited clock. Keep frame sums exact at the joins.
-    let frames = 0;
+    let frames = 0, since = 0, near = false;
     parts = film.parts.map(([a, b]) => {
       const offset = frames / fps;
+      if (film.zoom && frames - since >= 3 * fps) { // the same rule as _zooms in clip.py
+        near = !near;
+        since = frames;
+      }
       frames += b - a;
-      return { start: a / fps, end: b / fps, offset, until: frames / fps };
+      return { start: a / fps, end: b / fps, offset, until: frames / fps, near };
     });
     total = bar.max = frames / fps;
     lastShow = undefined; lastWord = null;
@@ -600,7 +582,7 @@ function clipTranscript(clip, changes, preview, pause, shows, part) {
 
 function hasClipList(job) {
   return job.content_type === CLIP && !job.from && job.clip && !job.clip.problem &&
-    (job.clip.moments.length || job.clip.original_seconds > 120);
+    (job.clip.only_clips || job.clip.moments.length || job.clip.original_seconds > 120);
 }
 
 async function clipList(job, back) {
@@ -621,7 +603,9 @@ async function clipList(job, back) {
     el("p", { class: "muted", text: job.title + " · " + clipTime(data.original_seconds) }),
     heading, best, find, list, skipped,
     el("a", { class: "btn secondary", href: whole, text: "Add a clip yourself" }),
-    el("a", { class: "back", href: whole, text: "Edit the whole video" }), bar);
+    job.clip.only_clips
+      ? el("p", { class: "muted", text: "Recordings over 30 minutes can only be made into clips." })
+      : el("a", { class: "back", href: whole, text: "Edit the whole video" }), bar);
   const rows = new Map();
   let kept, leaving = false, saving = false, revision = 0, player, active, pending;
 
@@ -647,10 +631,10 @@ async function clipList(job, back) {
     const signal = pending.signal;
     row.panel.textContent = "Loading…";
     try {
-      const { film } = await api(base + "/preview", { json: { clip: { part } }, signal });
+      const { film, view } = await api(base + "/preview", { json: { clip: { part } }, signal });
       if (signal.aborted) return;
       player = clipPlayer(base, job.clip.fps, () => {}, true);
-      player.update(film);
+      player.update(film, view);
       const open = sceneButton("Open to change it", () => {
         if (row.clip.job) location.hash = "#/job/" + enc(row.clip.job);
         else send("", { parts: [part], make: false });
@@ -808,6 +792,22 @@ async function clipList(job, back) {
   return [root];
 }
 
+function clipWriting(clip) {
+  if (!clip?.words?.length) return "";
+  // Use the caption renderer's frame boundaries even when captions are off.
+  let i = 0;
+  const kept = [];
+  for (const word of clip.words) {
+    // Python rounds an exact half frame to the even neighbor.
+    const at = (word.at + 0.05) * clip.fps;
+    const frame = at % 2 === 0.5 ? Math.floor(at) : Math.round(at);
+    while (i < clip.parts.length && frame >= clip.parts[i][1]) i++;
+    if (i === clip.parts.length) break;
+    if (frame >= clip.parts[i][0] && word.text) kept.push(word.text);
+  }
+  return kept.join(" ");
+}
+
 function clipScreen(job, out, spelling, actions, title, caption, editing) {
   const base = "/api/jobs/" + enc(job.slug), link = "#/job/" + enc(job.slug);
   const clip = job.clip;
@@ -871,7 +871,46 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     }
   }
 
-  if (job.video && !editing && job.state !== "planned") {
+  async function openClip(chosen) {
+    if (root.inert) return;
+    const { clip: edits = {}, ...rest } = payload();
+    if (Object.keys({ ...edits, ...rest }).some(key => key !== "part")) {
+      message.textContent = "Save your changes first, so the clip gets them too.";
+      return;
+    }
+    root.inert = true;
+    root.dataset.dirty = "true";
+    player.pause();
+    try {
+      const { jobs } = await api(base + "/clips", { json: { parts: [chosen], make: false }, signal });
+      if (signal.aborted) return;
+      root.dataset.dirty = "false";
+      location.hash = "#/job/" + enc(jobs[0]);
+    } catch (err) {
+      root.inert = false;
+      mark();
+      message.textContent = err.message;
+    }
+  }
+
+  if (clip.only_clips) {
+    out[1].textContent = job.title;
+    player = clipPlayer(base, clip.fps, () => {});
+    player.update(clip, clip.view);
+    let [from, to] = clip.part;
+    const start = sceneButton("Start here", () => { from = player.position(); updateRange(); });
+    const end = sceneButton("End here", () => { to = player.position(); updateRange(); });
+    const range = el("p", { class: "muted", role: "status" });
+    const create = sceneButton("Make this a clip", () => openClip([from, to]), true);
+    function updateRange() {
+      create.disabled = to - from < 1 || to - from > 1800;
+      range.textContent = clipTime(from) + " to " + clipTime(to) +
+        (create.disabled ? ". Choose between 1 second and 30 minutes." : "");
+    }
+    updateRange();
+    root.append(player.node);
+    details.replaceChildren(el("div", { class: "btns" }, start, end), range, create, message);
+  } else if (job.video && !editing && job.state !== "planned") {
     root.append(reelPlayer(base + "/video?v=" + enc(job.slide_rev), job.slides.length ?
       slideUrl("job", job.slug, job.slides[0], job.slide_rev) : undefined));
     details.append(el("div", { class: "review-actions" }, actions),
@@ -880,29 +919,18 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     player = clipPlayer(base, clip.fps, time => shows.position(time));
     const shows = clipShows(clip, changes, preview, player, base, signal);
     root.append(player.node);
-    async function openClip(chosen) {
-      if (root.inert) return;
-      const { clip: edits = {}, ...rest } = payload();
-      if (Object.keys({ ...edits, ...rest }).some(key => key !== "part")) {
-        message.textContent = "Save your changes first, so the clip gets them too.";
-        return;
-      }
-      root.inert = true;
-      root.dataset.dirty = "true";
-      player.pause();
-      try {
-        const { jobs } = await api(base + "/clips", { json: { parts: [chosen], make: false }, signal });
-        if (signal.aborted) return;
-        root.dataset.dirty = "false";
-        location.hash = "#/job/" + enc(jobs[0]);
-      } catch (err) {
-        root.inert = false;
-        mark();
-        message.textContent = err.message;
-      }
-    }
     const part = clipPart(clip, changes, preview, player, recording && openClip);
     const transcript = clipTranscript(clip, changes, preview, player.pause, shows, part);
+    let fill;
+    if (clip.view?.inset) {
+      fill = sceneButton("Fill the screen and follow the speaker", () => {
+        changes.fill = !(changes.fill ?? clip.view.fill);
+        fill.setAttribute("aria-checked", String(changes.fill));
+        preview();
+      });
+      fill.setAttribute("role", "switch");
+      fill.setAttribute("aria-checked", String(clip.view.fill));
+    }
     const high = sceneButton("Captions at the top", () => {
       changes.place = (changes.place ?? clip.place) === "high" ? "low" : "high";
       high.setAttribute("aria-checked", String(changes.place === "high"));
@@ -943,8 +971,9 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       showStyle();
     }).catch(err => { if (!signal.aborted) about.textContent = err.message; });
 
-    function display(film) {
-      player.update(film);
+    function display(film, view) {
+      player.update(film, view);
+      if (fill && view) fill.setAttribute("aria-checked", String(view.fill));
       part.update(film);
       shows.update(film);
       high.hidden = !film.captions.length;
@@ -957,20 +986,20 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
       const signal = pending.signal;
       message.textContent = "";
       try {
-        const { film } = await api(base + "/preview", { json: { clip: changes }, signal });
-        if (!signal.aborted) display(film);
+        const { film, view } = await api(base + "/preview", { json: { clip: changes }, signal });
+        if (!signal.aborted) display(film, view);
       } catch (err) { if (!signal.aborted) message.textContent = err.message; }
     }
-    display(clip);
+    display(clip, clip.view);
     details.append(part.node, el("section", { class: "clip-section" },
       el("div", { class: "row" }, el("h2", { class: "title", text: "Style" }), clip.words.length ? toggle : null),
-      menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." }),
+      fill, menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." }),
       el("div", { class: "row" }, high)), shows.node, transcript.node);
     if (editing && job.video) details.append(el("a", { class: "back", href: videoLink, text: "Back to the video" }));
     save.className = "btn secondary";
     footer.append(sceneButton("Make the reel", () => submit(true), true));
   }
-  details.append(el("div", { class: "row" }, el("h2", { class: "title", text: "Post caption" }), copyButton(() => caption.value)),
+  if (!clip.only_clips) details.append(el("div", { class: "row" }, el("h2", { class: "title", text: "Post caption" }), copyButton(() => caption.value)),
     caption, job.songs.length ? el("section", { class: "review-songs" }, songsList(job.songs)) : null, footer);
   root.append(details);
   root.dispose = () => {

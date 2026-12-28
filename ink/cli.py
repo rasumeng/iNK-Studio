@@ -137,6 +137,18 @@ def _pixabay(args, config):
     return 0
 
 
+def _videos(args, config):
+    """Which folder of recordings the studio offers, saved in config.json."""
+    place = Path(args.folder).expanduser().resolve()
+    if not place.is_dir():
+        raise ValueError(f"there is no folder {place}")
+    path = jobs.ROOT / "config.json"
+    saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    path.write_text(json.dumps({**saved, "videos_dir": str(place)}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"The studio now offers the videos in {place}. Restart ink serve to see them.")
+    return 0
+
+
 def _serve(args, config):
     from ink.server import serve
 
@@ -180,6 +192,10 @@ def _parser():
     sub.add_parser("vault", help="list approved posts in the vault").set_defaults(handler=_vault)
 
     sub.add_parser("pixabay", help="save your free Pixabay key, to search pictures and clips").set_defaults(handler=_pixabay)
+
+    videos_p = sub.add_parser("videos", help="choose the folder with your recordings")
+    videos_p.add_argument("folder")
+    videos_p.set_defaults(handler=_videos)
 
     serve_p = sub.add_parser("serve", help="run the local server and phone app")
     serve_p.add_argument("--host", default="127.0.0.1")

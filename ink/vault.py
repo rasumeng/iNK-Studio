@@ -136,7 +136,7 @@ def _rebuild_index(root):
             except ValueError:
                 continue
             row = {k: post.get(k) for k in
-                   ("id", "title", "number", "content_type", "slides", "approved_at", "posted")}
+                   ("id", "title", "number", "content_type", "slides", "approved_at", "posted", "source_job")}
             files = _slides(folder)
             row["cover"] = files[0].name if files else None
             rows.append(row)
@@ -155,6 +155,7 @@ def list_items(root):
     if not path.is_file():
         return _rebuild_index(root)
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        rows = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         return _rebuild_index(root)
+    return rows if all("source_job" in row for row in rows) else _rebuild_index(root)  # an index from before it was listed

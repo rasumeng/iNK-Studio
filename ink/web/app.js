@@ -8,13 +8,15 @@ const MAX_CARD = 400;  // same limit as MAX_CARD on the laptop
 const REEL = "post.reel.text";
 const SCENE = "post.reel.scene";
 const CLIP = "post.reel.clip";
-const CLIP_STAGES = ["listen", "look", "analysis", "caption", "songs", "slides"];
+const CLIP_STAGES = ["listen", "look", "frame", "finds", "analysis", "caption", "songs", "slides"];
 const CARD_DRAFT = "ink-card-draft";
 
 const view = document.getElementById("view");
 let route = "";
-let vaultFilter = "all";
+let libraryFilter = sessionStorage.getItem("libraryFilter") || "All";
+const expanded = new Set();
 let renderToken = 0;
+let drawn = "";  // the address of the screen on show
 
 // ---------- small helpers ----------
 
@@ -37,7 +39,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 15;
+const API_VERSION = 16;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -82,7 +84,7 @@ function percent(job) {
   if (job.state === "queued") return 4;
   const stages = job.content_type === CLIP ? CLIP_STAGES : STAGES;
   const i = stages.indexOf(p.stage);
-  return i < 0 ? 8 : Math.round(((i + 0.5) / stages.length) * 100);
+  return i < 0 ? 8 : Math.round(((i + (p.share ?? 0.5)) / stages.length) * 100);
 }
 
 const STATE_TEXT = {
@@ -99,8 +101,6 @@ const STATE_TEXT = {
 function isCard(post) { return post.content_type === "post.single"; }
 
 function isReel(post) { return [REEL, SCENE, CLIP].includes(post.content_type); }
-
-function slideCount(post, n) { return isReel(post) ? "Reel" : isCard(post) ? "Card" : `${n} slide${n === 1 ? "" : "s"}`; }
 
 function statusLine(status, account) { return account ? `${status} · For ${account}` : status; }
 
@@ -248,7 +248,7 @@ function connectEvents() {
   events.onerror = () => setOnline(false, "Reconnecting…");
   events.onmessage = () => {
     // Redraw screens that show progress; never the compose box, so typing is not lost.
-    if (/^(home|projects|job)/.test(route)) {
+    if (/^(home|new|projects|library|vault$|making|job)/.test(route)) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => render(true), 250);
     }
@@ -275,115 +275,18 @@ function changed(key, data, refresh) {
   lastData[key] = text;
 }
 
-function formatChooser() {
-  return [
-    el("h1", { class: "prompt" }, "What are you ", el("em", {}, "making?")),
-    el("div", { class: "formats" }, ["Single image", "Carousel", "Photo dump", "Reel"].map(name => {
-      const href = name === "Reel" ? "#/reel" : name === "Carousel" ? "#/compose" : name === "Single image" ? "#/templates/single" : null;
-      return el(href ? "a" : "div", {
-        class: "format", href, "aria-disabled": href ? null : "true",
-      }, el("div", { class: "art" }),
-        el("div", { class: "format-label" }, name,
-          href ? el("span", { "aria-hidden": "true", text: "↗" })
-            : el("span", { class: "later", text: "Coming soon" })));
-    })),
-  ];
-}
-
-// Samples are fictional posts exported by the same renderers as finished work.
-const TEMPLATES = [
-  ...PAPERS.map(([id, name]) => ({
-    id, name, format: "single", label: "Single image",
-    description: id === "ivory" ? "Dark type on warm, textured paper." : "Warm white type on charcoal paper.",
-    samples: [[id, "I left the window open for the sound of rain."]],
-  })),
-  {
-    id: "carousel", name: "Ivory", format: "carousel", label: "Carousel",
-    description: "A title page followed by numbered slides on warm ivory paper.",
-    samples: [
-      ["carousel-0", "The quiet hour"],
-      ["carousel-1", "Before the city wakes, the bakery lights up."],
-      ["carousel-2", "A little square of gold at the end of the street."],
-    ],
-  },
-];
-
-function sampleImage([file, text]) {
-  return el("img", { src: `/static/sample-${file}.jpg`, alt: text, width: 1080, height: 1350 });
-}
-
-function templatesScreen(filter, id) {
-  const filters = [["all", "All"], ["single", "Single image"], ["carousel", "Carousel"]];
-  if (!filters.some(([key]) => key === filter)) filter = "all";
-  const matches = TEMPLATES.filter(t => filter === "all" || t.format === filter);
-  const selected = matches.find(t => t.id === id);
-  if (selected) return templateDetail(selected, filter);
-  return [
-    el("h1", { class: "prompt" }, "Choose a ", el("em", {}, "template")),
-    el("nav", { class: "chips template-filters", "aria-label": "Filter by format" },
-      filters.map(([key, label]) => el("a", {
-        class: "chip", href: `#/templates/${key}`, text: label,
-        "aria-current": key === filter ? "true" : null,
-      }))),
-    el("div", { class: "template-grid" }, matches.map(t =>
-      el("a", { class: "template-tile", href: `#/templates/${filter}/${t.id}`,
-        "aria-label": `Preview ${t.name} · ${t.label}` },
-        el("div", { class: "paper-stage", "aria-hidden": "true" }, sampleImage(t.samples[0])),
-        el("div", { class: "row" }, el("strong", { text: t.name }), el("span", { text: "↗" })),
-        el("span", { class: "small", text: t.label })))),
-  ];
-}
-
-function templateDetail(template, filter) {
-  const { name, label, samples, format, id } = template;
-  const track = el("div", { class: "sample-track" }, samples.map(sampleImage));
-  const counter = el("span", { role: "status" });
-  const index = () => Math.round(track.scrollLeft / track.clientWidth) || 0;
-  const arrow = (step, text, title) => el("button", {
-    class: "icon-btn", type: "button", text, "aria-label": title,
-    onclick: () => { track.scrollLeft = (index() + step) * track.clientWidth; },
-  });
-  const prev = arrow(-1, "←", "Previous slide");
-  const next = arrow(1, "→", "Next slide");
-  function update() {
-    const i = index();
-    counter.textContent = `${i + 1} / ${samples.length}`;
-    prev.disabled = i === 0;
-    next.disabled = i === samples.length - 1;
-  }
-  track.addEventListener("scroll", update);
-  update();
-  const use = el("a", {
-    class: "btn use-template", text: "Use template →",
-    href: format === "single" ? "#/card" : "#/compose",
-    onclick: () => {
-      if (format === "single") {
-        sessionStorage.setItem(CARD_DRAFT, JSON.stringify({ ...readDraft(CARD_DRAFT), template: id }));
-      }
-    },
-  });
-  return [
-    el("a", { class: "back", href: `#/templates/${filter}`, text: "← Templates" }),
-    el("section", { class: "template-detail" },
-      el("div", { class: "sample-stage" }, track,
-        samples.length > 1 && el("div", { class: "sample-controls" }, prev, counter, next)),
-      el("div", { class: "template-info" },
-        el("span", { class: "small", text: `${label} · 4:5` }),
-        el("h1", { class: "prompt", text: name }),
-        el("p", { text: template.description }), use)),
-  ];
-}
-
-
 function projectCard(project) {
   const saved = !!project.id;
   const id = saved ? project.id : project.slug;
   const cover = saved ? project.cover : project.slides[0];
-  const count = saved ? project.slides : project.slides.length;
   const busy = ["queued", "running"].includes(project.state);
-  const state = saved ? (project.posted ? "Posted" : "Approved")
-    : project.state === "ready" ? "In review"
-    : (busy && busyLabel(project)) || STATE_TEXT[project.state] || project.state;
+  const state = saved ? (project.posted ? "Posted" : "Ready to post")
+    : busy ? "Working, " + percent(project) + "%"
+    : ["error", "needs run"].includes(project.state) ? "Something went wrong"
+    : project.state === "approved" ? "Approved" : "Look it over";
+  const kind = project.from ? "Clip" : project.recording ? "Recording"
+    : project.content_type === CLIP ? "Video" : project.content_type === SCENE ? "Reel with moving pictures"
+    : project.content_type === REEL ? "Text reel" : isCard(project) ? "Quote card" : "Slides";
   const preview = el("div", { class: isReel(project) ? "preview reel-cover" : "preview" },
     el("span", { "aria-hidden": "true", text: project.title }));
   if (cover) {
@@ -397,28 +300,127 @@ function projectCard(project) {
     preview,
     el("div", { class: "details" },
       el("strong", { text: project.title }),
-      el("span", { class: "small", text: isReel(project) ? "Reel" : isCard(project) ? "Quote card" : count ? `Carousel · ${count} slide${count === 1 ? "" : "s"}` : "Carousel" }),
+      el("span", { class: "small", text: kind }),
       el("span", { class: saved ? "status saved" : "status", text: state }),
       busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
 
-async function homeScreen(refresh, all = false) {
+// Seconds: a draft says when it last changed, a vault item when it was approved.
+const madeAt = item => item.changed || Date.parse(item.approved_at) / 1000 || 0;
+
+async function libraryScreen(refresh) {
   const [jobs, items] = await Promise.all([api("/api/jobs"), api("/api/vault")]);
-  changed(all ? "projects" : "home", [jobs, items], refresh);
-  const projects = [...jobs.filter(j => j.state !== "approved"), ...items]
-    .sort((a, b) => b.number - a.number);
-  return [
-    ...(all ? [] : formatChooser()),
-    el("section", { class: all ? "library" : "recent" },
-      el("div", { class: "row" },
-        el(all ? "h1" : "h2", { text: all ? "Projects" : "Recent projects" }),
-        el("a", { href: all ? "#/vault" : "#/projects", text: all ? "Open Vault →" : "View all →" })),
-      projects.length
-        ? el("div", { class: "projects" }, (all ? projects : projects.slice(0, 4)).map(projectCard))
-        : el("div", { class: "start" },
-            el("p", { text: "Your projects will appear here." }),
-            el("a", { href: "#/compose", text: "Start a carousel →" }))),
+  changed("library", [jobs, items], refresh);
+  const sources = new Map(jobs.map(job => [job.slug, job]));
+  const saved = new Set(items.map(item => item.source_job));
+  const entries = jobs.filter(job => job.state !== "approved" || !saved.has(job.slug))
+    .concat(items.map(item => ({ ...item, from: sources.get(item.source_job)?.from })))
+    .sort((a, b) => madeAt(b) - madeAt(a));
+  // Insertion order follows the newest member, even if the recording is older.
+  const groups = new Map();
+  for (const entry of entries) {
+    const key = entry.from || (entry.id && !sources.has(entry.source_job) ? entry : entry.source_job || entry.slug);
+    if (!groups.has(key)) groups.set(key, { key, parents: [], clips: [] });
+    const group = groups.get(key);
+    if (entry.from) group.clips.push(entry);
+    else group.parents.push(entry);
+  }
+  const filters = [
+    ["All", () => true, "Your posts will appear here."],
+    ["To check", post => !post.id && post.state !== "approved", "You're all caught up."],
+    ["Ready to post", post => post.id && !post.posted, "Your approved posts will appear here until you mark them posted."],
+    ["Posted", post => post.id && post.posted, "Posts you mark as posted will appear here."],
   ];
+  const list = el("div", { class: "projects" });
+  const controls = el("div", { class: "chips", role: "group", "aria-label": "Filter library" });
+  function show([label, matches, empty]) {
+    libraryFilter = label;
+    sessionStorage.setItem("libraryFilter", label);
+    for (const button of controls.children) {
+      const selected = button.dataset.label === label;
+      button.classList.toggle("on", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    }
+    list.replaceChildren();
+    for (const { key, parents, clips } of groups.values()) {
+      const visible = clips.filter(matches);
+      const rows = parents.filter(matches).map(post => projectCard({ ...post, recording: post.recording || !!clips.length }));
+      if (!visible.length) {
+        list.append(...rows);
+        continue;
+      }
+      const name = sources.get(key)?.title || parents[0]?.title || key;
+      const count = visible.length + (visible.length === 1 ? " clip" : " clips");
+      const children = el("div", { class: "projects children" }, visible.map(projectCard));
+      const caption = rows.length ? count : count + " from " + name;
+      let heading = el("strong", { class: "small", text: caption });
+      if (visible.length > 3) {
+        children.hidden = !expanded.has(key);
+        heading = el("button", { class: "back", "data-group": key, onclick: () => {
+          children.hidden = !children.hidden;
+          if (children.hidden) expanded.delete(key);
+          else expanded.add(key);
+          update();
+        } });
+        function update() {
+          heading.textContent = caption + (children.hidden ? ", show clips" : ", hide clips");
+          heading.setAttribute("aria-expanded", String(!children.hidden));
+        }
+        update();
+      }
+      list.append(el("section", { class: "collection", "aria-label": name }, rows, heading, children));
+    }
+    if (!list.childElementCount) list.append(el("div", { class: "start" },
+      el("p", { text: empty }), el("a", { href: "#/home", text: "Start a post" })));
+  }
+  for (const filter of filters) {
+    const [label, matches] = filter;
+    controls.append(el("button", { class: "chip", "data-label": label,
+      text: label + " (" + entries.filter(matches).length + ")", onclick: () => show(filter) }));
+  }
+  show(filters.find(([label]) => label === libraryFilter) || filters[0]);
+  return [el("section", { class: "library" },
+    el("h1", { class: "prompt" }, "Your ", el("em", {}, "library")), controls, list)];
+}
+
+// The end of a draft's own screen, away from the buttons used every time.
+function deleteDraft(job) {
+  const done = job.state === "ready" || job.state === "approved";
+  const writing = job.content_type === CLIP ? clipWriting(job.clip)
+    : job.own_text && job.slide_texts?.length ? job.slide_texts.join("\n\n") : job.writing;
+  const problem = el("div", { role: "alert" });
+  const cancel = el("button", { class: "chip", text: "Cancel", onclick: () => dialog.close() });
+  const remove = el("button", { class: "btn", text: "Delete", onclick: async () => {
+    cancel.disabled = remove.disabled = true;
+    problem.textContent = "";
+    // The laptop cannot delete a video that this page is still reading.
+    const videos = [...view.querySelectorAll("video[src]")].map(video => [video, video.src]);
+    for (const [video] of videos) { video.removeAttribute("src"); video.load(); }
+    try {
+      await api("/api/jobs/" + enc(job.slug), { method: "DELETE" });
+    } catch (err) {
+      problem.textContent = err.message;
+      for (const [video, src] of videos) video.src = src;
+      cancel.disabled = remove.disabled = false;
+      cancel.focus();
+      return;
+    }
+    if (!dialog.isConnected) return;
+    dialog.close();
+    const draft = dirtyReview();
+    if (draft) draft.dataset.dirty = "false";
+    history.replaceState(null, "", "#/library");
+    render();
+  } });
+  const dialog = el("dialog", { class: "clip-correction", "aria-labelledby": "delete-title",
+    oncancel: e => { if (remove.disabled) e.preventDefault(); } },
+    el("div", { class: "scene-stack" },
+      el("h2", { class: "title", id: "delete-title", text: "Delete this draft?" }),
+      el("div", { text: "This deletes " + job.title + " and any unsaved edits. Anything in the vault stays." +
+        (job.content_type === CLIP && !job.from ? " Any clips you made stay too." : "") }),
+      problem, el("div", { class: "btns" }, cancel, remove)));
+  return el("footer", { class: "draft-end" }, done && useWords(writing, "back"),
+    el("button", { class: "back", text: "Delete", onclick: () => dialog.showModal() }), dialog);
 }
 
 function appearanceControls() {
@@ -452,11 +454,11 @@ function choice(label, options, value) {
 function platformName(id) { return (PLATFORMS.find(([p]) => p === id) || [id, id])[1]; }
 
 // Filled in after the screen is drawn, so writing never waits for the laptop.
-function accountField(saved, signal) {
+function accountField(saved, signal, minimum = 2) {
   const select = el("select", { class: "text", id: "account" });
   const field = el("label", { class: "field", for: "account", hidden: true }, "For", select);
   api("/api/profile", { signal }).then((profile) => {
-    if (profile.accounts.length < 2) return;
+    if (profile.accounts.length < minimum) return;
     select.append(...profile.accounts.map((a) => el("option", { value: a.id, text: `${a.name} · ${platformName(a.platform)}` })));
     select.value = profile.accounts.some(a => a.id === saved) ? saved : profile.default;
     field.hidden = false;
@@ -589,7 +591,7 @@ function compositionScreen(single, reel = false) {
   const actions = el("div", { class: "writing-actions" }, submissionError,
     el("p", { class: "muted", text: "Only spelling is corrected. You review every change." }), go);
   return [
-    el("a", { class: "back", href: single ? "#/templates/single" : "#/new", text: single ? "← Templates" : "← Create" }),
+    el("a", { class: "back", href: "#/words", text: "‹ Words" }),
     reel ? el("h1", { class: "prompt", text: "From text" }) : el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
     el("form", { class: reel ? "composition reel-compose" : "composition", onsubmit: submit }, editor, preview, actions),
   ];
@@ -1085,14 +1087,20 @@ function saveReel(id, voiced, recorded) {
 }
 
 async function jobScreen(slug, refresh, page) {
-  const editing = page === "plan";
   const job = await api(`/api/jobs/${enc(slug)}`);
   if (refresh && dirtyReview()) throw new Unchanged();
   changed(`job/${slug}`, job, refresh);
   if (!refresh || reviewPosition?.slug !== slug) reviewPosition = { slug, index: 0 };
+  const nodes = await jobContent(job, page);
+  return job.clip?.only_clips && page === "whole" ? nodes : [...nodes, deleteDraft(job)];
+}
+
+function jobContent(job, page) {
+  const { slug } = job;
+  const editing = page === "plan";
   const reel = isReel(job), unit = reel ? "screen" : "slide";
   const recording = hasClipList(job);
-  const out = header(job.title, job.from ? "#/job/" + enc(job.from) : "#/home", statusLine(STATE_TEXT[job.state] || job.state, job.account));
+  const out = header(job.title, job.from ? "#/job/" + enc(job.from) : "#/library", statusLine(STATE_TEXT[job.state] || job.state, job.account));
   if (job.from) out[0].textContent = "‹ All clips";
 
   if (job.state === "queued" || job.state === "running") {
@@ -1104,7 +1112,7 @@ async function jobScreen(slug, refresh, page) {
     if (!pushOn && !notifyProblem()) {
       out.push(el("button", { class: "btn secondary", type: "button", text: "Tell me when it’s done",
         onclick: e => act(e.currentTarget, async () => { await notifyOn(); delete lastData[`job/${slug}`]; render(true); }) }));
-    } else if (!pushOn) out.push(el("a", { class: "back", href: "#/profile", text: "Get told when it’s done →" }));
+    } else if (!pushOn) out.push(el("a", { class: "back", href: "#/settings", text: "Get told when it’s done →" }));
     return out;
   }
 
@@ -1165,7 +1173,7 @@ async function jobScreen(slug, refresh, page) {
   } else if (job.state === "needs you") {
     spelling.push(el("p", { class: "muted", text: `Answer the words above. The ${reel ? "video is" : isCard(job) ? "card is" : "slides are"} redrawn after each answer.` }));
   } else if (job.state === "approved") {
-    actions.push(el("a", { class: "btn secondary", href: "#/vault", text: "Open the vault" }));
+    actions.push(el("a", { class: "btn secondary", href: "#/library", text: "Open the library" }));
   }
   const single = isCard(job);
   const title = el("input", { "aria-label": "Post title", maxlength: 80, value: job.title });
@@ -1554,33 +1562,11 @@ async function jobScreen(slug, refresh, page) {
   return [review, bar];
 }
 
-function tile(item) {
-  const first = item.cover;
-  return el("a", { class: isReel(item) ? "tile reel-tile" : "tile", href: `#/vault/${enc(item.id)}` },
-    first ? el("img", { src: slideUrl("vault", item.id, first, item.approved_at), alt: "", loading: "lazy", decoding: "async" }) : el("div", { class: "ph" }),
-    el("span", { class: "title", text: item.title }),
-    el("span", { class: item.posted ? "good" : "small", text: isReel(item) && item.posted ? "Reel · Posted" : item.posted ? "Posted" : slideCount(item, item.slides) }));
-}
-
-async function vaultScreen() {
-  const items = await api("/api/vault");
-  const shown = items.filter((i) => vaultFilter === "all" || (vaultFilter === "posted") === !!i.posted);
-  const chip = (id, label) => el("button", {
-    class: "chip" + (vaultFilter === id ? " on" : ""), type: "button", text: label, "aria-pressed": String(vaultFilter === id),
-    onclick: () => { vaultFilter = id; render(); },
-  });
-  return [
-    ...header("Vault", null, "Everything you approved, kept on the laptop."),
-    el("div", { class: "chips" }, chip("all", "All"), chip("waiting", "Not posted"), chip("posted", "Posted")),
-    shown.length ? el("div", { class: "grid" }, shown.map(tile)) : el("p", { class: "empty", text: "Nothing here yet." }),
-  ];
-}
-
 async function itemScreen(id) {
   const item = await api(`/api/vault/${enc(id)}`);
   const label = item.number ? `ink-${String(item.number).padStart(3, "0")}` : "ink-card";
   return [
-    ...header(item.title, "#/vault", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
+    ...header(item.title, "#/library", statusLine(item.posted ? "Posted" : "Ready to post", item.account)),
     item.video === "reel.mp4"
       ? reelPlayer(`/api/vault/${enc(item.id)}/video`, slideUrl("vault", item.id, item.slide_files[0], item.approved_at))
       : slideStrip("vault", item.id, item.slide_files, item.approved_at),
@@ -1589,6 +1575,7 @@ async function itemScreen(id) {
     el("h2", { class: "label", text: "Caption" }),
     el("pre", { class: "caption", text: item.caption }),
     copyButton(item.caption),
+    useWords(item.text),
     songsList(item.songs),
     el("button", {
       class: "btn secondary", type: "button", text: item.posted ? "Mark as not posted" : "Mark as posted",
@@ -1600,13 +1587,70 @@ async function itemScreen(id) {
   ];
 }
 
-async function profileScreen() {
-  const profile = await api("/api/profile");
+// Keep writes ordered even if the author leaves Settings and comes back.
+let savingLook = Promise.resolve();
+
+async function videoDefaults() {
+  await savingLook;
+  const panel = el("section", { class: "video-defaults" },
+    el("h2", { class: "label", text: "Usual look for videos" }),
+    el("div", { class: "small", text: "Every new video starts here. You can still change each one." }));
+  const status = el("div", { class: "small", role: "status" });
+  let look, menu;
+  try {
+    [look, menu] = await Promise.all([api("/api/usual"), api("/api/clip-styles")]);
+  } catch (error) {
+    panel.append(el("div", { role: "alert", text: error.message }),
+      el("button", { class: "btn secondary", text: "Try again", onclick: () => render() }));
+    return panel;
+  }
+  const style = el("select", { id: "usual-style" },
+    el("option", { value: "", text: "Let the studio choose" }),
+    menu.styles.map(item => el("option", { value: item.id, text: item.name })));
+  const captions = el("input", { type: "checkbox", id: "usual-captions" });
+  const place = el("select", { id: "usual-place" },
+    el("option", { value: "low", text: "Low" }), el("option", { value: "high", text: "High" }));
+  const fill = el("input", { type: "checkbox", id: "usual-fill" });
+  function row(label, control, key) {
+    const toggle = control.type === "checkbox";
+    const field = toggle ? "checked" : "value";
+    control[field] = look[key] ?? "";
+    const error = el("div", { class: "warn", role: "alert", id: control.id + "-error" });
+    control.setAttribute("aria-describedby", error.id);
+    let revision = 0;
+    control.onchange = () => {
+      const current = ++revision;
+      const value = control[field] === "" ? null : control[field];
+      place.disabled = !captions.checked;
+      status.textContent = error.textContent = "";
+      savingLook = savingLook.then(async () => {
+        try {
+          await api("/api/usual", { json: { [key]: value } });
+          look[key] = value;
+          status.textContent = "Saved";
+        } catch (err) {
+          if (current === revision) control[field] = look[key] ?? "";
+          place.disabled = !captions.checked;
+          status.textContent = "";
+          error.textContent = err.message;
+        }
+      });
+    };
+    return [el("label", { for: control.id }, el("span", { text: label }), control), error];
+  }
+  panel.append(...row("Style", style, "style"), ...row("Captions", captions, "captions"),
+    ...row("Caption position", place, "place"), ...row("Follow the speaker in wide videos", fill, "fill"), status);
+  place.disabled = !captions.checked;
+  return panel;
+}
+
+async function settingsScreen() {
+  const [profile, look] = await Promise.all([api("/api/profile"), videoDefaults()]);
   return [
-    ...header("Profile", null, "Kept on your laptop. Handles never go on a slide, a caption or a song list."),
-    ...appearanceControls(),
-    ...notifyControls(),
+    ...header("Settings"),
+    look,
     el("h2", { class: "label", text: "Accounts" }),
+    el("p", { class: "muted", text: "Handles stay on your laptop and never appear in exports." }),
     profile.accounts.length
       ? el("div", { class: "types" }, profile.accounts.map((a) => el("a", { class: "type", href: `#/account/${enc(a.id)}` },
           el("span", { class: "t" },
@@ -1614,14 +1658,10 @@ async function profileScreen() {
             el("span", { class: "small", text: platformName(a.platform) + (a.handle ? ` · @${a.handle}` : "") }),
             a.id === profile.default ? el("span", { class: "good", text: "New posts go here" }) : null),
           el("span", { "aria-hidden": "true", text: "›" }))))
-      : el("p", { class: "empty", text: "No accounts yet. Add one to say where a post is meant to go." }),
+      : el("p", { class: "muted", text: "No accounts yet. Add one to say where a post is meant to go." }),
     el("a", { class: "btn" + (profile.accounts.length ? " secondary" : ""), href: "#/account", text: "Link account" }),
-    el("h2", { class: "label", text: "Music" }),
-    el("div", { class: "type off", "aria-disabled": "true" },
-      el("span", { class: "t" },
-        el("span", { class: "title", text: "Spotify taste" }),
-        el("span", { class: "small", text: "Song picks from your own listening. Needs a Spotify sign-in first." })),
-      el("span", { class: "soon", text: "Later" })),
+    ...notifyControls(),
+    ...appearanceControls(),
   ];
 }
 
@@ -1630,7 +1670,7 @@ async function accountScreen(id) {
   const account = id ? profile.accounts.find((a) => a.id === id) : { name: "", platform: "instagram", handle: "" };
   if (!account) throw new Error("That account is no longer in the studio.");
   const url = "/api/profile/accounts" + (id ? `/${enc(id)}` : "");
-  const done = (text) => { toast(text); location.hash = "#/profile"; };
+  const done = (text) => { toast(text); location.hash = "#/settings"; };
 
   const platform = choice("Platform", PLATFORMS, account.platform);
   const name = el("input", { class: "text", id: "name", maxlength: "40", autocomplete: "off", placeholder: "For example: Poetry page", value: account.name });
@@ -1653,7 +1693,7 @@ async function accountScreen(id) {
     el("label", { class: "field", for: "handle", text: "Handle" }, handle),
     el("p", { class: "muted", text: "This is a label only. The studio never signs in or posts for you." }),
     save);
-  const out = [...header(id ? "Edit account" : "Link account", "#/profile"), form];
+  const out = [...header(id ? "Edit account" : "Link account", "#/settings"), form];
   if (!id) return out;
 
   if (id !== profile.default) {
@@ -1713,6 +1753,7 @@ async function checkServer() {
 
 // ---------- router ----------
 
+function editingDraft() { return dirtyReview() || view.querySelector(".draft-end dialog[open]"); }
 function dirtyReview() { return view.querySelector('.review[data-dirty="true"]'); }
 
 window.addEventListener("beforeunload", e => {
@@ -1720,7 +1761,9 @@ window.addEventListener("beforeunload", e => {
 });
 
 async function render(keepScroll) {
-  if (keepScroll && dirtyReview()) return;
+  // An event during the first load must not cancel it and then find nothing new to draw: that left the page empty.
+  keepScroll = keepScroll && drawn === (location.hash || "#/home").slice(2);
+  if (keepScroll && editingDraft()) return;
   if (location.hash.startsWith("#/edit/")) history.replaceState(null, "", location.hash.replace("#/edit/", "#/job/"));
   const draft = dirtyReview();
   if (draft) {
@@ -1733,7 +1776,7 @@ async function render(keepScroll) {
     draft.inert = true;
   }
   clearTimeout(refreshTimer);
-  const list = view.querySelector(".clip-list");
+  const list = view.querySelector(".clip-list, .making-list");
   if (keepScroll && list && !serverOutdated && location.hash === "#/" + route) return list.refresh();
   if (!keepScroll || serverOutdated) view.querySelector(".clip-screen")?.dispose();
   route = (location.hash || "#/home").slice(2);
@@ -1743,30 +1786,33 @@ async function render(keepScroll) {
     return;
   }
   const mine = ++renderToken;
+  const activeTab = ["library", "projects", "vault", "job"].includes(name) ? "library"
+    : ["settings", "profile", "account"].includes(name) ? "settings" : "home";
   document.querySelectorAll(".tabs a").forEach((a) => {
     const tab = a.dataset.tab;
-    const on = (tab === "new" && name === "templates") || (tab === "projects" && name === "vault") || tab === name || (tab === "new" && (name === "compose" || name === "card" || name === "reel")) || (tab === "home" && name === "job") || (tab === "profile" && name === "account");
+    const on = tab === activeTab;
     a.classList.toggle("on", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  let nodes;
+  let nodes, failed = false;
   try {
     const id = arg ? decodeURIComponent(arg) : "";
-    if (name === "new") nodes = [...formatChooser(), el("a", { class: "back", href: "#/templates", text: "Browse templates →" })];
-    else if (name === "projects") nodes = await homeScreen(keepScroll, true);
-    else if (name === "templates") nodes = templatesScreen(id, route.split("/")[2]);
+    if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
+    else if (name === "words") nodes = wordsScreen();
+    else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
+    else if (name === "live") nodes = liveScreen();
     else if (name === "compose") nodes = compositionScreen(false);
-    else if (name === "reel" && id === "edit") nodes = clipUpload();
+    else if (name === "video" || (name === "reel" && id === "edit")) nodes = videoScreen();
     else if (name === "reel") nodes = id === "text" ? compositionScreen(false, true) : reelEntry(id);
     else if (name === "card") nodes = compositionScreen(true);
-    else if (name === "profile") nodes = await profileScreen();
+    else if (name === "settings" || name === "profile") nodes = await settingsScreen();
     else if (name === "account") nodes = await accountScreen(id);
     else if (name === "job" && id) nodes = await jobScreen(id, keepScroll, route.split("/")[2]);
     else if (name === "vault" && id) nodes = await itemScreen(id);
-    else if (name === "vault") nodes = await vaultScreen();
-    else nodes = await homeScreen(keepScroll);
+    else nodes = await startScreen(keepScroll);
   } catch (err) {
     if (err instanceof Unchanged) return;
+    failed = true;
     if (err instanceof NotPaired) nodes = pairScreen();
     else if (serverOutdated) nodes = outdatedScreen();
     else {
@@ -1774,27 +1820,42 @@ async function render(keepScroll) {
         el("button", { class: "btn", type: "button", text: "Try again", onclick: () => render() })];
     }
   }
-  if (mine !== renderToken || (keepScroll && dirtyReview())) {
+  if (mine !== renderToken || (keepScroll && editingDraft())) {
     nodes.forEach(node => node?.dispose?.());
     return;
   }
   view.querySelector(".review, .clip-screen")?.dispose();
   const y = window.scrollY;
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .template-detail")));
+  const focused = keepScroll && view.querySelector(".opening, .library") && view.querySelector(":focus");
+  const library = nodes[0]?.matches?.(".library");
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
-  if (keepScroll) window.scrollTo(0, y);
-  else { window.scrollTo(0, 0); view.focus({ preventScroll: true }); }
+  drawn = failed ? "" : route;
+  if (keepScroll) {
+    if (focused) {
+      const target = Array.from(view.querySelectorAll("a, button")).find(node =>
+        focused.href ? node.href === focused.href :
+        focused.dataset.label ? node.dataset.label === focused.dataset.label :
+        focused.dataset.group && node.dataset.group === focused.dataset.group);
+      (target || view.querySelector(".library .on"))?.focus({ preventScroll: true });
+    }
+    window.scrollTo(0, y);
+  }
+  else { window.scrollTo(0, library ? history.state?.libraryY || 0 : 0); view.focus({ preventScroll: true }); }
 }
-
+history.scrollRestoration = "manual";
+view.addEventListener("click", event => {
+  if (event.target.closest(".library a")) history.replaceState({ libraryY: window.scrollY }, "");
+});
 window.addEventListener("hashchange", () => render());
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") return;
   connectEvents();
   // Forms are left alone, so switching apps to copy a handle or a line never loses what was typed.
-  if (!/^(compose|card|reel|account)/.test(route)) render(true);
+  if (!/^(compose|card|reel|account|words|video|live)/.test(route)) render(true);
 });
 
 applyTheme();
 connectEvents();
 checkServer().then(() => render());
-startNotifications().then(() => { if (/^(profile|job)/.test(route)) { delete lastData[route]; render(true); } });
+startNotifications().then(() => { if (/^(profile|settings|job)/.test(route)) { delete lastData[route]; render(true); } });

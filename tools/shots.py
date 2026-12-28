@@ -3,6 +3,8 @@
     python tools/shots.py "job/{poem}" review-before
     python tools/shots.py home home --click "Expand"
 
+    python tools/shots.py live live --obs recording
+
 Saves design/<name>-<size>-<theme>.png. Uses a throwaway jobs folder, never the real one.
 """
 
@@ -60,9 +62,9 @@ FINDS = {"Here is the": "tells a story", "My neighbor never": "a funny moment", 
          "Why do we": "answers a question", "People ask me": "makes a strong point"}
 
 
-def sample_clip(root, folder, said=SAID):
+def sample_clip(root, folder, said=SAID, wide=False):
     """An uploaded video with made-up speech, so no speech model is needed."""
-    from ink import clip, jobs, moments
+    from ink import clip, frame, jobs, moments
 
     words, at = [], 1.2
     for word in said.split():
@@ -77,9 +79,57 @@ def sample_clip(root, folder, said=SAID):
         moments.find = lambda *a: ([{"start": round(b, 2), "end": round(min([x for x in starts.values() if x > b], default=seconds), 2),
                                      "why": FINDS[o]} for o, b in starts.items()], False)
     video = Path(folder) / "sample.mp4"
-    clip._ffmpeg("-f", "lavfi", "-i", f"gradients=s=540x960:c0=0x6b7f5c:c1=0xd9b28c:duration={seconds}:speed=0.02:rate=30",
+    picture = f"gradients=s=540x960:c0=0x6b7f5c:c1=0xd9b28c:duration={seconds}:speed=0.02:rate=30"
+    if wide:  # a "speaker" on the right who walks to the left at 6 seconds
+        frame.installed = lambda: True
+        frame.track = lambda base, length, size, tell: {"size": list(size), "looks": [
+            [i / 2, 0.75 if i < 12 else 0.3, False] for i in range(int(seconds * 2))]}
+        picture = (f"color=0x6b7f5c:s=1280x720:r=30:d={seconds},drawgrid=w=160:h=160:c=0x7d9070:t=4[back];"
+                   f"color=0xd9b28c:s=200x420:r=30:d={seconds}[one];[back][one]overlay=x='if(lt(t,6),860,284)':y=300")
+    clip._ffmpeg("-f", "lavfi", "-i", picture,
                  "-f", "lavfi", "-i", f"sine=220:duration={seconds}", "-shortest", "-preset", "ultrafast", video)
     return jobs.create_clip(root, video, "Tomato tips", "")
+
+
+def sample_obs(state):
+    """An OBS that is ready, recording, paused, stopped, off or locked, so the real one is never touched."""
+    from ink import live
+
+    now = {"outputActive": state in ("recording", "paused"), "outputPaused": state == "paused", "outputDuration": 754_000}
+
+    def ask(request):
+        if state in live.HELP:
+            raise live.Problem(state)
+        if request == "StartRecord":
+            now.update(outputActive=True, outputDuration=2_000)
+        if request == "StopRecord":
+            now.update(outputActive=False)
+        return now
+    live.ask = ask
+    return {"since": time.time() - 754, "marks": [95.0, 312.5, 641.0]} if state in ("recording", "paused", "stopped") else None
+
+
+def sample_videos():
+    """Made-up names in the videos folder of the laptop."""
+    from ink import recording
+
+    day = 86_400
+    recording.folder = lambda config: Path("Videos")
+    recording.videos = lambda config: [
+        {"id": name, "name": name, "bytes": size, "changed": time.time() - ago * day} for name, size, ago in (
+            ("Garden talk, full.mp4", 6_900_000_000, 0.1), ("2026-05-02 09-14-52.mkv", 2_400_000_000, 1),
+            ("Seedlings and a very long name that has to wrap somewhere.mov", 412_000_000, 9), ("beans.mp4", 38_000_000, 40))]
+
+
+def sample_vault(config, root, jobs_to_approve):
+    """Approves these, and marks the first one as posted."""
+    from ink import jobs, vault
+
+    for n, job in enumerate(jobs_to_approve):
+        jobs.approve(job, config)
+        folder = vault.add(job, config)
+        if not n:
+            vault.mark_posted(vault.vault_dir(config), folder.name)
 
 
 def sample_stock(folder):
@@ -103,15 +153,18 @@ def sample_stock(folder):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel}, {clip} and {talk} (a long one) become the sample jobs")
+    ap.add_argument("route", help="the part after #/ in the address; {poem}, {card}, {reel}, {clip}, {talk} (over 2 minutes),\n"
+                    "{wide} (a wide video) and {long} (it only gives clips) become the sample jobs")
     ap.add_argument("name")
     ap.add_argument("--click", action="append", default=[], help="press the button or link with this name first")
+    ap.add_argument("--obs", default="off", help="what OBS is doing: ready, recording, paused, stopped, off or locked")
+    ap.add_argument("--vault", action="store_true", help="approve the samples, and post one")
     a = ap.parse_args()
 
     import uvicorn
     from playwright.sync_api import sync_playwright
 
-    from ink import jobs, server
+    from ink import jobs, live, server
 
     out = REPO / "design"
     out.mkdir(exist_ok=True)
@@ -123,12 +176,25 @@ def main():
         card = jobs.create_job(root, "I leave the second cup out\nin case the day has company.", "Company", "", {},
                                content_type=jobs.SINGLE)
         reel = jobs.create_job(root, TIPS, "Three small habits", "", {}, content_type=jobs.REEL)
-        clip = sample_clip(root, tmp, TALK if "{talk}" in a.route else SAID) if re.search("{clip}|{talk}", a.route) else None
+        kind = "".join(re.findall("{(clip|talk|wide|long)}", a.route)) or ("talk" if a.route == "library" else "")
+        clip = sample_clip(root, tmp, TALK if kind in ("talk", "long") else SAID, kind == "wide") if kind else None
         if clip:
             sample_stock(tmp)
             config["pixabay_key"] = "made-up"
+        if kind == "long":
+            data = jobs.read_job(clip)
+            jobs._save(clip, {**data, "long": 2400})
         for job in filter(None, (poem, card, reel, clip)):
             jobs.run_job(job, config)
+        if kind == "talk":
+            for made in jobs.make_clips(clip, [c["part"] for c in jobs.clips(clip)[:2]], make=False):
+                jobs.run_job(made, config)
+        sample_videos()
+        session = sample_obs(a.obs)
+        if session:
+            live._save(root, session)
+        if a.vault:
+            sample_vault(config, root, (card, reel))
 
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -138,7 +204,7 @@ def main():
         while not web.started:
             time.sleep(0.05)
         base = f"http://127.0.0.1:{port}"
-        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, clip=clip and clip.name, talk=clip and clip.name)
+        route = a.route.format(poem=poem.name, card=card.name, reel=reel.name, **dict.fromkeys(("clip", "talk", "wide", "long"), clip and clip.name))
         with sync_playwright() as p:
             browser = p.chromium.launch()
             for size, (w, h) in SIZES.items():
@@ -150,6 +216,7 @@ def main():
                     page.on("pageerror", lambda e: print("PAGE ERROR", e))
                     page.on("console", lambda m: m.type == "error" and print("CONSOLE", m.text))
                     page.goto(f"{base}/#/{route}")
+                    page.wait_for_function("document.getElementById('view').childElementCount > 0")
                     page.wait_for_timeout(900)
                     for label in a.click:
                         page.get_by_role("button", name=label).or_(page.get_by_role("link", name=label)).first.click()
