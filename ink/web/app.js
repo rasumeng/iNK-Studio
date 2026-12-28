@@ -1670,24 +1670,27 @@ async function videoDefaults() {
 
 async function settingsScreen() {
   const [profile, look, posting] = await Promise.all([api("/api/profile"), videoDefaults(), bufferSettings()]);
-  return [
-    ...header("Settings"),
-    ...posting,
-    look,
-    el("h2", { class: "label", text: "Accounts" }),
-    el("p", { class: "muted", text: "Handles stay on your laptop and never appear in exports." }),
-    profile.accounts.length
-      ? el("div", { class: "types" }, profile.accounts.map((a) => el("a", { class: "type", href: `#/account/${enc(a.id)}` },
-          el("span", { class: "t" },
-            el("span", { class: "title", text: a.name }),
-            el("span", { class: "small", text: platformName(a.platform) + (a.handle ? ` · @${a.handle}` : "") }),
-            a.id === profile.default ? el("span", { class: "good", text: "New posts go here" }) : null),
-          el("span", { "aria-hidden": "true", text: "›" }))))
-      : el("p", { class: "muted", text: "No accounts yet. Add one to say where a post is meant to go." }),
-    el("a", { class: "btn" + (profile.accounts.length ? " secondary" : ""), href: "#/account", text: "Link account" }),
-    ...notifyControls(),
-    ...appearanceControls(),
-  ];
+  return [el("section", { class: "preferences" },
+    el("div", { class: "v-head" }, el("h1", {}, "Studio ", el("em", {}, "settings"))),
+    el("div", { class: "preferences-grid" },
+      el("div", { class: "preference-stack" },
+        el("section", { class: "preference" }, ...posting),
+        look),
+      el("div", { class: "preference-stack" },
+        el("section", { class: "preference" },
+          el("h2", { class: "label", text: "Accounts" }),
+          el("p", { class: "muted", text: "Handles stay on your laptop and never appear in exports." }),
+          profile.accounts.length
+            ? el("div", { class: "types" }, profile.accounts.map((a) => el("a", { class: "type", href: `#/account/${enc(a.id)}` },
+                el("span", { class: "t" },
+                  el("span", { class: "title", text: a.name }),
+                  el("span", { class: "small", text: platformName(a.platform) + (a.handle ? ` · @${a.handle}` : "") }),
+                  a.id === profile.default ? el("span", { class: "good", text: "New posts go here" }) : null),
+                el("span", { "aria-hidden": "true", text: "›" }))))
+            : el("p", { class: "muted", text: "No accounts yet. Add one to say where a post is meant to go." }),
+          el("a", { class: "btn" + (profile.accounts.length ? " secondary" : ""), href: "#/account", text: "Link account" })),
+        el("section", { class: "preference" }, ...notifyControls()),
+        el("section", { class: "preference" }, ...appearanceControls()))))];
 }
 
 async function accountScreen(id) {
@@ -1719,7 +1722,8 @@ async function accountScreen(id) {
     el("p", { class: "muted", text: "This is a label only. Posting goes through the accounts you connect in Buffer." }),
     save);
   const out = [...header(id ? "Edit account" : "Link account", "#/settings"), form];
-  if (!id) return out;
+  const page = () => [el("section", { class: "account-page" }, out)];
+  if (!id) return page();
 
   if (id !== profile.default) {
     out.push(el("button", {
@@ -1744,7 +1748,7 @@ async function accountScreen(id) {
       act(btn, async () => { await api(url, { method: "DELETE" }); done("Removed"); });
     },
   }));
-  return out;
+  return page();
 }
 
 function pairScreen() {
@@ -1825,7 +1829,7 @@ async function render(keepScroll) {
   try {
     const id = arg ? decodeURIComponent(arg) : "";
     if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
-    else if (name === "post") nodes = await postScreen();
+    else if (name === "post") nodes = await postScreen(id);
     else if (name === "upload") nodes = uploadScreen();
     else if (name === "words") nodes = wordsScreen();
     else if (name === "making") nodes = await makingScreen(route.split("/").slice(1).map(decodeURIComponent));
@@ -1857,7 +1861,7 @@ async function render(keepScroll) {
   const y = window.scrollY;
   const focused = keepScroll && view.querySelector(".opening, .overview, .library") && view.querySelector(":focus");
   const library = nodes[0]?.matches?.(".library");
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .vault-page, .batch-heading, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .publish, .preferences, .account-page, .library, .vault-page, .batch-heading, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   drawn = failed ? "" : route;
   if (keepScroll) {

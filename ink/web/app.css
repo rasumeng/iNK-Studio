@@ -1104,3 +1104,83 @@ main:has(.clip-upload, .live-panel) > h1, main:has(.scene-grid) > h1, main:has(.
   .create-grid { grid-template-columns: 1fr; }
   .create-gallery .v-head h1 { font-size: 40px; }
 }
+
+/* Publish and studio settings */
+.publish, .preferences, .account-page {
+  font: 15px/1.45 "Segoe UI", sans-serif;
+  overflow-wrap: anywhere;
+}
+:is(.publish, .preferences, .account-page) :focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.publish em, .preferences em { color: var(--accent); }
+.publish .v-head .btn { width: auto; font-size: 15px; min-height: 44px; padding: 0 16px; }
+.publish-body, .preferences-grid, .preference-stack, .waiting, .send-panel, .preference, .account-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-content: start;
+}
+.publish-body, .preferences-grid { gap: 24px 32px; align-items: start; }
+.preference-stack { gap: 20px; }
+.publish h2, .preferences h2 {
+  color: var(--ink);
+  font: 500 28px/1.15 var(--serif);
+  letter-spacing: -.035em;
+  margin: 0;
+  text-transform: none;
+}
+.publish h2 em { color: inherit; font: italic 500 1em var(--display); }
+.waiting h2, .history h2 { font-size: 34px; }
+.publish-row {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  min-height: 76px;
+  padding: 12px;
+  text-decoration: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.publish-row:hover, .publish-row[aria-current] { border-color: var(--accent); }
+.publish-row[aria-current] { background: var(--accent-bg); }
+.publish-row img { width: 58px; height: 73px; border-radius: 6px; object-fit: cover; }
+.publish-row > :last-child { margin-left: auto; }
+.publish-row strong { font-weight: 550; }
+.publish-row .good { color: var(--good); font-size: 13px; }
+.publish-row .good::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 7px; }
+.send-panel, .preference, .preferences .video-defaults, .account-page form {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: clamp(16px, 2vw, 24px);
+}
+.send-panel > a:first-of-type { justify-self: start; color: var(--accent); min-height: 44px; display: grid; align-items: center; }
+.send-panel .btn:not(.secondary), .account-page .btn:not(.secondary) { background: var(--accent); color: var(--bg); }
+.publish p, .preferences p { margin: 0; font-size: 14px; }
+.history { margin-top: 34px; }
+.history h2 { margin-bottom: 18px; }
+.history .publish-row { border: 0; border-top: 1px solid var(--line); background: transparent; border-radius: 0; padding: 14px 0; }
+.history a:hover strong { color: var(--accent); }
+.delivery { color: var(--muted); font-size: 14px; text-align: right; }
+.preferences .btn, .publish .btn, .account-page .btn { min-height: 44px; }
+.preferences [data-mode][aria-pressed=true] { background: var(--accent-bg); color: var(--accent); border-color: var(--accent); }
+.preferences .video-defaults label { min-height: 44px; }
+.account-page { max-width: 720px; margin-inline: auto; width: 100%; }
+.account-page h1 { font: 500 46px/1.08 var(--serif); letter-spacing: -.04em; margin: 0; }
+@media (min-width: 720px) {
+  main.wide:has(.publish, .preferences, .account-page) { margin-top: 0; padding: 38px 12px; }
+}
+@media (min-width: 1000px) {
+  .publish-body { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+  .preferences-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 719px) {
+  .publish .v-head h1 { font-size: 36px; width: auto; }
+  .publish .v-head .btn { padding-inline: 10px; font-size: 14px; }
+  .history .publish-row { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; }
+  .history img { grid-row: span 2; }
+  .history .delivery { grid-column: 2; margin: 0; text-align: left; }
+}
