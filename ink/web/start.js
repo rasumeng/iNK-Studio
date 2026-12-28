@@ -12,7 +12,7 @@ async function startScreen(refresh) {
     el("section", { class: "opening" },
       el("h1", { class: "prompt" }, "What do ", el("span", {}, "you ", el("em", {}, "have?"))),
       el("nav", { class: "entries", "aria-label": "Start with" },
-        entry("video", "A video", "Upload a recording to edit or cut into clips"),
+        entry("video", "A video", "Edit a recording or cut it into clips"),
         entry("words", "Words", "Turn one text into slides, a card or reels"),
         entry("live", "Something live", "Mark moments as you record in OBS"))),
     el("section", { class: "recent" },
