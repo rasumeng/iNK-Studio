@@ -14,7 +14,7 @@ from ink import card, clip, editor, extras, frame, helper, llm, look, moments, p
 PKG = Path(__file__).resolve().parent
 ROOT = PKG.parent
 DEFAULTS = {"signature": "", "signature_image": "", "model": "", "jobs_dir": "", "vault_dir": "", "pixabay_key": "",
-            "videos_dir": "", "video_dirs": None, "claude_key": "", "openai_key": "", "editor_model": "",
+            "videos_dir": "", "video_dirs": None, "claude_key": "", "openai_key": "", "editor_model": "", "codex_model": "",
             "buffer_key": ""}
 STAGES = ["analysis", "storyboard", "slides", "caption", "songs"]
 SCENE_STAGES = ["analysis", "storyboard", "plan", "voice", "caption", "songs", "slides"]  # the video is drawn last

@@ -15,12 +15,17 @@ from pathlib import Path
 NAMES = {"claude": "Claude", "codex": "Codex"}
 KEYS = {"claude": ("claude_key", "ANTHROPIC_API_KEY"), "codex": ("openai_key", "CODEX_API_KEY")}
 # With a + the first model writes the creative direction and the second one makes it (see ink/editor.py).
-# What the author may choose from, and what the page says about each. Codex uses the program's own choice.
+# What the author may choose from, and what the page says about each.
 MODELS = {"claude": [
-    {"id": "claude-sonnet-5-6", "name": "Sonnet", "about": "Simpler ideas, for about a third of what Opus uses."},
+    {"id": "claude-sonnet-5-6", "name": "Sonnet", "about": "Clean and simple, for about a third of what Opus uses."},
     {"id": "claude-opus-5-6+claude-sonnet-5-6", "name": "Both", "about": "Opus thinks of the ideas and Sonnet draws them, for a bit over half of what Opus uses."},
-    {"id": "claude-opus-5-6", "name": "Opus", "about": "The cleanest result. Uses the most of your plan."}], "codex": []}
-USUAL = {"claude": "claude-opus-5-6+claude-sonnet-5-6", "codex": ""}
+    {"id": "claude-opus-5-6", "name": "Opus", "about": "The cleanest result. Uses the most of your plan."}],
+    "codex": [  # the names Codex itself lists (`codex debug models`, version 0.180)
+    {"id": "gpt-6-luna", "name": "Luna", "about": "OpenAI's fastest and cheapest. Expect simpler edits."},
+    {"id": "gpt-6.2-sol", "name": "Sol", "about": "OpenAI's everyday model, and the usual one here."},
+    {"id": "gpt-6.3-astra", "name": "Astra", "about": "OpenAI's most capable. Uses more of your plan, if your plan has it."}]}
+USUAL = {"claude": "claude-sonnet-5-6", "codex": "gpt-6.2-sol"}
+OWN = {"claude": "editor_model", "codex": "codex_model"}  # config.json may name another model
 PATIENCE = 1500  # seconds for one answer
 
 
@@ -35,8 +40,9 @@ def _program(who):
 
 
 def models(who, config):
-    """(the models to choose from, the one to start with). editor_model in config.json may name any other."""
-    own, listed = (config.get("editor_model") if who == "claude" else "") or "", MODELS[who]
+    """(the models to choose from, the one to start with). config.json may name any other: editor_model for Claude,
+    codex_model for Codex."""
+    own, listed = config.get(OWN[who]) or "", MODELS[who]
     if own and own not in [m["id"] for m in listed]:
         listed = [*listed, {"id": own, "name": own, "about": "The model named in config.json."}]
     return listed, own or USUAL[who]
@@ -120,7 +126,7 @@ def _codex(program, model, prompt, pictures, folder):
     # -i takes several values, so another flag has to come between the pictures and the "-" for the prompt.
     return [program, "exec", *images, "--json", "--ignore-user-config", "--skip-git-repo-check", "--ephemeral",
             "-C", str(folder), "-s", "read-only", "-c", "approval_policy=never", "--disable", "shell_tool",
-            *(["-m", model] if model else []), "-"], prompt
+            "-c", "model_reasoning_effort=medium", "-m", model, "-"], prompt
 
 
 def _read_codex(events):

@@ -57,6 +57,7 @@ want. It cuts, picks a look and draws moving graphics for what you say, checks s
 changes in plain words. It uses the Claude Code or Codex program on your laptop, with the account you signed in to there. The
 words you say and some still pictures are sent; the video and its sound stay on your laptop. `ink editor` shows what is
 installed, and `ink editor --key claude` saves an API key if you would rather pay by use.
+With Codex, which signs in with your ChatGPT plan (`codex login`), you choose Luna, Sol (the usual one) or Astra.
 With Claude you also choose the model. Both is the usual one: Opus thinks of the ideas and Sonnet draws them, for a bit over half of
 what Opus alone uses. Opus alone gives the cleanest result, and Sonnet alone uses the least.
 
