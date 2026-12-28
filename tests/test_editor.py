@@ -135,6 +135,20 @@ def test_the_studio_notices_what_is_wrong_with_a_graphic():
     assert any("nothing is not defined" in w for w in paint.inspect(data, None, [(0, at + 0.6)])[1])
 
 
+def test_a_graphic_that_opens_the_video_is_there_from_the_first_frame():
+    from playwright.sync_api import sync_playwright
+    moved = []
+    with sync_playwright() as p:
+        browser = paint._launch(p)
+        for first, last in ((0, 4), (7, 9)):
+            data, at = page_film(**{"from": first, "to": last})
+            page = paint.Page(browser, data, lambda n: None)
+            page.frame(round(at * 30) + 1, False)
+            moved.append(page.run("arts[0].host.style.transform"))
+        browser.close()
+    assert moved[0] == "" and moved[1].startswith("translateY(-")  # a later one comes down with the speaker
+
+
 def test_the_same_moment_always_looks_the_same():
     moving = {"html": "<p>deep</p><b></b>", "css": "p{animation:a 1s both var(--w8)}@keyframes a{from{opacity:0}}b{position:absolute;"
               "width:200px;height:200px;background:red}", "js": "function draw(t) { root.querySelector('b').style.left = Math.random() * 500 + 'px' }"}

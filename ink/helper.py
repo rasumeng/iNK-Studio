@@ -104,7 +104,8 @@ def _codex(program, model, prompt, pictures, folder):
         images += ["-i", str(folder / f"{i + 1}.jpg")]
     # -i takes several values, so another flag has to come between the pictures and the "-" for the prompt.
     return [program, "exec", *images, "--json", "--ignore-user-config", "--skip-git-repo-check", "--ephemeral",
-            "-C", str(folder), "-s", "read-only", "--disable", "shell_tool", *(["-m", model] if model else []), "-"], prompt
+            "-C", str(folder), "-s", "read-only", "-c", "approval_policy=never", "--disable", "shell_tool",
+            *(["-m", model] if model else []), "-"], prompt
 
 
 def _read_codex(events):

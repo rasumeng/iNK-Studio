@@ -119,9 +119,9 @@
     const on = t >= shot.start - 1e-6 && t < shot.end - 1e-6;
     host.style.visibility = on ? "visible" : "hidden";
     if (!on) return;
-    // The top half comes down together with the speaker, as one move.
+    // The top half comes down together with the speaker, as one move. A video that opens with it starts with it in place.
     const was = film.spans[film.spans.findIndex((s) => s.start === shot.start) - 1]?.layout;
-    host.style.transform = shot.layout === "split" && was !== "split" ? `translateY(${(inOut(at / MOVE) - 1) * 1060}px)` : "";
+    host.style.transform = shot.layout === "split" && was && was !== "split" ? `translateY(${(inOut(at / MOVE) - 1) * 1060}px)` : "";
     host.style.opacity = shot.end >= film.seconds - 0.05 ? 1 : clamp((shot.end - t) / 0.18);
     try {
       for (const a of root.getAnimations()) moving.add(a);

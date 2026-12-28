@@ -183,6 +183,8 @@ def _shots(shots, words, parts, seconds):
             continue
         after = next((t for t in times[shot["to"] + 1:] if t is not None), None)
         start = max(0, min(said.values()) - LEAD)
+        if not out and start < 0.5:  # a graphic on the first words opens the video, without a blink of something else
+            start = 0
         end = min(seconds, max(said.values()) + 1.5, seconds if after is None else after - LEAD)
         if out:
             start = max(start, out[-1]["end"])
@@ -355,6 +357,7 @@ def review(job, heard, choices, plan, view, long):
             moments.append((i, shot["start"] + long_ * share))
             labels.append(f"graphic {shot['n']}, {long_ * share:.1f} s in")
     gaps = [0, *(s["end"] for s in plan["shots"])]
+    moments.append((None, 0))  # what somebody who is scrolling sees first
     moments += [(None, min(plan["seconds"], g + 0.7)) for g in gaps[:4]]
     labels += [f"{at:.1f} s of the video" for _, at in moments[len(labels):]]
     with tempfile.TemporaryDirectory() as tmp:
