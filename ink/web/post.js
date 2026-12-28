@@ -26,10 +26,10 @@ function byHand() {
     el("a", { href: "https://www.instagram.com/", target: "_blank", rel: "noreferrer", text: "Instagram" }), ".");
 }
 
-async function postControls(item) {
-  const [state, all] = await Promise.all([api("/api/buffer"), api("/api/sends")]);
+async function postControls(item, history) {
+  const [state, all] = await Promise.all([api("/api/buffer"), history || api("/api/sends")]);
   const sent = all[item.id] || [];
-  const out = [el("h2", { class: "label", text: "Post" })];
+  const out = history ? [] : [el("h2", { class: "label", text: "Post" })];
   if (sent.length) out.push(el("div", { class: "card" }, sent.map(s => el("div", { class: "small", text: sendLine(s) }))));
   if (!state.key) {
     out.push(el("a", { class: "btn secondary", href: "#/settings", text: "Connect Buffer to post from here" }), byHand());
@@ -74,27 +74,61 @@ async function postControls(item) {
   return out;
 }
 
-async function postScreen() {
+async function postScreen(selected) {
   const [items, all] = await Promise.all([api("/api/vault"), api("/api/sends")]);
-  const row = (item, lines) => el("a", { class: "type", href: `#/vault/${enc(item.id)}` },
-    el("span", { class: "t" }, el("span", { class: "title", text: item.title }),
-      lines.map(text => el("span", { class: "small", text }))),
-    el("span", { "aria-hidden": "true", text: "›" }));
-  const waiting = items.filter(i => !i.posted && !all[i.id]);
-  const sent = items.filter(i => all[i.id]);
-  return [
-    ...header("Post"),
-    el("h2", { class: "label", text: "Ready to post" }),
-    waiting.length ? el("div", { class: "types" }, waiting.map(i => row(i, [])))
-      : el("p", { class: "muted", text: "Approve a post and it shows up here." }),
-    sent.length ? el("h2", { class: "label", text: "Scheduled and sent" }) : null,
-    sent.length ? el("div", { class: "types" }, sent.map(i => row(i, all[i.id].map(sendLine)))) : null,
-  ];
+  const waiting = items.filter(i => !i.posted && !all[i.id]?.length);
+  const sent = items.filter(i => all[i.id]?.length);
+  const current = waiting.find(i => i.id === selected) || waiting[0];
+  function row(item, history = false) {
+    const active = current === item;
+    const label = isCard(item) ? "Quote card" : isReel(item) ? "Reel" : "Carousel";
+    return el("a", { class: "publish-row", href: "#/" + (history ? "vault/" : "post/") + enc(item.id),
+      "aria-current": active ? "true" : null },
+      item.cover && el("img", { alt: "", loading: "lazy",
+        src: slideUrl("vault", item.id, item.cover, item.approved_at), onerror: e => e.target.remove() }),
+      el("div", {}, el("strong", { text: item.title }),
+        !history && el("div", { class: "small", text: label }),
+        !history && el("div", { class: "good", text: "Ready to post" })),
+      history ? el("div", { class: "delivery" }, all[item.id].map(send =>
+        el("div", { text: sendLine(send) })))
+        : el("span", { "aria-hidden": "true", text: active ? "\u2713" : "\u203a" }));
+  }
+  const panel = el("section", { class: "send-panel" });
+  if (current) {
+    panel.append(el("h2", {}, "Send ", current.title),
+      el("a", { href: "#/vault/" + enc(current.id) }, "Review post"));
+    try {
+      const item = await api("/api/vault/" + enc(current.id));
+      panel.append(...await postControls(item, all));
+    } catch (error) {
+      if (error instanceof NotPaired) throw error;
+      panel.append(el("p", { role: "alert", text: error.message }), byHand());
+    }
+  } else {
+    const state = await api("/api/buffer");
+    panel.append(el("h2", {}, "Posting accounts"),
+      state.key && state.channels.map(channel => el("div", {
+        text: [SERVICE[channel.service] || channel.service, channel.name, channel.ready ? "Connected" : "Reconnect"].join(" - "),
+      })),
+      el("p", { class: "muted", text: state.error || (!state.key ? "Buffer is not connected."
+        : !state.channels.length ? "Connect TikTok or Instagram on buffer.com." : "") }),
+      el("a", { href: "#/settings" }, "Manage Buffer connections"), byHand());
+  }
+  return [el("section", { class: "publish" },
+    el("div", { class: "v-head" }, el("h1", {}, "Publish ", el("em", {}, "posts")),
+      el("a", { class: "btn secondary", href: "#/settings" }, "Connections")),
+    el("div", { class: "publish-body" },
+      el("section", { class: "waiting" }, el("h2", {}, "Ready to ", el("em", {}, "post")),
+        waiting.length ? waiting.map(item => row(item)) :
+          el("p", { class: "muted" }, "Approve a post and it shows up here. ", el("a", { href: "#/library" }, "Open Library"))),
+      panel),
+    !!sent.length && el("section", { class: "history" },
+      el("h2", {}, "Scheduled & ", el("em", {}, "sent")), sent.map(item => row(item, true))))];
 }
 
 async function bufferSettings() {
   const state = await api("/api/buffer");
-  const key = el("input", { class: "text", id: "buffer-key", type: "password", autocomplete: "off", spellcheck: "false",
+  const key = el("input", { class: "text", id: "buffer-key", "aria-label": "Buffer API key", type: "password", autocomplete: "off", spellcheck: "false",
     placeholder: state.key ? "Saved. Paste a new one to replace it" : "Paste your Buffer API key" });
   const save = el("button", { class: "btn secondary", type: "submit", text: "Save key" });
   const store = value => act(save, async () => {
@@ -103,7 +137,7 @@ async function bufferSettings() {
     render(true);
   });
   return [
-    el("h2", { class: "label", text: "Posting through Buffer" }),
+    el("h2", { class: "label", text: "Connections" }),
     state.error ? el("p", { class: "warn", text: state.error }) : null,
     state.channels.length ? el("div", { class: "card" }, state.channels.map(c =>
       el("div", { class: "small", text: `${SERVICE[c.service]} · ${c.name}${c.ready ? "" : " (reconnect on buffer.com)"}` }))) : null,

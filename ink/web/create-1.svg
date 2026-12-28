@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice">
+<rect x="0" y="0" width="640" height="360" fill="#9daee5">
+</rect>
+<g transform="translate(320 180) rotate(-6) scale(1)">
+<rect x="-137" y="-137" width="274" height="274" fill="#253fba">
+</rect>
+<g transform="translate(-320 -180) rotate(0) scale(1)">
+<text x="320" y="158" fill="#ffefc9" text-anchor="middle" font-family="Georgia, serif" font-size="80" font-style="italic">“</text>
+<text x="320" y="185" fill="#ffefc9" text-anchor="middle" font-family="Georgia, serif" font-size="36" font-style="italic">Leave room</text>
+<text x="320" y="222" fill="#ffefc9" text-anchor="middle" font-family="Georgia, serif" font-size="36" font-style="italic">for the tide.</text>
+</g>
+</g>
+</svg>
