@@ -309,14 +309,20 @@ def work(job, heard, choices, view, long, asked, config, before=None, tell=lambd
     job, who = Path(job), asked["who"]
     spent = {"input": 0, "output": 0, "dollars": 0}
 
+    director, _, maker = (asked.get("model") or helper.models(who, config)[1]).rpartition("+")
+
+    def answer_of(text, pictures, model):
+        answer, used = helper.ask(who, text, pictures, config, model)
+        for k in ("input", "output"):
+            spent[k] += used.get(k) or 0
+        spent["dollars"] = None if used.get("dollars") is None or spent["dollars"] is None else spent["dollars"] + used["dollars"]
+        return answer
+
     def ask(text, pictures):
         """One answer as a checked plan. A mistake in it goes back once with what was wrong."""
         nonlocal latest
         for attempt in (0, 1):
-            answer, used = helper.ask(who, text, pictures, config, asked.get("model", ""))
-            for k in ("input", "output"):
-                spent[k] += used.get(k) or 0
-            spent["dollars"] = None if used.get("dollars") is None or spent["dollars"] is None else spent["dollars"] + used["dollars"]
+            answer = answer_of(text, pictures, maker)
             try:
                 return clean(read_answer(answer), heard, latest)
             except ValueError as e:
@@ -331,6 +337,10 @@ def work(job, heard, choices, view, long, asked, config, before=None, tell=lambd
     base = _brief(heard, choices, asked["asks"], face, height)
     first = stills(job, heard, choices, view, long)
     changing = f"\n\n# Your plan so far\n{json.dumps(before, ensure_ascii=False)}\n\n{AGAIN}" if before else ""
+    if director:
+        idea = answer_of(f"{base}{changing}\n\n{DIRECT}", first, director).strip()[:12_000]
+        base += f"\n\n# The creative direction\n{idea}\n\n{FOLLOW}"
+        tell(0.2)
     latest = ask(base + changing, first)
     tell(0.45)
     unsaid = []
@@ -487,6 +497,21 @@ and var(--body). Time starts at 0 when the shot starts.
   work out everything from t alone, since frames are drawn in any order. at(12) is the moment of word 12, seconds the
   length of the shot, and lib has clamp, lerp(a,b,u), out(u), inOut(u), back(u), part(t, from, seconds) and random(i).
   Timers, transitions and requestAnimationFrame do nothing."""
+
+DIRECT = """For this step you are the creative director, and a colleague writes the code. So leave out the JSON and all code, and
+answer in plain text of at most 900 words. Write:
+- the one idea of the video, and the recurring picture that carries it
+- the look: the four colours, the two fonts, the style of drawing
+- the passages to drop, by word numbers, and why
+- each graphic, by its first and last word number and its layout: what exactly is drawn, where, how large, what moves or
+  changes on which word number, and how it ends. Be so exact that somebody who has never seen it draws it as you see it.
+Look for pictures that turn while the sentence turns: something that fills up, tips over, is crossed out, goes dark, or
+becomes the next thing. Leave out every idea that would only show the words. When a plan is already there, write only what
+has to change for the new request, and say that the rest stays."""
+
+FOLLOW = """This direction is from the creative director. Make it exactly: every picture, every change and the word it happens on, with
+the care of a motion designer. Do not swap a drawing for a box of text because it is simpler. Where the direction breaks a
+rule above, follow the rule. In your later corrections, compare the stills with this direction."""
 
 AGAIN = """The author has seen the video made from this plan. The last line of what they asked for is new: do exactly
 that and leave the rest as it is. Send the whole JSON again. For a shot that stays as it was write only {"keep": its

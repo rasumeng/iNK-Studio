@@ -14,10 +14,11 @@ from pathlib import Path
 
 NAMES = {"claude": "Claude", "codex": "Codex"}
 KEYS = {"claude": ("claude_key", "ANTHROPIC_API_KEY"), "codex": ("openai_key", "CODEX_API_KEY")}
+# With a + the first model writes the creative direction and the second one makes it (see ink/editor.py).
 # What the author may choose from, and what the page says about each. Codex uses the program's own choice.
 MODELS = {"claude": [
-    {"id": "claude-haiku-5-5", "name": "Haiku", "about": "Uses the least of your plan. Simple graphics, mostly words."},
     {"id": "claude-sonnet-5-6", "name": "Sonnet", "about": "Real drawings, for about a third of what Opus uses."},
+    {"id": "claude-opus-5-6+claude-sonnet-5-6", "name": "Both", "about": "Opus thinks of the ideas and Sonnet draws them."},
     {"id": "claude-opus-5-6", "name": "Opus", "about": "The best ideas. Uses the most of your plan."}], "codex": []}
 USUAL = {"claude": "claude-sonnet-5-6", "codex": ""}
 PATIENCE = 1500  # seconds for one answer
@@ -96,7 +97,7 @@ def _claude(program, model, prompt, pictures, folder):
     return [program, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--restricted", "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "",
             "--no-session-persistence", "--model", model, "--effort", "medium",
-            "--system-prompt", "You are a senior video editor and motion designer. Answer with the JSON you are asked for."
+            "--system-prompt", "You are a senior video editor and motion designer. Answer in the form you are asked for."
             ], json.dumps(message) + "\n"
 
 

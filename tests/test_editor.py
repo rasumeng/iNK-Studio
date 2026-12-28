@@ -249,6 +249,25 @@ def test_an_edit_is_made_changed_and_taken_away(recorded):
     assert jobs.clip_film(jobs.clip_heard(job), jobs.read_job(job))["seconds"] == plain
 
 
+def test_one_model_can_direct_and_another_draw(recorded, monkeypatch):
+    job, answers, prompts = recorded
+    answers += [PLAN, {"shots": [{"keep": 1}]}]
+    fake, used = helper.ask, []
+
+    def ask(who, prompt, pictures, config, model):
+        used.append(model)
+        if model == "big":
+            prompts.append(prompt)
+            return "A root that grows down.", {"input": 1, "output": 1, "dollars": 0.1}
+        return fake(who, prompt, pictures, config, model)
+    monkeypatch.setattr(helper, "ask", ask)
+    jobs.ask_editor(job, "claude", "", "big+small")
+    jobs.run_job(job, cfg())
+    assert used == ["big", "small", "small"]
+    assert "leave out the JSON" in prompts[0] and all("A root that grows down." in p for p in prompts[1:])
+    assert json.loads((job / "edit.json").read_text("utf-8"))["spent"]["input"] == 3
+
+
 def test_an_edit_that_fails_leaves_the_video_as_it_was(recorded):
     job, answers, _ = recorded
     answers.append(ValueError("Claude is not signed in"))
