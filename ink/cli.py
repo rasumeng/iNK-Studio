@@ -144,7 +144,7 @@ def _videos(args, config):
         raise ValueError(f"there is no folder {place}")
     path = jobs.ROOT / "config.json"
     saved = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    path.write_text(json.dumps({**saved, "videos_dir": str(place)}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(json.dumps({**{k: v for k, v in saved.items() if k != "video_dirs"}, "videos_dir": str(place)}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"The studio now offers the videos in {place}. Restart ink serve to see them.")
     return 0
 

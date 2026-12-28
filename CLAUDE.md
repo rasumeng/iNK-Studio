@@ -60,6 +60,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/recording.py`: videos over 10 minutes (up to 2 hours) and videos picked on the laptop, which stay where they are. A long one gets a
   light copy to preview (`base.mp4`), is heard in pieces, and its clips are drawn from the original and keep only the words around them. Over 30 minutes
   it only gives clips. It also raises the limits in `clip.py` from outside. Not hashed: raise `DRAWN` to redraw finished clips on purpose
+- `ink/shelf.py`: the Videos page: every recording in the watched folders (`video_dirs` in `config.json`), what was made
+  from each, and its picture and length (cached in `<jobs>/.thumbs`). The recordings are only read
 - `ink/frame.py`, `ink/data/yunet.onnx`: finds the speaker in a wide video (`frame.json`) so that it can fill the screen. Only where a face is gets saved
 - `ink/editor.py`: Claude or Codex as the editor of a recorded video of up to 3 minutes, only when the author asks. It answers with
   one plan (`edit.json`: cuts by word number, a look, `shots`); the studio times it, draws stills, and lets it correct its work twice.
