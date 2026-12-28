@@ -148,7 +148,7 @@
     });
     p.className = film.look + (line.words.length <= 4 && name !== "corner" ? " big" : "");
     const [left, width] = CAPTION[name];
-    const y = { full: film.place === "high" ? 360 : 1170, split: 1060, corner: 1230, away: 1170 }[name];
+    const y = { full: film.caption, split: 1060, corner: 1230, away: 1170 }[name];
     p.style.cssText = `left:${left}px;width:${width}px;top:${y}px`;
     p.replaceChildren(box);
   }
@@ -169,6 +169,20 @@
     await img.decode();
   }
 
+  /* Where the letters are, without the empty space a font keeps above and below them: with big type that is a lot. */
+  const pen = document.createElement("canvas").getContext("2d");
+  function letters(node, text, holder) {
+    const range = document.createRange(), style = getComputedStyle(holder);
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect(), line = range.getClientRects()[0];
+    pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const m = pen.measureText(style.textTransform === "uppercase" ? text.toUpperCase() : text);
+    const scale = line ? line.height / (m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) : 0;
+    return { left: r.left, right: r.right, width: r.width,
+      top: r.top + scale * Math.max(0, m.fontBoundingBoxAscent - m.actualBoundingBoxAscent),
+      bottom: r.bottom - scale * Math.max(0, m.fontBoundingBoxDescent - m.actualBoundingBoxDescent) };
+  }
+
   /* What a careful editor would notice in the frame on screen: text cut off, too small, or under the captions. */
   function look(i) {
     const { shot, body } = arts[i], found = [], said = [], caption = $("caption").firstChild?.getBoundingClientRect();
@@ -183,9 +197,7 @@
         seen *= style.visibility === "hidden" || style.display === "none" ? 0 : +style.opacity;
       }
       if (seen < 0.5) continue;
-      const range = document.createRange();
-      range.selectNodeContents(walk.currentNode);
-      const r = range.getBoundingClientRect(), name = `"${text.slice(0, 40)}"`;
+      const r = letters(walk.currentNode, text, holder), name = `"${text.slice(0, 40)}"`;
       if (!r.width) continue;
       if (r.left < 30 || r.right > W - 30 || r.top < 120 || r.bottom > top + height - 8) found.push(`${name} runs off the picture`);
       else if (caption && r.bottom > caption.top + 6 && r.top < caption.bottom - 6 && r.right > caption.left && r.left < caption.right)

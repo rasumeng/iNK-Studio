@@ -1019,7 +1019,7 @@ def make_video(job):
     _save(job, data)
 
 
-def ask_editor(job, who, text=""):
+def ask_editor(job, who, text="", model=""):
     """Have Claude or Codex edit the video, or change the edit it made. The next run does it and makes the video.
 
     The words of the video and some still pictures go to that service, so this is only ever called for the author."""
@@ -1035,7 +1035,7 @@ def ask_editor(job, who, text=""):
     if asks and not text:
         raise ValueError("say what should change")
     editor.check_length(clip_heard(job), data["clip"])
-    data["edit"] = {"who": who, "asks": [*asks, text]}
+    data["edit"] = {"who": who, **({"model": model} if model else {}), "asks": [*asks, text]}
     data["make"] = True
     data["approved"] = False
     _save(job, data)
@@ -1047,7 +1047,11 @@ def _forget_ask(job, data):
     if not asks:
         data.pop("edit")
     else:  # the edit from before still stands
-        data["edit"]["who"] = _read_json(job, "edit.json").get("by", data["edit"]["who"])
+        made = _read_json(job, "edit.json")
+        data["edit"]["who"] = made.get("by", data["edit"]["who"])
+        data["edit"].pop("model", None)
+        if made.get("model"):
+            data["edit"]["model"] = made["model"]
         data["done"]["edit"]["in"] = _json_hash(data["edit"])
     data.pop("make", None)
     _save(job, data)

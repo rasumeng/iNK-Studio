@@ -91,6 +91,25 @@ def test_what_is_sent_and_how_answers_are_read(tmp_path, monkeypatch):
     assert seen[0][seen[0].index("--tools") + 1] == ""  # it can read and run nothing on the laptop
 
 
+def test_the_author_picks_the_model():
+    listed, usual = helper.models("claude", {})
+    assert usual in [m["id"] for m in listed]
+    more, own = helper.models("claude", {"editor_model": "claude-other"})
+    assert own == "claude-other" and more[:-1] == listed and more[-1]["id"] == own
+    assert helper.models("codex", {"editor_model": "claude-other"}) == ([], "")
+
+
+def test_captions_keep_off_the_mouth():
+    def height(face, place="low", placed=False, zoom=1):
+        return editor.caption_height({"place": place, "placed": placed, "shots": [{"layout": "full", "zoom": zoom}]}, face)
+    assert height([0.5, 0.36, 0.3]) == 1170  # room under the chin
+    assert 1170 < height([0.5, 0.42, 0.42]) <= 1240  # just under it
+    assert height([0.5, 0.55, 0.4]) == 360  # the face is low: above it
+    assert height([0.5, 0.42, 0.42], zoom=1.5) == 360  # a camera move makes the face larger
+    assert height([0.5, 0.25, 0.3], "high") == 1170  # and the other way round
+    assert height([0.5, 0.55, 0.4], placed=True) == 1170  # the author chose this
+
+
 def test_a_missing_sign_in_says_what_to_do(monkeypatch):
     assert "run `claude`" in helper._plain("claude", "Authentication error")
     assert "limit" in helper._plain("codex", "You've hit your usage limit")
@@ -133,6 +152,15 @@ def test_the_studio_notices_what_is_wrong_with_a_graphic():
     assert any("runs off the picture" in w for w in wrong) and said == [{"deep roots"}]
     data, at = page_film(js="function draw() { nothing.here = 1 }")
     assert any("nothing is not defined" in w for w in paint.inspect(data, None, [(0, at + 0.6)])[1])
+
+
+def test_big_type_near_the_top_is_not_said_to_run_off():
+    big = "h1{position:absolute;left:80px;top:%dpx;font:800 300px var(--display);line-height:1}"
+    wrong = []
+    for top in (70, -60):
+        data, at = page_film(html="<h1>nose</h1>", css=big % top)
+        wrong.append(paint.inspect(data, None, [(0, at + 0.6)])[1])
+    assert not any("runs off" in w for w in wrong[0]) and any("runs off" in w for w in wrong[1])
 
 
 def test_a_graphic_that_opens_the_video_is_there_from_the_first_frame():
@@ -184,7 +212,7 @@ def recorded(fakes, root, tmp_path, monkeypatch):
     jobs.run_job(job, cfg())
     answers, prompts = [], []
 
-    def ask(who, prompt, pictures, config):
+    def ask(who, prompt, pictures, config, model):
         prompts.append(prompt)
         answer = answers.pop(0)
         if isinstance(answer, Exception):
@@ -199,7 +227,7 @@ def test_an_edit_is_made_changed_and_taken_away(recorded):
     plain = jobs.clip_film(jobs.clip_heard(job), jobs.read_job(job))["seconds"]
     keep = {"shots": [{"keep": 1}]}
     answers += [{"drop": [[0, 99]]}, PLAN, keep]
-    jobs.ask_editor(job, "claude", "Make it calm")
+    jobs.ask_editor(job, "claude", "Make it calm", "claude-haiku-5-5")
     jobs.run_job(job, cfg())
     assert "Make it calm" in prompts[0] and "there is no word 99" in prompts[1] and "9:deep." in prompts[0]
     edit = json.loads((job / "edit.json").read_text("utf-8"))
@@ -212,7 +240,8 @@ def test_an_edit_is_made_changed_and_taken_away(recorded):
     jobs.ask_editor(job, "codex", "Bigger words")
     with pytest.raises(ValueError, match="limit"):
         jobs.run_job(job, cfg())
-    assert jobs.is_current(job, cfg()) and jobs.read_job(job)["edit"] == {"who": "claude", "asks": ["Make it calm"]}
+    assert jobs.is_current(job, cfg()) and jobs.read_job(job)["edit"] == {
+        "who": "claude", "model": "claude-haiku-5-5", "asks": ["Make it calm"]}
 
     jobs.drop_edit(job)
     assert jobs.is_planned(job, cfg())
@@ -230,7 +259,8 @@ def test_an_edit_that_fails_leaves_the_video_as_it_was(recorded):
 
 def test_the_phone_asks_for_an_edit(client, root, monkeypatch):
     monkeypatch.setattr(helper, "_program", lambda who: "x" if who == "claude" else None)
-    assert client.get("/api/editors").json()["editors"] == [{"id": "claude", "name": "Claude"}]
+    (one,) = client.get("/api/editors").json()["editors"]
+    assert one["id"] == "claude" and one["model"] in [m["id"] for m in one["models"]]
     slug = client.post("/api/jobs", json={"title": "A", "text": "one\ntwo"}).json()["slug"]
     settle(client)
     assert client.post(f"/api/jobs/{slug}/edit", json={"who": "codex"}).status_code == 400

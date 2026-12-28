@@ -204,7 +204,7 @@ def main():
             jobs._save(clip, {**data, "long": 2400})
         for job in filter(None, (poem, card, reel, clip)):
             jobs.run_job(job, config)
-        helper.installed = lambda: [{"id": who, "name": name} for who, name in helper.NAMES.items()]
+        helper._program = lambda who: who
         if kind == "edited":
             sample_edit(clip, config)
         if kind == "talk":

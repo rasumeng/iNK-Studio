@@ -151,7 +151,7 @@ def film(heard, choices, edit):
     for line in lines:
         line["strong"] = [k for k, at in enumerate(line["times"]) if at in strong]
     seconds = round(sum(b - a for a, b in parts) / clip.FPS, 2)
-    return {**plain, "cuts": cuts, "parts": parts, "captions": lines, "seconds": seconds, "look": edit["look"],
+    return {**plain, "cuts": cuts, "parts": parts, "captions": lines, "seconds": seconds, "look": edit["look"], "placed": bool(choices.get("place")),
             "shows": clip.shown([s for s in choices.get("shows", []) if start <= s["at"] < end], parts),
             "theme": edit["theme"], "shots": _shots(edit["shots"], words, parts, seconds)}
 
@@ -202,6 +202,24 @@ def _luminance(colour):
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
+def caption_height(plan, face):
+    """The middle of the captions over the full picture, in pixels. The editor's place, unless that is on the mouth: then
+    just below the chin, or above the face. A place the author chose is left alone."""
+    low, high, half = 1170, 360, 115  # half: two lines of captions, and some air
+    usual = high if plan["place"] == "high" else low
+    if plan.get("placed"):
+        return usual
+    zoom = max([1, *(s["zoom"] for s in plan["shots"] if s["layout"] == "full")])
+    middle, reach = face[1] * 1920, 0.7 * face[2] * 1080 * zoom  # a face is about 1.4 times as high as it is wide
+    chin = middle + reach
+    below = max(low, chin + half)
+    spots = {"low": below if below <= 1240 else None, "high": high if high + half <= middle - reach else None}
+    first, second = ("high", "low") if usual == high else ("low", "high")
+    found = spots[first] or spots[second]
+    # No room on either side of a very large face: hair and forehead before the mouth.
+    return round(found or (high if high + half <= middle else low))
+
+
 def page(plan, face, speaker=True):
     """What start() in graphics.html draws from film()."""
     colours = {k: plan["theme"][k] for k in COLOURS}
@@ -212,7 +230,8 @@ def page(plan, face, speaker=True):
         spans += [{"layout": shot["layout"], "zoom": shot["zoom"], "start": shot["start"]},
                   {"layout": "full", "zoom": 1, "start": shot["end"]}]
     hidden = [(s["start"], s["end"]) for s in plan["shows"] if s["kind"] == "card"]  # a card has its own words
-    return {"seconds": plan["seconds"], "speaker": speaker, "face": face, "look": plan["look"], "place": plan["place"],
+    return {"seconds": plan["seconds"], "speaker": speaker, "face": face, "look": plan["look"],
+            "caption": caption_height(plan, face) if speaker else 1170,
             "spans": spans, "shots": plan["shots"],
             "captions": [c for c in plan["captions"] if not any(a <= c["times"][0] < b for a, b in hidden)],
             "theme": {**colours, "on-accent": "#111111" if _luminance(colours["accent"]) > 0.3 else "#FFFFFF",
@@ -281,7 +300,7 @@ def check_length(heard, choices):
 
 
 def work(job, heard, choices, view, long, asked, config, before=None, tell=lambda share: None):
-    """The finished plan for edit.json. asked: {"who", "asks": [the brief, then each thing to change]}."""
+    """The finished plan for edit.json. asked: {"who", "model", "asks": [the brief, then each thing to change]}."""
     job, who = Path(job), asked["who"]
     spent = {"input": 0, "output": 0, "dollars": 0}
 
@@ -289,7 +308,7 @@ def work(job, heard, choices, view, long, asked, config, before=None, tell=lambd
         """One answer as a checked plan. A mistake in it goes back once with what was wrong."""
         nonlocal latest
         for attempt in (0, 1):
-            answer, used = helper.ask(who, text, pictures, config)
+            answer, used = helper.ask(who, text, pictures, config, asked.get("model", ""))
             for k in ("input", "output"):
                 spent[k] += used.get(k) or 0
             spent["dollars"] = None if used.get("dollars") is None or spent["dollars"] is None else spent["dollars"] + used["dollars"]
@@ -332,7 +351,7 @@ def work(job, heard, choices, view, long, asked, config, before=None, tell=lambd
         latest = {**now, "say": now["say"] or latest["say"]}
         if same:
             break
-    return {**latest, "by": who, "unsaid": unsaid, "spent": spent}
+    return {**latest, "by": who, "model": asked.get("model", ""), "unsaid": unsaid, "spent": spent}
 
 
 def _original(heard, choices, job, view, long, at):
@@ -426,7 +445,7 @@ Only one JSON object, nothing before or after it:
 {{"say": "two or three plain sentences to the author: what you did and why",
  "style": one of {json.dumps(list(clip.STYLES))}, the pace of the cuts and captions
  "look": "outline" (white captions with a dark edge) or "box" (captions on a solid box in the back colour),
- "place": "low" or "high", where captions sit over the full picture: away from the face,
+ "place": "low" or "high", where captions sit over the full picture (the studio moves them off the mouth),
  "theme": {{"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF", "display": font, "body": font}},
  "drop": [[first word number, last word number, "why"]],
  "strong": [word numbers to highlight in the captions: at most one in every eight words, only the ones that carry it],

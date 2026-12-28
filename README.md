@@ -57,6 +57,7 @@ want. It cuts, picks a look and draws moving graphics for what you say, checks s
 changes in plain words. It uses the Claude Code or Codex program on your laptop, with the account you signed in to there. The
 words you say and some still pictures are sent; the video and its sound stay on your laptop. `ink editor` shows what is
 installed, and `ink editor --key claude` saves an API key if you would rather pay by use.
+With Claude you also choose the model: Haiku uses the least of your plan, Opus has the best ideas, and Sonnet, the usual one, is in between.
 
 **Something live** marks good moments while [OBS](https://obsproject.com) records on the laptop. In OBS, open Tools, WebSocket
 Server Settings, and turn the server on. Then open Start, Something live on the phone, and press the big button whenever something good
