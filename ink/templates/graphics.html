@@ -109,7 +109,9 @@
   function layout(t) {
     let i = film.spans.findLastIndex((s) => s.start <= t);
     if (i < 0) i = 0;
-    const now = film.spans[i], was = film.spans[i - 1] || now, u = inOut((t - now.start) / MOVE);
+    const now = film.spans[i], was = film.spans[i - 1] || now;
+    // Back to the full picture is a cut: a move would leave the graphic's place empty on the way.
+    const u = now.layout === "full" && was.layout !== "full" ? 1 : inOut((t - now.start) / MOVE);
     const a = LAYOUTS[was.layout].speaker, b = LAYOUTS[now.layout].speaker;
     return { name: now.layout, rect: b.map((v, k) => lib.lerp(a[k], v, u)), zoom: lib.lerp(was.zoom, now.zoom, u) };
   }
@@ -122,7 +124,7 @@
     // The top half comes down together with the speaker, as one move. A video that opens with it starts with it in place.
     const was = film.spans[film.spans.findIndex((s) => s.start === shot.start) - 1]?.layout;
     host.style.transform = shot.layout === "split" && was && was !== "split" ? `translateY(${(inOut(at / MOVE) - 1) * 1060}px)` : "";
-    host.style.opacity = shot.end >= film.seconds - 0.05 ? 1 : clamp((shot.end - t) / 0.18);
+    host.style.opacity = shot.layout !== "full" || shot.end >= film.seconds - 0.05 ? 1 : clamp((shot.end - t) / 0.18);
     try {
       for (const a of root.getAnimations()) moving.add(a);
       for (const a of moving) { a.pause(); a.currentTime = at * 1000; }

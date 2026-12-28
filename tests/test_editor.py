@@ -149,6 +149,20 @@ def test_a_graphic_that_opens_the_video_is_there_from_the_first_frame():
     assert moved[0] == "" and moved[1].startswith("translateY(-")  # a later one comes down with the speaker
 
 
+def test_the_screen_is_never_empty_after_a_graphic():
+    from playwright.sync_api import sync_playwright
+    data, _ = page_film(layout="away")
+    end = data["shots"][0]["end"]
+    assert end < data["seconds"] - 0.1
+    with sync_playwright() as p:
+        browser = paint._launch(p)
+        page = paint.Page(browser, data, lambda n: None)
+        page.run(f"seek({end} - 0.02)")
+        assert page.run("arts[0].host.style.opacity") == "1"
+        assert page.run(f"layout({end} + 0.01).rect.join()") == "0,0,1080,1920,0"
+        browser.close()
+
+
 def test_the_same_moment_always_looks_the_same():
     moving = {"html": "<p>deep</p><b></b>", "css": "p{animation:a 1s both var(--w8)}@keyframes a{from{opacity:0}}b{position:absolute;"
               "width:200px;height:200px;background:red}", "js": "function draw(t) { root.querySelector('b').style.left = Math.random() * 500 + 'px' }"}
