@@ -20,6 +20,8 @@ MAX_SECONDS = 180  # of finished video: a longer one costs a lot and is better t
 MAX_SHOTS = 40
 MAX_CODE = 30_000  # characters in one graphic
 MAX_BRIEF = 1000
+MAX_IDEA = 500  # characters
+STAY = 0.8  # seconds a graphic stays after the last thing in it has changed
 ROUNDS = 2  # times the editor sees its own work and may correct it
 LEAD = 0.12  # seconds a graphic starts before its first word
 FONTS = {"Bricolage Grotesque": "sans-serif", "Anton": "sans-serif", "Instrument Serif": "serif", "EB Garamond": "serif",
@@ -105,7 +107,7 @@ def clean(plan, heard, before=None):
 def _shot(shot, i, word):
     out = {"from": word(shot.get("from"), f"shot {i}"), "to": word(shot.get("to"), f"shot {i}"),
            "layout": shot.get("layout", "full"), "captions": shot.get("captions", True) is not False,
-           "zoom": shot.get("zoom", 1)}
+           "zoom": shot.get("zoom", 1), "idea": " ".join(str(shot.get("idea") or "").split())[:MAX_IDEA]}
     if out["from"] > out["to"]:
         raise ValueError(f"shot {i} ends before it starts")
     if out["layout"] not in ("full", "split", "corner", "away"):
@@ -402,6 +404,7 @@ def review(job, heard, choices, plan, view, long):
         pictures, wrong, said = paint.inspect(page(plan, find_face(cut, plan["seconds"])), cut, moments)
     fixed = choices.get("words", {})
     known = {t for i, (w, _) in enumerate(heard["words"]) for v in (w, fixed.get(str(i), "")) for t in _tokens(v)}
+    wrong += [w for w in map(_rushed, plan["shots"]) if w]
     unsaid = []
     for shot, texts in zip(plan["shots"], said):
         new = [t for text in sorted(texts) for t in _tokens(text) if t not in known and not t.isdigit()]
@@ -409,6 +412,17 @@ def review(job, heard, choices, plan, view, long):
             wrong.append(f"graphic {shot['n']} shows words that were not said: {', '.join(dict.fromkeys(new))}")
             unsaid += new
     return paint.sheets(pictures, labels), wrong, list(dict.fromkeys(unsaid))
+
+
+def _rushed(shot):
+    """What to tell the editor when a graphic is gone before its last change was seen, or None."""
+    named = re.findall(r"(?:--w|\bat\()(\d+)", shot["html"] + shot["css"] + shot["js"])
+    timed = [n for n in named if n in shot["words"]]
+    last = max(timed, key=lambda n: shot["words"][n], default=None)
+    left = shot["end"] - shot["start"] - shot["words"][last] if last else STAY
+    if left < STAY:
+        return (f"graphic {shot['n']} ends {left:.1f} s after its change on word {last}: unless that is something leaving, "
+                "let the graphic run on over the next words, or make the change earlier")
 
 
 def _tokens(text):
@@ -435,32 +449,63 @@ def _brief(heard, choices, asks, face, height):
     return f"{GUIDE}\n\n# This recording\n{place}\n\n# What the author asked for\n{request}\n\n# What is said, as number:word\n" + "\n".join(lines)
 
 
+EXAMPLE_SAID = "40:You 41:fill 42:it 43:all 44:week, 45:and 46:one 47:small 48:hole 49:empties 50:it. 51:That 52:is 53:your 54:budget."
+EXAMPLE = {
+    "from": 40, "to": 52, "layout": "split", "captions": True, "zoom": 1,
+    "idea": "One large bucket. It fills on word 41, a hole opens low in its side on 48, and on 49 the water sinks to the hole.",
+    "html": "<div class='in'><div class='water'></div></div><svg viewBox='0 0 1080 1060'><path class='side' "
+            "d='M300 270 L370 860 H710 L780 270'/><circle class='hole' cx='722' cy='760' r='30'/></svg>",
+    "css": ".in{position:absolute;left:300px;top:270px;width:480px;height:590px;clip-path:polygon(0 0,100% 0,85.4% 100%,14.6% 100%)}"
+           ".water{position:absolute;inset:0;background:var(--second);animation:fill 1.1s cubic-bezier(.16,1,.3,1) var(--w41) both,"
+           "sink 1s cubic-bezier(.4,0,.2,1) var(--w49) forwards}"
+           "@keyframes fill{from{transform:translateY(100%)}to{transform:translateY(14%)}}@keyframes sink{to{transform:translateY(83%)}}"
+           "svg{position:absolute;inset:0;width:1080px;height:1060px}"
+           ".side{fill:none;stroke:var(--ink);stroke-width:18;stroke-linecap:round;stroke-linejoin:round}"
+           ".hole{fill:var(--accent);transform-box:fill-box;transform-origin:center;animation:open .4s cubic-bezier(.16,1,.3,1) var(--w48) both}"
+           "@keyframes open{from{transform:scale(0)}to{transform:scale(1)}}"}
+
 GUIDE = f"""You are the senior editor of a short vertical video (1080 by 1920) of someone talking to the camera, for
 Instagram Reels and TikTok. The first pictures are stills of the raw recording. Plan the whole edit: tighten the talk,
 decide when the viewer should see the speaker and when something else, and design the moving graphics yourself in code.
 
-# How a great edit works
+# The manner
+Calm and clean. The speaker is the video, and a graphic is there to make a sentence easier to follow, never to show off.
 - Find the one idea of the video first. The first two seconds must give a reason to stay: a strong graphic or line there.
   Keep the speaker's face in the opening, and start with something already on the canvas: never an empty half that waits.
-- The picture follows the voice. Each graphic explains the very sentence being said, and each part of it arrives on the
-  word that names it. Something that stays still while the talk moves on feels slow; movement nobody mentions feels noisy.
-  What arrives must stay long enough to be read, a second or more, so bring the last part in before the last word.
-- Show, don't restate. Draw the thing: a diagram, a scale, a phone screen, a path, a clock, two things compared, a number
-  growing. A box with the sentence in it is not a graphic. Prefer one bold picture to several small ones.
-- Vary the layouts and leave room. Return to the speaker's full face for feeling, jokes and the main point. About half of
-  the video with graphics is plenty, and a graphic usually lasts 2 to 7 seconds.
-- One look for the whole video, chosen for this subject and this speaker: colours, type and one recurring idea. Avoid
-  the default look of generated design: purple gradients, glass cards, glowing blobs, emoji, a pill above every title.
-- Things arrive fast and settle slowly (ease-out, 0.35 to 0.6 s), lists step in 0.06 to 0.12 s apart, and what has
-  landed holds still. Exits are shorter than entrances. Overlap movements instead of waiting for each to end.
-- Type is big: 90 px or more for the main words, 40 px at least for anything to be read. Few words.
+- Think of the picture before the code. Ask what somebody would sketch on a napkin to explain this very sentence: two
+  things compared, something that fills, tips, breaks, closes, is carried, is crossed out. Then ask what changes in the
+  sketch when the sentence turns. If nothing would change, stay with the speaker.
+- One picture at a time, large, in the middle, with empty space around it: a few plain shapes and at most two short
+  labels. Before you add a thing, try to take one away. A box with the sentence in it is not a graphic. Words alone are for
+  the opening and for the one line that carries the video.
+- One hand drew it all: flat shapes, the same line width, the same way to draw a person, and each colour with one meaning
+  from beginning to end. A picture that comes back later, changed, is worth more than a new one. Avoid the default look
+  of generated design: purple gradients, glass cards, glowing blobs, emoji, a pill above every title.
+- The picture follows the voice: each part arrives on the word that names it. What arrives stays for a second or more, so
+  let the graphic run on over the words after its last change. Movement nobody mentions is noise.
+- Return to the speaker's full face for feeling, jokes and the main point. About half of the video with graphics is plenty,
+  and a graphic usually lasts 2 to 7 seconds. Vary the layouts, but "split" explains best; use "corner" and "away" rarely.
+- Things arrive fast and settle slowly (ease-out, 0.35 to 0.6 s), and what has landed holds still. Exits are shorter than
+  entrances. When one text takes the place of another, the first is gone before the second comes: never fade them across.
+- Type is big: 90 px or more for the main words, 56 px or more for labels. Few words. Every shape and line stands out
+  clearly from what is behind it, also over the speaker's picture: thick lines, light on dark.
+- Say a thing once. When the graphic shows the words being said, set "captions" to false; when the captions are on, the
+  graphic draws and labels, and does not repeat them.
+
+# What to cut
+Go through the talk sentence by sentence, and read each one as it will sound after your cut.
+- Out: every false start, every slip of the tongue (words begun and then said another way), repeats that add nothing,
+  and detours. Take the shortest run of words that leaves a clean sentence.
+- In: lines where the speaker gets personal, builds up to something, or repeats on purpose for weight. They are the
+  reason people watch. When you are not sure, leave it in.
+- Never cut inside a sentence so that it says something else, and do not leave scraps shorter than a second between two
+  cuts. The studio already cuts pauses and ums.
 
 # Rules
 - Never change, add to or sum up what the speaker claims. Words in graphics come from what is said. A short label a
   drawing needs, such as a unit, is fine; a fact, number, name or quote that was not said is not.
-- "drop" is for false starts, repeats and detours that weaken the talk. Keep the meaning and the speaker's own manner.
-  Never cut inside a sentence so that it says something else,
-  and do not leave scraps shorter than a second between two cuts. The studio already cuts pauses and ums.
+- Nothing of yours ever covers the speaker's face, and everything that matters, shapes as well as words, stays between
+  x = 60 and x = 1020 and between y = 200 and y = 1250. Phones put their own buttons over the rest.
 - Plain HTML, CSS, SVG, canvas and JavaScript, all inline. There is no network, no picture files, no libraries.
 
 # Your answer
@@ -472,7 +517,7 @@ Only one JSON object, nothing before or after it:
  "drop": [[first word number, last word number, "why"]],
  "strong": [word numbers to highlight in the captions: at most one in every eight words, only the ones that carry it],
  "shots": [{{"from": first word number, "to": last word number, "layout": "split", "captions": true, "zoom": 1,
-            "html": "...", "css": "...", "js": "..."}}]}}
+            "idea": "the picture, and what changes in it on which word number", "html": "...", "css": "...", "js": "..."}}]}}
 Fonts: {", ".join(FONTS)}.
 
 "shots" are in order and do not overlap. Between them the speaker fills the screen. Layouts:
@@ -484,19 +529,25 @@ Fonts: {", ".join(FONTS)}.
 - "corner": the graphic has the whole screen and the speaker is a small tile at the lower left (60, 1010, 360 x 440).
   Captions are to its right. Keep the graphic between y = 200 and y = 960.
 - "away": only the graphic, 1080 x 1920, while the voice goes on. Captions are at y = 1170.
-Phones cover the edges: keep everything that matters between x = 60 and x = 1020 and between y = 200 and y = 1250. Set
-"captions" to false in a shot whose graphic already shows the same words.
+Write "idea" before the code, in one or two plain sentences, and then draw exactly that.
 
 How the code runs: html goes in <div class="stage">, which fills the canvas, and css applies only to this shot. Behind it
 is the theme's back colour, except in "full". Use var(--back), var(--ink), var(--accent), var(--second), var(--display)
 and var(--body). Time starts at 0 when the shot starts.
 - CSS: use @keyframes with "animation: name 0.5s cubic-bezier(.16,1,.3,1) both". var(--w12) is the moment word 12 is said
   in this shot, so "animation-delay: var(--w12)" lands on that word, and calc(var(--w12) + 0.1s) just after. var(--end) is
-  the shot's length. Do not use transitions.
+  the shot's length. Do not use transitions. A second animation on the same element is "forwards", not "both", or it
+  hides the first one while it waits.
 - JavaScript, when CSS is not enough: define function draw(t, stage), called for every frame with t in seconds. It must
   work out everything from t alone, since frames are drawn in any order. at(12) is the moment of word 12, seconds the
   length of the shot, and lib has clamp, lerp(a,b,u), out(u), inOut(u), back(u), part(t, from, seconds) and random(i).
-  Timers, transitions and requestAnimationFrame do nothing."""
+  Timers, transitions and requestAnimationFrame do nothing.
+
+# One good shot, from another video
+Said: {EXAMPLE_SAID}
+{json.dumps(EXAMPLE)}
+Learn the manner from it, not the bucket: one drawing, no words since the captions have them, and it turns when the
+sentence turns."""
 
 DIRECT = """For this step you are the creative director, and a colleague writes the code. So leave out the JSON and all code, and
 answer in plain text of at most 900 words. Write:
@@ -520,9 +571,15 @@ that and leave the rest as it is. Send the whole JSON again. For a shot that sta
 number}, counted from 1; add a field to it to change just that field, such as {"keep": 3, "layout": "corner"}."""
 
 REVIEW = """The pictures are stills of the video this plan makes. Look at them as the demanding senior editor who has to
-sign it off. Is anything cut off, overlapping, empty, hard to read, on the speaker's face, or badly timed? Does every
-shape and line stand out from what is behind it? Would the
-first seconds stop somebody who is scrolling? Does each graphic really show what is being said, or is it a weak box of
-text that deserves a better idea? Then send the whole JSON again with what you corrected. For a shot that is good, write
-only {"keep": its number}, counted from 1; add a field to it to change just that field. When all of it is good, keep
-every shot. Graphic numbers in the pictures are these shot numbers."""
+sign it off, one graphic after the other:
+- Is anything on the speaker's face, outside the area phones leave free, cut off, overlapping, empty or hard to read?
+- Does every shape and line stand out from what is behind it?
+- With the sound off, would somebody understand the sentence better because of this picture? Is it the picture in "idea"?
+  A weak one gets a better idea or goes, and the speaker's face takes its place.
+- Can something be taken away? Labels nobody needs, words the captions show already, a second picture beside the first?
+- Does it look like the same hand drew all of them?
+Then read the talk once more as it sounds after your cuts: is a slip of the tongue left in, or a personal line gone?
+Would the first seconds stop somebody who is scrolling?
+Send the whole JSON again with what you corrected. Correct what is wrong and leave alone what is good. For a shot that is
+good, write only {"keep": its number}, counted from 1; add a field to it to change just that field. When all of it is
+good, keep every shot. Graphic numbers in the pictures are these shot numbers."""

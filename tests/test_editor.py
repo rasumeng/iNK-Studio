@@ -68,6 +68,18 @@ def test_a_shot_about_words_that_were_cut_is_left_out():
     assert [s["n"] for s in out["shots"]] == [1, 3]
 
 
+def test_the_idea_of_a_graphic_is_kept_with_it():
+    before = editor.clean({**PLAN, "shots": [{**SHOT, "idea": "roots\n that grow"}]}, HEARD)
+    assert editor.clean({"shots": [{"keep": 1}]}, HEARD, before)["shots"][0]["idea"] == "roots that grow"
+    assert editor.clean(PLAN, HEARD)["shots"][0]["idea"] == ""
+
+
+def test_the_editor_hears_when_a_graphic_ends_too_soon():
+    shot = {"n": 2, "start": 3, "end": 6, "words": {"7": 0.1, "9": 2.6}, "html": "", "css": "p{animation:a 1s var(--w7)}", "js": ""}
+    assert editor._rushed(shot) is None and editor._rushed({**shot, "css": ""}) is None
+    assert "0.4 s after its change on word 9" in editor._rushed({**shot, "js": "at(9)"})
+
+
 def test_what_is_sent_and_how_answers_are_read(tmp_path, monkeypatch):
     fake = tmp_path / "fake.py"
     fake.write_text("import sys, json, os\nsent = json.loads(sys.stdin.readline())\n"
@@ -153,6 +165,17 @@ def test_the_studio_notices_what_is_wrong_with_a_graphic():
     assert any("runs off the picture" in w for w in wrong) and said == [{"deep roots"}]
     data, at = page_film(js="function draw() { nothing.here = 1 }")
     assert any("nothing is not defined" in w for w in paint.inspect(data, None, [(0, at + 0.6)])[1])
+
+
+def test_the_example_the_editor_learns_from_works():
+    said = [w.partition(":")[2] for w in editor.EXAMPLE_SAID.split()]
+    heard = {**HEARD, "words": [["x", 0]] * 40 + [[w, 1 + i * 0.35] for i, w in enumerate(said)], "seconds": 8}
+    plan = editor.clean({**PLAN, "drop": [], "strong": [], "shots": [editor.EXAMPLE]}, heard)
+    shot = {**plan["shots"][0], "n": 1, "start": 0, "end": 5, "words": {str(n): (n - 40) * 0.35 for n in range(40, 53)}}
+    data = {**page_film()[0], "seconds": 5, "captions": [], "shots": [shot]}
+    data["spans"] = [{"layout": "split", "zoom": 1, "start": 0}]
+    pictures, wrong, _ = paint.inspect(data, None, [(0, 0.2), (0, 2), (0, 4.6)])
+    assert not wrong and editor._rushed(shot) is None and len(set(pictures)) == 3
 
 
 def test_big_type_near_the_top_is_not_said_to_run_off():
