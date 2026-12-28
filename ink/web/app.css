@@ -1008,3 +1008,46 @@ input.text[hidden] { display: none; }
 @media (min-width: 1200px) {
   .examples { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
+
+/* Create */
+.create-gallery { font: 15px/1.4 "Segoe UI", sans-serif; }
+.create-gallery a { text-decoration: none; }
+.create-gallery :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+.create-gallery em, .create-gallery a:hover { color: var(--accent); }
+.create-gallery .v-head a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 10px;
+  font-weight: 500;
+}
+.create-grid { display: grid; gap: 24px 18px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.create-grid img { display: block; width: 100%; aspect-ratio: 1.6; object-fit: cover; border-radius: 14px; }
+.create-grid h2, .batch-title { font: 500 25px/1.15 var(--serif); letter-spacing: -.035em; margin: 12px 0 2px; }
+.create-grid p { color: var(--muted); margin: 0; }
+.batch-title { border-top: 1px solid var(--line); margin-top: 80px; padding-top: 28px; }
+
+main:has(.clip-upload, .live-panel) > h1, main:has(.scene-grid) > h1, main:has(.composition) > h1.prompt {
+  font: 600 clamp(36px, 5vw, 56px)/1.04 var(--serif);
+  letter-spacing: -.04em;
+  margin: 0;
+}
+@media (min-width: 720px) {
+  main.wide:has(.create-gallery), main.wide:has(.clip-upload, .live-panel), main.wide:has(.composition), main:has(.scene-grid) {
+    max-width: none;
+    margin-top: 0;
+    padding: 38px 12px;
+  }
+  main.wide .clip-upload, main.wide .live-panel { display: grid; align-items: start; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+}
+@media (max-width: 1080px) {
+  .create-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .create-grid { grid-template-columns: 1fr; }
+  .create-gallery .v-head h1 { font-size: 40px; }
+}

@@ -597,7 +597,7 @@ function compositionScreen(single, reel = false) {
     el("p", { class: "muted", text: "Only spelling is corrected. You review every change." }), go);
   return [
     el("a", { class: "back", href: "#/words", text: "‹ Words" }),
-    reel ? el("h1", { class: "prompt", text: "From text" }) : el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
+    reel ? el("h1", { class: "prompt", text: "Text reel" }) : el("h1", { class: "prompt" }, single ? "Quote " : "Text ", el("em", { text: single ? "card" : "carousel" })),
     el("form", { class: reel ? "composition reel-compose" : "composition", onsubmit: submit }, editor, preview, actions),
   ];
 }
@@ -1841,7 +1841,7 @@ async function render(keepScroll) {
   const y = window.scrollY;
   const focused = keepScroll && view.querySelector(".opening, .overview, .library") && view.querySelector(":focus");
   const library = nodes[0]?.matches?.(".library");
-  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening, .overview, .shelf")));
+  view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .library, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
   drawn = failed ? "" : route;
   if (keepScroll) {

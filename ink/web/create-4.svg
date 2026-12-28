@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice">
+<rect x="0" y="0" width="640" height="360" fill="#da875d">
+</rect>
+<rect x="0" y="0" width="234" height="360" fill="#f4c882">
+</rect>
+<circle cx="503" cy="80" r="101" fill="#f1ac68">
+</circle>
+<g transform="translate(126 339) rotate(-65) scale(1)">
+<path fill="#3c7061" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<g transform="translate(126 339) rotate(-43) scale(1)">
+<path fill="#225048" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<g transform="translate(126 339) rotate(-21) scale(1)">
+<path fill="#3c7061" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<g transform="translate(126 339) rotate(1) scale(1)">
+<path fill="#225048" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<g transform="translate(126 339) rotate(23) scale(1)">
+<path fill="#3c7061" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<g transform="translate(126 339) rotate(45) scale(1)">
+<path fill="#225048" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<g transform="translate(126 339) rotate(67) scale(1)">
+<path fill="#3c7061" d="M0 0Q-50-126 0-207Q48-110 0 0">
+</path>
+</g>
+<path fill="#17283a" d="M182 360Q202 256 291 246L381 236Q474 239 529 360Z">
+</path>
+<path fill="#a84d32" d="M293 141H370L381 252Q329 300 291 246Z">
+</path>
+<path fill="#d97b4f" d="M286 111Q370 37 397 96L402 139 421 166 399 170Q400 241 346 218L286 173Z">
+</path>
+<circle cx="327" cy="94" r="71" fill="#17283a">
+</circle>
+<circle cx="366" cy="78" r="44" fill="#17283a">
+</circle>
+<circle cx="280" cy="133" r="42" fill="#17283a">
+</circle>
+<circle cx="261" cy="75" r="47" fill="#17283a">
+</circle>
+<circle cx="378" cy="140" r="5" fill="#17283a">
+</circle>
+<circle cx="307" cy="150" r="39" fill="#e7c698">
+</circle>
+<circle cx="307" cy="150" r="31" fill="#334356">
+</circle>
+<circle cx="307" cy="150" r="22" fill="#17283a">
+</circle>
+<path fill="#ffefc9" d="M296 123Q291 23 367 36Q282 10 285 125Z">
+</path>
+<g transform="translate(440 188) rotate(-26) scale(1)">
+<rect x="-5" y="24" width="10" height="180" fill="#17283a">
+</rect>
+<rect x="-20" y="0" width="40" height="45" fill="#17283a">
+</rect>
+<circle cx="0" cy="0" r="20" fill="#17283a">
+</circle>
+<circle cx="0" cy="45" r="20" fill="#17283a">
+</circle>
+</g>
+<circle cx="244" cy="77" r="15" fill="#e73f32">
+</circle>
+<circle cx="244" cy="77" r="7" fill="white">
+</circle>
+</svg>

@@ -158,5 +158,5 @@ function liveScreen() {
     visibility();
   };
   visibility();
-  return [...header("Something live", "#/home"), panel];
+  return [...header("Live with OBS", "#/words"), panel];
 }

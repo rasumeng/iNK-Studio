@@ -74,6 +74,24 @@ function useWords(text, style = "btn secondary") {
   } });
 }
 
+function createGallery() {
+  const examples = [
+    ["compose", "Carousel", "Split your writing across swipeable slides."],
+    ["card", "Quote card", "Give one line a page of its own."],
+    ["reel/text", "Text reel", "Set your words in motion, line by line."],
+    ["reel/generate", "Moving-picture reel", "Pair your text with illustrated scenes."],
+    ["live", "Live with OBS", "Mark moments while you record."],
+  ];
+  return el("section", { class: "create-gallery" },
+    el("div", { class: "v-head" },
+      el("h1", {}, "Create ", el("em", {}, "something")),
+      el("a", { href: "#/videos" }, el("span", { "aria-hidden": "true" }, "\u25b7"), "Start with video")),
+    el("div", { class: "create-grid" }, examples.map(([path, title, description], index) =>
+      el("a", { href: "#/" + path },
+        el("img", { src: "/static/create-" + index + ".svg", alt: "" }),
+        el("h2", {}, title), el("p", {}, description)))));
+}
+
 function wordsScreen() {
   const key = WORDS_DRAFT, draft = readDraft(key);
   const text = el("textarea", { class: "poem", rows: 5, placeholder: "Write or paste your text here" });
@@ -145,7 +163,8 @@ function wordsScreen() {
     }
   }
   update();
-  return [...header("Words", "#/home"),
+  return [createGallery(),
+    el("h2", { class: "batch-title", text: "Make several formats from one text" }),
     el("div", { class: "btns" }, el("a", { class: "chip", href: "#/live", text: "Something live" }),
       el("a", { class: "chip", href: "#/upload", text: "Upload and edit" })),
     el("form", { class: "words", oninput: remember, onsubmit: submit },
