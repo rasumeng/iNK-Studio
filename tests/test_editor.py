@@ -99,15 +99,16 @@ def test_the_author_picks_the_model():
     assert helper.models("codex", {"editor_model": "claude-other"}) == ([], "")
 
 
-def test_captions_keep_off_the_mouth():
-    def height(face, place="low", placed=False, zoom=1):
-        return editor.caption_height({"place": place, "placed": placed, "shots": [{"layout": "full", "zoom": zoom}]}, face)
-    assert height([0.5, 0.36, 0.3]) == 1170  # room under the chin
-    assert 1170 < height([0.5, 0.42, 0.42]) <= 1240  # just under it
-    assert height([0.5, 0.55, 0.4]) == 360  # the face is low: above it
-    assert height([0.5, 0.42, 0.42], zoom=1.5) == 360  # a camera move makes the face larger
-    assert height([0.5, 0.25, 0.3], "high") == 1170  # and the other way round
-    assert height([0.5, 0.55, 0.4], placed=True) == 1170  # the author chose this
+def test_captions_keep_off_the_mouth_and_the_editor_knows_where_they_are():
+    assert editor.caption_height({}, [0.5, 0.36, 0.3]) == 1170  # room under the chin
+    low_face = [0.5, 0.547, 0.26]
+    assert editor.caption_height({}, low_face) == 360  # above a face that is low in the picture
+    assert editor.caption_height({"place": "low"}, low_face) == 1170  # the author chose this
+    brief = editor._brief(HEARD, {}, [], low_face, 360)
+    assert "the captions take y = 245 to 475" in brief and "x = 400 to 680" in brief
+    made = {**editor.clean(PLAN, HEARD), "caption": 360}
+    assert editor.film(HEARD, {}, made)["caption"] == 360 and editor.film(HEARD, {}, made)["place"] == "high"
+    assert editor.film(HEARD, {"place": "low"}, made)["caption"] == 1170
 
 
 def test_a_missing_sign_in_says_what_to_do(monkeypatch):

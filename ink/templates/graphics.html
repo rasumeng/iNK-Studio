@@ -113,7 +113,7 @@
     // Back to the full picture is a cut: a move would leave the graphic's place empty on the way.
     const u = now.layout === "full" && was.layout !== "full" ? 1 : inOut((t - now.start) / MOVE);
     const a = LAYOUTS[was.layout].speaker, b = LAYOUTS[now.layout].speaker;
-    return { name: now.layout, rect: b.map((v, k) => lib.lerp(a[k], v, u)), zoom: lib.lerp(was.zoom, now.zoom, u) };
+    return { name: now.layout, was: was.layout, u, rect: b.map((v, k) => lib.lerp(a[k], v, u)), zoom: lib.lerp(was.zoom, now.zoom, u) };
   }
 
   function drawArt(art, i, t) {
@@ -134,7 +134,7 @@
   }
 
   const CAPTION = { full: [110, 860], split: [90, 900], corner: [450, 500], away: [110, 860] };
-  function drawCaption(t, name) {
+  function drawCaption(t, { name, was, u, rect }) {
     const p = $("caption"), shot = film.shots.find((s) => s.start <= t && t < s.end);
     const line = shot && !shot.captions ? null : film.captions.find((c) => c.times[0] <= t && t < c.end);
     if (!line) return p.replaceChildren();
@@ -148,7 +148,9 @@
     });
     p.className = film.look + (line.words.length <= 4 && name !== "corner" ? " big" : "");
     const [left, width] = CAPTION[name];
-    const y = { full: film.caption, split: 1060, corner: 1230, away: 1170 }[name];
+    let y = { full: film.caption, split: 1060, corner: 1230, away: 1170 }[name];
+    // While the speaker moves down, captions ride on the edge above them instead of crossing the face.
+    if (name === "split" && was === "full" && u < 1) y = film.caption < 1060 ? Math.max(film.caption, rect[1]) : lib.lerp(film.caption, 1060, u);
     p.style.cssText = `left:${left}px;width:${width}px;top:${y}px`;
     p.replaceChildren(box);
   }
@@ -160,7 +162,7 @@
     if (film.speaker) place(now.rect, now.zoom);
     $("speaker").hidden = !film.speaker;
     arts.forEach((art, i) => drawArt(art, i, t));
-    drawCaption(t, now.name);
+    drawCaption(t, now);
   }
 
   async function show(url) {
