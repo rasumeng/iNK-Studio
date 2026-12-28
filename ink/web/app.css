@@ -880,7 +880,7 @@ input.text[hidden] { display: none; }
   .top .online { order: 1; border-top: 1px solid var(--line); padding: 20px 4px 0; margin: 14px 12px 0; gap: 10px; }
   main { margin-top: 0; padding-top: 32px; }
   main.wide { margin-top: 0; }
-  main:has(.shelf) { padding-top: 0; }
+  main:has(.shelf) { padding-top: 30px; }
 }
 .shelf { overflow-wrap: anywhere; }
 .shelf [hidden] { display: none; }
@@ -918,7 +918,7 @@ input.text[hidden] { display: none; }
 .v-thumb img { position: absolute; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .v-card[aria-expanded=true] .v-thumb, .v-card:hover .v-thumb { outline: 3px solid var(--accent); outline-offset: 2px; }
 .v-time { position: absolute; bottom: 8px; right: 8px; background: #000c; color: white; font-size: 12px; padding: 2px 5px; border-radius: 5px; }
-.v-time:empty { display: none; }
+.v-time:empty { opacity: 0; } /* still on screen, so it is seen and its length asked for */
 .v-meta { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .v-state { display: block; margin-top: 5px; }
 .v-state::before { content: ""; display: inline-block; width: 7px; height: 7px; background: currentColor; border-radius: 50%; margin-right: 7px; vertical-align: middle; }
