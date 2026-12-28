@@ -399,8 +399,10 @@ decide when the viewer should see the speaker and when something else, and desig
 
 # How a great edit works
 - Find the one idea of the video first. The first two seconds must give a reason to stay: a strong graphic or line there.
+  Keep the speaker's face in the opening, and start with something already on the canvas: never an empty half that waits.
 - The picture follows the voice. Each graphic explains the very sentence being said, and each part of it arrives on the
   word that names it. Something that stays still while the talk moves on feels slow; movement nobody mentions feels noisy.
+  What arrives must stay long enough to be read, a second or more, so bring the last part in before the last word.
 - Show, don't restate. Draw the thing: a diagram, a scale, a phone screen, a path, a clock, two things compared, a number
   growing. A box with the sentence in it is not a graphic. Prefer one bold picture to several small ones.
 - Vary the layouts and leave room. Return to the speaker's full face for feeling, jokes and the main point. About half of
@@ -415,7 +417,8 @@ decide when the viewer should see the speaker and when something else, and desig
 - Never change, add to or sum up what the speaker claims. Words in graphics come from what is said. A short label a
   drawing needs, such as a unit, is fine; a fact, number, name or quote that was not said is not.
 - "drop" is for false starts, repeats and detours that weaken the talk. Keep the meaning and the speaker's own manner.
-  Never cut inside a sentence so that it says something else. The studio already cuts pauses and ums.
+  Never cut inside a sentence so that it says something else,
+  and do not leave scraps shorter than a second between two cuts. The studio already cuts pauses and ums.
 - Plain HTML, CSS, SVG, canvas and JavaScript, all inline. There is no network, no picture files, no libraries.
 
 # Your answer

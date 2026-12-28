@@ -830,7 +830,7 @@ function clipEditor(clip, ask, drop, signal) {
       for (const button of menu.children) button.setAttribute("aria-pressed", String(button.value === id));
       go.textContent = edit ? "Ask " + EDITORS[id] + " to change it" : "Edit with " + EDITORS[id];
       goes.textContent = "The words you say and some still pictures go to " + EDITORS[id] +
-        ". The video and its sound stay on your laptop. It takes several minutes.";
+        ". The video and its sound stay on your laptop. It takes about 10 minutes.";
     }
     for (const one of editors) {
       const button = sceneButton(one.name, () => choose(one.id));
