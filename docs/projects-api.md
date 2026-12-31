@@ -249,6 +249,25 @@ second halves made by earlier splits. Each result is checked like a save.
   file over 2 minutes) with `split`, `trim` and `remove` operations, never text. It is `working` while the words are
   heard, then `ready`, or `failed` with an `error` that starts "Nothing was changed:".
 
+## Moments and extract
+
+`capabilities` has `moments: true`; without it, hide the feature. All under `/api/projects/{id}`.
+
+| Call | Body | Answer |
+| --- | --- | --- |
+| `GET /assets/{aid}/moments` | | `{state, share, error, moments}` |
+| `POST /assets/{aid}/moments` | | starts looking (again, when `ready`), hearing the words first if needed; the same object |
+| `POST /tools/extract` | `{asset_id, in_ms, out_ms, ratio, name}` | a new project, as `GET /api/projects/{id}` |
+
+- `state`: `none`, `queued`, `running` (`share` 0 to 1, else null), `ready` or `error`. Each change sends `/api/events`.
+- `moments`, best first and empty unless `ready`: `{start_ms, end_ms, why, text}`. `why` is a fixed phrase such as
+  "tells a story", or `""`. `text` is the words said in it, with the author's corrections. A file under 2 minutes, or
+  with little speech, is `ready` with `[]`.
+- The model in `config.json` picks them; with none, longer pauses do. Kept in `<project>/words/<asset id>.moments.json`.
+- Extract makes a project with one clip of that stretch, captions `On`, fit `cover`; `ratio` and `name` as in a new
+  project. The asset keeps its id and what was heard. An imported file is hard-linked (copied if that fails). The
+  project it came from is not changed. 400 bad value, 404 no such project, 409 missing media.
+
 ## Not built yet
 
 - Deleting a project or asset, and pruning old revisions.

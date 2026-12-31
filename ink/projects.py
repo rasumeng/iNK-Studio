@@ -6,8 +6,10 @@ here is exported. Times are whole milliseconds. The author's text is kept exactl
 
 import json
 import math
+import os
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -67,7 +69,7 @@ def capabilities():
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
-            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True,
+            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True, "moments": True,
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -209,6 +211,42 @@ def create(root, name="Untitled sequence", ratio="16:9"):
 def load(root, config, project_id):
     folder = _folder(root, project_id)
     return _view(root, config, project_id, _latest(folder), _assets(folder))
+
+
+def extract(root, config, project_id, payload):
+    """A new project with one captioned clip of one stretch of a video or sound. This project is only read."""
+    _keys(payload, ("asset_id", "in_ms", "out_ms", "ratio", "name"), "an extract")
+    source = _folder(root, project_id)
+    asset = next((a for a in _assets(source) if a["id"] == payload.get("asset_id")), None)
+    if not asset or asset["kind"] == "image":
+        raise ValueError("asset_id names a video or sound of this project")
+    wanted = {"asset_id": asset["id"], "in_ms": payload.get("in_ms"), "out_ms": payload.get("out_ms"),
+              "props": {"captions": "On", "fit": "cover"}}
+    doc = {"schema": SCHEMA, "id": _new_id("p"), "revision": 1, "timebase": TIMEBASE, "saved_at": _now(),
+           **_document({"name": payload.get("name", "Untitled sequence"), "ratio": payload.get("ratio", "16:9"),
+                        "tracks": [{"kind": "sequence", "clips": [wanted]}]}, {asset["id"]: asset})}
+    path = _media(root, config, source, asset)
+    if not path:
+        raise Conflict("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
+    # built under a name that is no project, then renamed: it is there whole or not at all
+    made = Path(tempfile.mkdtemp(dir=source.parent, prefix=".tmp-"))
+    try:
+        (made / "revisions").mkdir()
+        _commit(made, doc)
+        jobs._write(made / "assets.json", jobs._dump([asset]))
+        if asset["source"]["type"] == "import":
+            (made / "media").mkdir()
+            try:
+                os.link(path, made / "media" / asset["file"])
+            except OSError:
+                shutil.copyfile(path, made / "media" / asset["file"])
+        (made / "words").mkdir()
+        for kept in (source / "words").glob(f"{asset['id']}.*"):  # heard, corrected, moments: nothing is heard twice
+            shutil.copyfile(kept, made / "words" / kept.name)
+        jobs.replace(made, source.parent / doc["id"])
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
+    return _view(root, config, doc["id"], doc, [asset])
 
 
 def _summary(doc):

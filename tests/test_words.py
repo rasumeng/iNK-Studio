@@ -7,7 +7,7 @@ from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F4
 from test_sequence import _wait
 from test_server import client  # noqa: F401
 
-from ink import projects, proposals, recording, sequence
+from ink import llm, moments, projects, proposals, recording, sequence
 
 HEARD = {"words": [["pelican", 0.2], ["um", 0.5], ["harbor", 1.6]], "quiet": [[0.8, 1.6]]}
 
@@ -127,3 +127,58 @@ def test_a_cancel_kills_ffmpeg(tmp_path):
     except sequence.Cancelled:
         pass
     out.unlink()  # on Windows this fails while ffmpeg still holds it
+
+
+def test_moments_are_found_with_no_model_and_extracted(client, root, files, monkeypatch):
+    project, video, url = _setup(client, files, monkeypatch)
+    at = f"{url}/assets/{video['id']}"
+    empty = {"state": "none", "share": None, "error": None, "moments": []}
+    assert client.get(f"{at}/moments").json() == empty
+    client.post(f"{at}/moments")  # two seconds: nothing to pick
+    _wait(client)
+    assert client.get(f"{at}/moments").json() == {**empty, "state": "ready"}
+    client.put(f"{at}/words", json={"i": 0, "text": "gull"})
+    monkeypatch.setattr(moments, "find", lambda words, seconds, model="", **kw: (
+        [{"start": 0.1, "end": 9.0, "why": ""}], False))
+    client.post(f"{at}/moments")
+    _wait(client)
+    assert client.get(f"{at}/moments").json()["moments"] == [
+        {"start_ms": 100, "end_ms": video["duration_ms"], "why": "", "text": "gull um harbor"}]
+
+    body = {"asset_id": video["id"], "in_ms": 100, "out_ms": 1900, "ratio": "9:16", "name": "Made-up part"}
+    for bad in ({"asset_id": "a_none"}, {"in_ms": 1900}, {"out_ms": 9_000_000}, {"ratio": "2:1"}, {"text": "x"}):
+        assert client.post(f"{url}/tools/extract", json={**body, **bad}).status_code == 400, bad
+    before = client.get(url).json()
+    made = client.post(f"{url}/tools/extract", json=body).json()
+    clip = made["tracks"][0]["clips"][0]
+    assert (clip["in_ms"], clip["out_ms"], clip["props"]["captions"], clip["props"]["fit"]) == (100, 1900, "On", "cover")
+    assert made["id"] != project["id"] and made["ratio"] == "9:16" and made["assets"][0]["status"] == "ok"
+    assert client.get(url).json() == before
+    new = f"/api/projects/{made['id']}/assets/{video['id']}"
+    assert client.get(f"{new}/words").json()["words"][0]["text"] == "gull"
+    assert client.get(f"{new}/moments").json()["state"] == "ready"
+    assert client.get(f"{new}/media").content == files["video"].read_bytes()
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(projects.shutil, "copyfile", fail)
+    there = sorted((root / ".projects").iterdir())
+    assert client.post(f"{url}/tools/extract", json=body).status_code == 500
+    assert sorted((root / ".projects").iterdir()) == there
+
+
+def test_a_long_one_is_searched_by_pauses_when_no_model_answers(client, files, monkeypatch):
+    _, video, url = _setup(client, files, monkeypatch)
+    said = [[f"word{i}{'.' if i % 8 == 7 else ''}", i * 0.5 + i // 8] for i in range(480)]  # 5 made-up minutes
+    monkeypatch.setattr(recording, "hear", lambda path, info, tell=None: {
+        "words": said, "quiet": []})
+    monkeypatch.setattr(llm, "video_moments", lambda *a, **kw: None)
+    real = projects._assets
+    monkeypatch.setattr(projects, "_assets", lambda folder: [{**a, "duration_ms": 300_000} for a in real(folder)])
+    at = f"{url}/assets/{video['id']}/moments"
+    client.post(at)
+    _wait(client)
+    found = client.get(at).json()
+    assert found["state"] == "ready" and found["moments"], found
+    assert all(0 <= m["start_ms"] < m["end_ms"] <= 300_000 and m["why"] == "" and m["text"] for m in found["moments"])

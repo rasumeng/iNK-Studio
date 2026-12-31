@@ -1401,6 +1401,25 @@ def create_app(config=None, run=None, token=None, pairing=None):
         asset, name = _words_of(project_id, asset_id)
         return _project(words.stretch, root, project_id, asset, dict(worker.progress.get(name, {})), in_ms, out_ms)
 
+    def _moments_view(project_id, asset):
+        name = f"moments:{project_id}:{asset['id']}"
+        return words.moments_view(root, project_id, asset, dict(worker.progress.get(name, {})))
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/moments")
+    def project_moments(project_id: str, asset_id: str):
+        return _moments_view(project_id, _words_of(project_id, asset_id)[0])
+
+    @app.post("/api/projects/{project_id}/assets/{asset_id}/moments")
+    def project_find_moments(project_id: str, asset_id: str):
+        asset = _words_of(project_id, asset_id)[0]
+        worker.task(f"moments:{project_id}:{asset_id}", lambda tell: words.start(
+            root, config, project_id, asset, lambda *about: words.find_moments(*about, tell)))
+        return _moments_view(project_id, asset)
+
+    @app.post("/api/projects/{project_id}/tools/extract")
+    def project_extract(project_id: str, payload: dict = Body(...)):
+        return _project(projects.extract, root, config, project_id, payload, changed=True)
+
     @app.post("/api/projects/{project_id}/tools/pauses")
     def project_pauses(project_id: str, payload: dict = Body(...)):
         record = _project(proposals.prepare_pauses, root, project_id, payload, changed=True)
