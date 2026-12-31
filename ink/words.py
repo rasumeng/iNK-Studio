@@ -183,6 +183,9 @@ def start(root, config, project_id, asset, work=listen):
         raise ValueError("the laptop could not hear this: see serve.log") from None
 
 
+QUICK = 0.4  # seconds: a caption on screen for less is only a flash
+
+
 def lines(words, in_ms, out_ms, style="Clean"):
     """Caption lines for one stretch of a file, counted from its start:
     [{"text", "start_ms", "end_ms", "words": [{"text", "start_ms"}]}]."""
@@ -211,6 +214,10 @@ def _shorter(made, most, seconds):
         edges = [round(len(phrase) * k / count) for k in range(count + 1)]
         out += [{"words": [w for w, _ in phrase[a:b]], "times": [at for _, at in phrase[a:b]]}
                 for a, b in zip(edges, edges[1:])]
+    for i in range(len(out) - 2, -1, -1):  # words said too quickly to read alone are shown with the next ones
+        if out[i + 1]["times"][0] - out[i]["times"][0] < QUICK:
+            after = out.pop(i + 1)
+            out[i] = {key: out[i][key] + after[key] for key in ("words", "times")}
     for line, after in zip(out, [*out[1:], None]):
         end = min(line["times"][-1] + 1.2, seconds)
         line["end"] = round(min(end, after["times"][0]) if after else end, 3)

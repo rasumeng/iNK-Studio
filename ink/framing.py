@@ -49,10 +49,14 @@ def view(root, project_id, asset, progress, ratio):
         raise ValueError("only a video has a picture to follow")
     if ratio not in projects.RATIOS:
         raise ValueError(f"ratio must be one of: {', '.join(projects.RATIOS)}")
-    found = cached(root, project_id, asset)
+    across, down = map(int, ratio.split(":"))
+    # With nothing at the sides to choose from, the middle is all there is, as sequence.render draws it.
+    found = ({"size": [asset["width"], asset["height"]], "looks": [[0, 0.5, False]]}
+             if asset["width"] and asset["width"] * down <= asset["height"] * across
+             else cached(root, project_id, asset))
     state = progress.get("state")
     state = "ready" if found else state if state in ("queued", "running", "error") else "none"
-    moves = frame.camera(found, tuple(map(int, ratio.split(":")))) if found else []
+    moves = frame.camera(found, (across, down)) if found else []
     return {"state": state, "share": progress.get("share") if state == "running" else None,
             "error": progress.get("error") if state == "error" else None,
             "found": bool(found) and any(x is not None for _, x, _ in found["looks"]),

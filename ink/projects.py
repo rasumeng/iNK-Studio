@@ -1,4 +1,4 @@
-"""Saved projects for the local editor: a sequence of clips and the media it uses, with every revision kept.
+"""Saved projects for the local editor: a sequence of clips, layers over it and the media, with every revision kept.
 
 A project is <jobs>/.projects/<id>/: revisions/000001.json ... (the highest number is the project), assets.json
 and media/ for imported files. It is not a job, so nothing that lists, draws or approves jobs sees it, and nothing
@@ -27,6 +27,10 @@ MAX_TEXT = 20_000
 MAX_CLIPS = 500
 SHORTEST = 50  # ms a clip must last
 LONGEST_STILL = 3_600_000  # ms a picture or title card may last
+MAX_LAYERS = 100
+SHORTEST_LAYER = 500  # ms
+LONGEST_LAYER_STILL = 60_000  # ms a picture may lie over the sequence
+PLACES = {"Full": (0, 0, 1, 1), "Top": (0, 0, 1, 0.5), "Corner": (0.56, 0.08, 0.38, 0.24)}  # x, y, w, h of the canvas
 MAX_IMPORT = 2_000_000_000
 STRIP = 40  # frames in the timeline's strip of a video
 NUMBERS = {  # prop: (default, lowest, highest)
@@ -66,7 +70,8 @@ class Unsupported(ValueError):
 
 
 def capabilities():
-    return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": ["sequence"], "max_tracks": 1,
+    return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": ["sequence", "layers"],
+            "max_tracks": 2, "max_layers": MAX_LAYERS, "places": {k: list(v) for k, v in PLACES.items()},
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
@@ -99,7 +104,7 @@ def _numbers(folder):
 def _read(folder, number):
     doc = json.loads((folder / "revisions" / f"{number:06}.json").read_text(encoding="utf-8"))
     for track in doc["tracks"]:  # a revision saved before a setting existed has its default
-        for c in track["clips"]:
+        for c in track["clips"] if track["kind"] == "sequence" else []:
             c["props"] = {**DEFAULT_PROPS, **c["props"]}
     return doc
 
@@ -179,21 +184,72 @@ def _clip(given, assets, used):
             "props": _props(given.get("props", {}))}
 
 
+def _layer(given, assets, used):
+    """A picture or video shown over the sequence, tied to a moment of a recording rather than of the timeline."""
+    def asset(of, kinds):
+        found = assets.get(of) if isinstance(of, str) else None
+        return found if found and found["kind"] in kinds else None
+
+    _keys(given, ("id", "asset_id", "over", "in_ms", "out_ms", "place"), "a layer")
+    shown = asset(given.get("asset_id"), ("video", "image"))
+    if not shown:
+        raise ValueError("a layer shows a video or picture of this project")
+    start, end, still = given.get("in_ms"), given.get("out_ms"), shown["kind"] == "image"
+    most = LONGEST_LAYER_STILL if still else shown["duration_ms"]
+    if (type(start) is not int or type(end) is not int or not 0 <= start <= end - SHORTEST_LAYER or end > most
+            or still and start):
+        raise ValueError(f"a layer's in_ms and out_ms are whole milliseconds, at least {SHORTEST_LAYER} apart, "
+                         f"out_ms up to {most}; a picture starts at 0")
+    over = _keys(given.get("over"), ("asset_id", "at_ms"), "over")
+    under, at = asset(over.get("asset_id"), ("video", "audio")), over.get("at_ms")
+    if not under or type(at) is not int or not 0 <= at <= under["duration_ms"]:
+        raise ValueError("over names a video or sound of this project and a time in it, in whole milliseconds")
+    place = given.get("place", "Full")
+    if not isinstance(place, str) or place not in PLACES:
+        raise ValueError(f"place must be one of: {', '.join(PLACES)}")
+    return {"id": _id(given.get("id"), "c", used), "asset_id": shown["id"],
+            "over": {"asset_id": under["id"], "at_ms": at}, "in_ms": start, "out_ms": end, "place": place}
+
+
+def placed(doc):
+    """[(layer, start_ms, end_ms)] on the timeline of the layers that show, bottom first. The page uses the same rule."""
+    clips, total = [], 0
+    for c in doc["tracks"][0]["clips"]:
+        clips.append((c, total))
+        total += c["out_ms"] - c["in_ms"]
+    found = []
+    for layer in (layer for track in doc["tracks"][1:] for layer in track["clips"]):
+        at, length = layer["over"]["at_ms"], layer["out_ms"] - layer["in_ms"]
+        for c, t0 in clips:  # the first clip that holds any of the moment
+            if c["asset_id"] == layer["over"]["asset_id"] and c["out_ms"] > at and c["in_ms"] < at + length:
+                start = t0 + max(0, at - c["in_ms"])
+                found.append((layer, start, min(total, start + length)))
+                break
+    return found
+
+
 def _document(given, assets):
     """The author's part of a project, checked."""
     name = _text(given.get("name"), "name", MAX_NAME)
     if given.get("ratio") not in RATIOS:
         raise ValueError(f"ratio must be one of: {', '.join(RATIOS)}")
     tracks = given.get("tracks")
-    if not isinstance(tracks, list) or len(tracks) != 1:
-        raise ValueError("this version has exactly one sequence track")
+    if not isinstance(tracks, list) or len(tracks) not in (1, 2):
+        raise ValueError("a project has a sequence track, and may have a layers track after it")
     track, used = _keys(tracks[0], ("id", "kind", "clips"), "a track"), set()
     clips = track.get("clips")
     if track.get("kind") != "sequence" or not isinstance(clips, list) or len(clips) > MAX_CLIPS:
         raise ValueError(f"the track is a 'sequence' of up to {MAX_CLIPS} clips")
-    return {"name": name, "ratio": given["ratio"], "tracks": [
-        {"id": _id(track.get("id"), "t", used), "kind": "sequence",
-         "clips": [_clip(c, assets, used) for c in clips]}]}
+    out = [{"id": _id(track.get("id"), "t", used), "kind": "sequence",
+            "clips": [_clip(c, assets, used) for c in clips]}]
+    for track in tracks[1:]:
+        _keys(track, ("id", "kind", "clips"), "a track")
+        layers = track.get("clips")
+        if track.get("kind") != "layers" or not isinstance(layers, list) or len(layers) > MAX_LAYERS:
+            raise ValueError(f"the second track is 'layers', of up to {MAX_LAYERS}")
+        out.append({"id": _id(track.get("id"), "t", used), "kind": "layers",
+                    "clips": [_layer(c, assets, used) for c in layers]})
+    return {"name": name, "ratio": given["ratio"], "tracks": out}
 
 
 def _view(root, config, project_id, doc, assets):
@@ -237,25 +293,33 @@ def extract(root, config, project_id, payload):
         raise Conflict("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
     if asset["kind"] == "video" and wider(path, doc["ratio"]):
         doc["tracks"][0]["clips"][0]["props"]["fit"] = "follow"
+    layers = [c for track in _latest(source)["tracks"][1:] for c in track["clips"]  # those of a moment in the stretch
+              if c["over"]["asset_id"] == asset["id"] and wanted["in_ms"] <= c["over"]["at_ms"] < wanted["out_ms"]]
+    if layers:
+        doc["tracks"].append({"id": _new_id("t"), "kind": "layers", "clips": layers})
+    used = {asset["id"], *(c["asset_id"] for c in layers)}
+    taken = [a for a in _assets(source) if a["id"] in used]
     # built under a name that is no project, then renamed: it is there whole or not at all
     made = Path(tempfile.mkdtemp(dir=source.parent, prefix=".tmp-"))
     try:
         (made / "revisions").mkdir()
         _commit(made, doc)
-        jobs._write(made / "assets.json", jobs._dump([asset]))
-        if asset["source"]["type"] == "import":
-            (made / "media").mkdir()
-            try:
-                os.link(path, made / "media" / asset["file"])
-            except OSError:
-                shutil.copyfile(path, made / "media" / asset["file"])
+        jobs._write(made / "assets.json", jobs._dump(taken))
+        for one in taken:
+            at = _media(root, config, source, one) if one["source"]["type"] == "import" else None
+            if at:  # a layer's file that is missing stays missing
+                (made / "media").mkdir(exist_ok=True)
+                try:
+                    os.link(at, made / "media" / one["file"])
+                except OSError:
+                    shutil.copyfile(at, made / "media" / one["file"])
         (made / "words").mkdir()
         for kept in (source / "words").glob(f"{asset['id']}.*"):  # heard, corrected, moments: nothing is heard twice
             shutil.copyfile(kept, made / "words" / kept.name)
         jobs.replace(made, source.parent / doc["id"])
     finally:
         shutil.rmtree(made, ignore_errors=True)
-    return _view(root, config, doc["id"], doc, [asset])
+    return _view(root, config, doc["id"], doc, taken)
 
 
 def _summary(doc):

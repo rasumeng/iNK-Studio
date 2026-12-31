@@ -91,13 +91,24 @@ function nearestRatio(item, limits, fallback) {
   return limits.ratios.reduce((a,b) => distance(a) <= distance(b) ? a : b);
 }
 
+function layerStart(clips, layer) {
+  const { asset_id, at_ms } = layer.over;
+  let time = 0;
+  for (const c of clips) {
+    if (c.asset_id === asset_id && c.out_ms > at_ms && c.in_ms < at_ms + layer.out_ms - layer.in_ms)
+      return (time + Math.max(0, at_ms - c.in_ms)) / 1000;
+    time += c.out_ms - c.in_ms;
+  }
+  return null;
+}
+
 function workspaceScreen(project, limits, previewOnly = false) {
   const state = { project_id: project.id };
   const basePath = PROJECTS + "/" + state.project_id;
   function readProject(doc) {
     const track = doc.tracks[0];
     Object.assign(state, { revision: doc.revision, track_id: track.id, name: doc.name, ratio: doc.ratio,
-      assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
+      layers:doc.tracks[1] ?? null, layerId:null, assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
   }
   readProject(project);
 
@@ -184,13 +195,14 @@ function workspaceScreen(project, limits, previewOnly = false) {
     showTracks();
     scroll.scrollLeft = tracks.clientWidth * state.time / (total() || 1) - scroll.clientWidth / 2;
   }
-  const removeClip = button("Remove", () => selected() && reorder(state.selected, null));
+  const removeClip = button("Remove", () => activeLayer() ? removeLayer(activeLayer()) : selected() && reorder(state.selected, null));
   const zoomOut = button("−", () => magnify(zoom / 2));
   const zoomIn = button("+", () => magnify(zoom * 2));
   const fit = button("Fit", () => magnify(1));
+  const hiddenLayers = el("div");
   const timeline = el("section", { class:"ws-timeline", "aria-label":"Timeline" },
     row(split, removeClip, zoomOut, zoomIn, fit),
-    scroll);
+    scroll, hiddenLayers);
   const tabs = el("div", { class:"ws-tabs" }, button("Media", () => switchTab("library")), button("Tools", () => switchTab("tools")));
   function switchTab(id) {
     root.dataset.tab = id;
@@ -364,7 +376,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const alerts = row(conflict, retrySave);
   alerts.classList.add("ws-alerts");
   function content() {
-    return { name: state.name, ratio: state.ratio, tracks: [{ id: state.track_id, kind: "sequence", clips: state.clips }] };
+    const tracks = [{ id: state.track_id, kind: "sequence", clips: state.clips }];
+    if (state.layers) tracks.push(state.layers);
+    return { name: state.name, ratio: state.ratio, tracks };
   }
   let baseline = JSON.stringify(content());
   function indicate() {
@@ -496,7 +510,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   };
   function snapshot() {
     const { name, clips, selected, time, ratio } = state;
-    return { name, clips: structuredClone(clips), selected, time, ratio };
+    return { name, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
   }
   function remember() {
     pause(); state.undo.push(snapshot());
@@ -547,7 +561,43 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function importFiles(files) {
     if (files.length) ingest(files);
   }
+  const layers = () => limits.places ? state.layers?.clips ?? [] : [];
+  const activeLayer = () => layers().find(l => l.id === state.layerId);
+  const maxLength = l => asset(l).kind === "image" ? 60000 : asset(l).duration_ms;
+  function anchor(time) {
+    let best = null, distance = Infinity, start = 0;
+    for (const c of state.clips) {
+      const end = start + c.out_ms - c.in_ms;
+      if (["audio","video"].includes(asset(c).kind)) {
+        const point = Math.max(start, Math.min(end - 1, Math.round(time * 1000)));
+        const gap = Math.abs(point - time * 1000);
+        if (gap < distance) {
+          best = { asset_id:c.asset_id, at_ms:c.in_ms + point - start };
+          distance = gap;
+        }
+      }
+      start = end;
+    }
+    return best;
+  }
+  function selectLayer(l) {
+    state.layerId = l.id;
+    pane = "Clip";
+    switchTab("tools");
+    showInspector();
+    showTracks();
+    tracks.querySelector('[aria-pressed=true][data-layer]')?.focus({ preventScroll:true });
+  }
+  function removeLayer(l) {
+    remember();
+    state.layers.clips.splice(layers().indexOf(l), 1);
+    if (!layers().length) state.layers = null;
+    state.layerId = null;
+    renderCut();
+    tracks.focus();
+  }
   function showBin() {
+    const over = limits.places && anchor(state.time);
     const items = state.assets.map(item => {
       const add = button("+", () => appendClip(item));
       add.disabled = item.status === "missing";
@@ -558,11 +608,26 @@ function workspaceScreen(project, limits, previewOnly = false) {
         else if (!add.disabled) appendClip(item);
       });
       choose.title = choose.textContent;
-      return row(choose, add);
+      if (!limits.places || !["video","image"].includes(item.kind)) return row(choose, add);
+      const put = button("Over", () => {
+        remember();
+        state.layers ??= { id:"t_" + crypto.randomUUID().replaceAll("-", ""), kind:"layers", clips:[] };
+        const l = { id:newClipId(), asset_id:item.id, over:anchor(state.time), in_ms:0,
+          out_ms:item.kind === "image" ? 4000 : Math.min(4000, item.duration_ms), place:"Full" };
+        layers().push(l);
+        renderCut();
+        selectLayer(l);
+      });
+      put.disabled = add.disabled || !over || item.kind === "video" && item.duration_ms < 500 || layers().length >= limits.max_layers;
+      put.title = "Put over the video";
+      put.setAttribute("aria-label", "Over: put " + item.name + " over the video");
+      return row(choose, add, put);
     });
     const recordings = jobs.map(job => button(job.title, () => ingest([{ name:job.title, reference:{ job:job.slug } }])));
     const videos = shelf.map(v => button(v.name, () => ingest([{ name:v.name, reference:{ video:v.id } }])));
-    bin.replaceChildren(hint("Imports copy files to the studio."), ...items, ...recordings,
+    const reason = limits.places && !over && state.assets.some(a => ["image","video"].includes(a.kind))
+      ? [hint("Add a recording first to put media over it.")] : [];
+    bin.replaceChildren(hint("Imports copy files to the studio."), ...reason, ...items, ...recordings,
       el("h3", { text:"From your folders" }), ...videos, button("+ Title card", addCard));
   }
   let shelf = [], jobs = [];
@@ -600,12 +665,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
   }
   let behind = false;  // the Words panel still shows the clip before a cut
   function crossed() {
-    if (previewOnly) return;
+    if (previewOnly) { updateClock(); return; }
     showTracks();
     if (pane === "Words") behind = true;  // a long transcript is too slow to draw again at every cut
     else showInspector();
   }
   function pause() {
+    for (const node of players.values()) node.pause?.();
     clearSpare();
     playing = false; cancelAnimationFrame(raf); media.pause(); play.textContent = "Play";
     if (behind) showInspector();
@@ -670,7 +736,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         media.onerror = sourceError;
         media.hidden = loaded.kind === "audio";
         stylePreview();
-        canvas.replaceChildren(media, title, caption);
+        canvas.replaceChildren(media, overlay, title, caption);
         if (media.hidden) canvas.prepend(el("strong", { text:"Audio" }));
         startMedia();
         release(spare);
@@ -716,7 +782,51 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     return x;
   }
+  const overlay = el("div", { class:"ws-overlay" });
+  const players = new Map();
+  let schedule = [];
+  function scheduleLayers() {
+    schedule = layers().map((l,index) => ({ l, index, start:layerStart(state.clips, l), item:asset(l) }))
+      .filter(({start,item}) => start !== null && item.status !== "missing");
+  }
+  function syncLayers(time) {
+    const visible = schedule.filter(({start,l}) => time >= start && time < start + length(l));
+    const videos = visible.filter(v => v.item.kind === "video").slice(-2);
+    const wanted = visible.filter(v => v.item.kind === "image" || videos.includes(v));
+    const next = schedule.filter(v => v.item.kind === "video" && v.start > time && v.start <= time + 1)
+      .sort((a,b) => a.start - b.start)[0];
+    if (next && videos.length < 2) wanted.push(next);
+    for (const [id,node] of players) {
+      if (wanted.some(v => v.l.id === id && v.item.url === node.dataset.url)) continue;
+      if (node.localName === "video") release(node);
+      node.remove();
+      players.delete(id);
+    }
+    for (const {l,start,item,index} of wanted) {
+      let node = players.get(l.id);
+      if (!node) {
+        node = document.createElement(item.kind === "video" ? "video" : "img");
+        if (item.kind === "video") node.muted = node.playsInline = true;
+        else node.alt = "";
+        node.src = node.dataset.url = item.url;
+        players.set(l.id,node);
+        overlay.append(node);
+      }
+      const [x,y,w,h] = limits.places[l.place];
+      const box = `left:${100*x}%;top:${100*y}%;width:${100*w}%;height:${100*h}%;z-index:${index}`;
+      if (node.dataset.box !== box) node.style.cssText = node.dataset.box = box;
+      if (node.hidden !== (time < start)) node.hidden = time < start;
+      if (item.kind !== "video") continue;
+      const target = l.in_ms/1000 + Math.max(0,time-start);
+      if (Math.abs(node.currentTime-target) > (playing ? .15 : .0001)) node.currentTime = target;
+      if (playing && !node.hidden && node.paused) node.play().catch(error => {
+        if (error.name !== "AbortError") notice.textContent = "Could not play " + item.name;
+      });
+      if (!playing || node.hidden) node.pause();
+    }
+  }
   function updateClock() {
+    if (schedule.length || players.size) syncLayers(state.time);
     const c = selected(), t = state.time - offset(state.selected);
     readout.textContent = clock(state.time) + " / " + clock(total());
     if (previewOnly) ruler.value = state.time;
@@ -747,7 +857,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         spoken = word;
       }
     }
-    if (playing && !previewOnly) {
+    if (playing && !previewOnly && zoom > 1) {
       const x = state.time / total() * tracks.clientWidth;
       if (x > scroll.scrollLeft + scroll.clientWidth || x < scroll.scrollLeft) scroll.scrollLeft = x;
     }
@@ -787,6 +897,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     updateClock();
   }
   function paint() {
+    scheduleLayers();
     const c = selected();
     ratio.value = state.ratio;
     canvas.classList.toggle("portrait", ["9:16","4:5"].includes(state.ratio));
@@ -820,7 +931,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         media.src = item.url; media.hidden = item.kind === "audio"; canvas.append(media);
         if (media.hidden) canvas.append(el("strong", { text: "Audio" }));
       }
-      canvas.append(title, caption);
+      canvas.append(overlay, title, caption);
     }
     if (["video","audio"].includes(item.kind)) {
       const localMs = Math.round((state.time - offset(state.selected)) * 1000);
@@ -888,12 +999,38 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     return strips.get(id);
   }
+  function handles(segment) {
+    for (const edge of ["in_ms","out_ms"]) segment.append(el("span", { "data-edge":edge, title:"Trim " + edge.split("_")[0] }));
+  }
   function showTracks() {
-    const focusIndex = tracks.querySelector(":focus")?.dataset.index;
+    scheduleLayers();
+    const focused = tracks.querySelector(":focus")?.dataset;
+    const focusIndex = focused?.index;
     const lane = el("div", { class:"ws-lane" });
     const subs = el("div", { class:"ws-subs" });
     const ticks = el("div", { class:"ws-ticks", "aria-hidden":true });
     tracks.replaceChildren(ticks, lane);
+    hiddenLayers.replaceChildren();
+    const overlays = el("div", { class:"ws-lane ws-layers" });
+    for (const l of layers()) {
+      const start = layerStart(state.clips, l), item = asset(l);
+      if (start === null) {
+        hiddenLayers.append(row(hint("Hidden: " + item.name + ". The part it belongs to was cut."), button("Remove", () => removeLayer(l))));
+        continue;
+      }
+      const block = button("", () => selectLayer(l), "ws-segment");
+      block.dataset.layer = l.id;
+      block.title = item.name;
+      block.setAttribute("aria-label", "Layer " + item.name + " at " + clock(start));
+      block.setAttribute("aria-pressed", String(l === activeLayer()));
+      block.style.left = start / total() * 100 + "%";
+      block.style.width = Math.min(length(l), total()-start) / total() * 100 + "%";
+      if (item.kind === "image") block.style.backgroundImage = 'url("' + item.url + '")';
+      block.append(el("span", { class:"ws-label", text:item.name }));
+      if (l === activeLayer()) handles(block);
+      overlays.append(block);
+    }
+    if (layers().length) lane.before(overlays);
     if (!selected()) return;
     const seconds = total();
     const pixels = (scroll.clientWidth || 390) * zoom;
@@ -908,12 +1045,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
     for (const [index,c] of state.clips.entries()) {
       const item = asset(c);
       const width = length(c) / seconds * 100 + "%";
-      const segment = button("", e => { if (!e.detail) seek(offset(index)); }, "ws-segment");
+      const segment = button("", e => { if (!e.detail) { state.layerId = null; seek(offset(index)); showInspector(); showTracks(); } }, "ws-segment");
       segment.dataset.index = index;
       segment.style.width = width;
       segment.title = item.name + " · " + clock(length(c));
       segment.setAttribute("aria-label", segment.title);
-      segment.setAttribute("aria-pressed", String(index === state.selected));
+      segment.setAttribute("aria-pressed", String(!activeLayer() && index === state.selected));
       const frames = limits.strip?.frames;
       if (item.kind === "video" && frames && item.status !== "missing") {
         const film = el("span", { class:"ws-film" });
@@ -926,9 +1063,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       } else if (item.kind === "image") segment.style.backgroundImage = 'url("' + item.url + '")';
       const marks = (c.props.text ? "T · " : "") + (c.props.volume === 0 ? "Muted · " : "");
       if (pixels * length(c) / seconds > 60) segment.append(el("span", { class:"ws-label", text:marks + item.name }));
-      if (index === state.selected) {
-        for (const edge of ["in_ms","out_ms"]) segment.append(el("span", { "data-edge":edge, title:"Trim " + edge.split("_")[0] }));
-      }
+      if (index === state.selected && !activeLayer()) handles(segment);
       lane.append(segment);
       const on = limits.words && c.props.captions === "On";
       const slot = el("span", { "data-caption":captionKey(c) });
@@ -941,6 +1076,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
 
     }
     if (limits.words && state.clips.some(c => c.props.captions === "On")) tracks.append(subs);
+    if (focused?.layer) [...overlays.children].find(b => b.dataset.layer === focused.layer)?.focus({ preventScroll:true });
     if (focusIndex !== undefined) lane.children[state.selected]?.focus({ preventScroll:true });
     updateClock();
   }
@@ -953,6 +1089,42 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const start = event.clientX;
     const bounds = tracks.getBoundingClientRect();
     const scale = total() / bounds.width;
+    const layer = layers().find(l => l.id === event.target.closest("[data-layer]")?.dataset.layer);
+    if (layer) {
+      event.preventDefault();
+      const original = structuredClone(layer), at = layerStart(state.clips, layer);
+      let editing = false;
+      pause();
+      tracks.setPointerCapture(event.pointerId);
+      tracks.onpointermove = e => {
+        const dx = e.clientX - start;
+        if (!editing && Math.abs(dx) < 4) return;
+        if (!editing) {
+          dragging = editing = true;
+          clearTimeout(debounce);
+          remember();
+          state.layerId = layer.id;
+        }
+        const delta = Math.round(dx * scale * 1000);
+        if (!edge) layer.over = anchor(at + dx * scale);
+        else if (edge === "in_ms" && asset(layer).kind === "video") {
+          layer.in_ms = Math.max(0, Math.min(layer.out_ms - 500, original.in_ms + delta));
+          layer.over = anchor(at + (layer.in_ms - original.in_ms)/1000);
+        } else {
+          const change = edge === "in_ms" ? -delta : delta;
+          layer.out_ms = Math.max(layer.in_ms + 500, Math.min(maxLength(layer), original.out_ms + change));
+        }
+        showTracks();
+      };
+      tracks.onlostpointercapture = () => {
+        tracks.onpointermove = tracks.onlostpointercapture = null;
+        dragging = false;
+        if (editing) renderCut();
+        selectLayer(layer);
+      };
+      return;
+    }
+    if (activeLayer()) { state.layerId = null; showInspector(); showTracks(); }
     const original = clip?.[edge];
     let moved = false, target = index;
     pause();
@@ -1338,6 +1510,31 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const c = selected(), item = c && asset(c);
     for (const b of paneBar.children) b.setAttribute("aria-pressed", String(pane === b.textContent));
     inspector.replaceChildren();
+    const layer = activeLayer();
+    if (layer && pane === "Clip") {
+      const place = el("select", { "aria-label":"Place" });
+      for (const value of Object.keys(limits.places))
+        place.append(el("option", { value, text:value === "Top" ? "Top half" : value }));
+      place.value = layer.place;
+      place.onchange = () => { remember(); layer.place = place.value; renderCut(); };
+      inspector.append(el("h3", { text:asset(layer).name }), el("label", {}, "Place", place));
+      function seconds(label, value, min, max, apply) {
+        const input = el("input", { type:"number", step:.001, min:min/1000, max:max/1000, value:value/1000 });
+        input.onchange = () => {
+          if (!input.value || !input.checkValidity()) { input.value = value/1000; return; }
+          remember();
+          apply(Math.round(input.value * 1000));
+          renderCut();
+        };
+        inspector.append(el("label", {}, label, input));
+      }
+      const duration = layer.out_ms - layer.in_ms;
+      if (asset(layer).kind === "video") seconds("Starts at (seconds)", layer.in_ms, 0, maxLength(layer)-duration,
+        ms => { layer.in_ms = ms; layer.out_ms = ms + duration; });
+      seconds("Length (seconds)", duration, 500, maxLength(layer)-layer.in_ms, ms => layer.out_ms = layer.in_ms + ms);
+      inspector.append(button("Remove", () => removeLayer(layer)));
+      return;
+    }
     if (pane === "AI") return inspector.append(assistant.panel);
     if (!c) return inspector.append(hint("Select a clip."));
     inspector.append(el("h3", { text:item.name }));
@@ -1412,6 +1609,16 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (command && key === "z") (e.shiftKey ? redo : undo).click();
     else if (command && key === "y") redo.click();
     else if (command) return;
+    else if (activeLayer() && ["delete","backspace"].includes(key)) removeLayer(activeLayer());
+    else if (activeLayer() && ["arrowleft","arrowright"].includes(key)) {
+      const l = activeLayer(), start = layerStart(state.clips, l);
+      if (start !== null) {
+        remember();
+        l.over = anchor(start + (key === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : .1));
+        renderCut();
+        selectLayer(l);
+      }
+    }
     else if (key === " " && (!e.target.closest("button,a,summary") || e.target.closest(".ws-segment"))) toggle();
     else if (key === "s") split.click();
     else if (key === "delete" || key === "backspace") { if (selected()) reorder(state.selected,null); }
@@ -1423,6 +1630,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     clearTimeout(timer);
     clearTimeout(debounce);
     pause();
+    schedule = []; syncLayers(0);
     life.abort();
     for (const strip of strips.values()) strip.then(url => { if (url) URL.revokeObjectURL(url); });
     media.onerror = null;

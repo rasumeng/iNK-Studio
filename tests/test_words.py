@@ -197,3 +197,12 @@ def test_the_caption_style_is_checked(client, files, monkeypatch):
     _, video, url = _setup(client, files, monkeypatch)
     at = f"{url}/assets/{video['id']}/captions"
     assert client.get(at, params={"in_ms": 0, "out_ms": 2000, "style": "Loud"}).status_code == 400
+
+
+def test_a_caption_never_only_flashes():
+    said = [["No.", 0], ["So", 1000], ["here.", 1080], ["We", 1200], ["go", 1700], ["out", 2300], ["now.", 2600]]
+    for style in ("Punchy", "Highlight"):
+        made = words.lines(said, 0, 4000, style)
+        starts = [line["start_ms"] for line in made]
+        assert all(b - a >= 400 for a, b in zip(starts, starts[1:]))
+        assert " ".join(line["text"] for line in made) == "No. So here. We go out now."

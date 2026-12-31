@@ -91,3 +91,10 @@ def test_highlight_captions_and_a_four_by_five_preview_are_drawn(client, files, 
         sound, 0, 1000, captions="On", caption_style="Highlight", caption_place="High"))).json()
     view = _render(client, saved, "preview")
     assert view["state"] == "done", view["error"]
+
+
+def test_a_video_no_wider_than_the_canvas_is_not_searched(client, files, monkeypatch):
+    _, url = _setup(client, files, monkeypatch)
+    monkeypatch.setattr(frame, "track", lambda *a, **k: 1 / 0)
+    found = client.post(url, params={"ratio": "16:9"}).json()  # the test video is 16:9
+    assert found["state"] == "ready" and found["found"] and found["moves"] == [[0, 0.5]]

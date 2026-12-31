@@ -2,7 +2,8 @@
 
 Chromium draws titles, pictures and title cards from templates/sequence.html, so they are laid out as in the editor.
 ffmpeg draws recordings, with the same arithmetic as the CSS filters. Each clip is one segment file and the segments
-are joined. A render is kept in <project>/renders; it is not a job and never reaches the vault or a send."""
+are joined. Layers are drawn into the segments they cross.
+A render is kept in <project>/renders; it is not a job and never reaches the vault or a send."""
 
 import hashlib
 import json
@@ -18,7 +19,7 @@ from ink import clip, frame, framing, jobs, projects, recording, voice, words
 TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
 FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
-KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "medium", 18)}  # (size, x264 preset, quality)
+KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "veryfast", 18)}  # (size, x264 preset, quality)
 MAX_MS = recording.WHOLE * 1000
 DRAWN = 2  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
@@ -91,6 +92,7 @@ def _sources(root, config, project_id, doc):
     folder = projects._folder(root, project_id)
     known = {a["id"]: a for a in projects._assets(folder)}
     used = {c["asset_id"] for c in _clips(doc) if c["asset_id"]}
+    used |= {c["asset_id"] for c, _, _ in projects.placed(doc)}  # a hidden layer needs no media
     found = {i: (known[i], projects._media(root, config, folder, known[i])) for i in used}
     missing = sorted(known[i]["name"] for i, (_, path) in found.items() if not path)
     if missing:
@@ -216,6 +218,34 @@ def _captions(page, tmp, n, lines, seconds, style="Clean", place="Low"):
     return listed
 
 
+def _layers(browser, tmp, doc, sources, width, height):
+    """What _segment needs of each layer that shows: its box in pixels, its frames, and its picture or video."""
+    out = []
+    for n, (c, start, end) in enumerate(projects.placed(doc)):
+        asset, path = sources[c["asset_id"]]
+        x, y, w, h = projects.PLACES[c["place"]]
+        box = (round(x * width), round(y * height), round(w * width), round(h * height))
+        one = {"box": box, "first": (start * FPS + 500) // 1000, "last": (end * FPS + 500) // 1000,  # as _frames rounds
+               "path": path, "still": None, "start": c["in_ms"] / 1000}
+        if asset["kind"] == "image":  # Chromium turns it as its EXIF says, as the editor does
+            page = browser.new_page(viewport={"width": box[2], "height": box[3]})
+            page.goto(TEMPLATE.resolve().as_uri())
+            see_through = {**projects.DEFAULT_PROPS, "fit": "cover", "background": "transparent"}
+            page.evaluate("([p, url]) => drawStill(p, url)", [see_through, path.resolve().as_uri()])
+            one["still"] = tmp / f"layer{n}.png"
+            page.screenshot(path=one["still"], omit_background=True)
+            page.close()
+        else:
+            one["look"] = _look(path)
+            streams = projects._ffprobe(path, "-format_whitelist", voice.FORMATS)["streams"]
+            picture = next(s for s in streams if s["codec_type"] == "video")
+            # shortcut: WebM and MKV do not say how long their picture is, so one that ends well before the file's
+            # sound does is not held. Count its packets if that ever happens.
+            one["ends"] = float(picture["duration"]) if "duration" in picture else None
+        out.append(one)
+    return out
+
+
 def _draw(tmp, doc, sources, record, tell, heard, looks):
     _, preset, quality = KINDS[record["kind"]]
     width, height = record["width"], record["height"]
@@ -228,6 +258,7 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
             page = browser.new_page(viewport={"width": full[0] // 2, "height": full[1] // 2},
                                     device_scale_factor=2 * KINDS[record["kind"]][0])
             page.goto(TEMPLATE.resolve().as_uri())
+            layers = _layers(browser, tmp, doc, sources, width, height)
             for n, (c, count) in enumerate(zip(clips, frames)):
                 if not count:
                     continue
@@ -257,9 +288,15 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                                              start, start + count / FPS)
                 sound = path if asset["kind"] == "video" or (
                     asset["kind"] == "audio" and asset["id"] not in record["silenced"]) else None
+                over = []  # (layer, first frame in this clip, frames, frames of it already shown)
+                for one in layers:
+                    a, b = max(one["first"], done), min(one["last"], done + count)
+                    if a < b:
+                        over.append((one, a - done, b - a, a - one["first"]))
                 segment = tmp / f"{n:04}.mkv"
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
-                         lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow)
+                         lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow,
+                         over)
                 segments.append(segment)
                 done += count
         finally:
@@ -304,7 +341,7 @@ def _colours(p):
 
 
 def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None,
-             follow=None):
+             follow=None, over=()):
     seconds, start = count / FPS, c["in_ms"] / 1000
     safe = ["-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file"]
     inputs, graph, source = [], [], None
@@ -334,6 +371,27 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
                      f"crop={min(w, width)}:{min(h, height)}{across}[pic]")
         graph.append("[back][pic]overlay=(W-w)/2:(H-h)/2:format=rgb[base]")
     last = "base"
+    for k, (one, first, frames, shown) in enumerate(over):
+        x, y, w, h = one["box"]
+        if one["still"]:
+            i = add("-loop", 1, "-framerate", FPS, "-i", one["still"])
+            graph.append(f"[{i}:v]format=rgba[layer{k}]")
+        else:
+            across_, down_, _, hdr, assumed = one["look"]
+            # Seek whole frames from in_ms, a second early, so the parts either side of a cut share one frame grid.
+            back = max(0, shown - FPS)
+            if one["ends"] is not None:
+                back = min(back, max(0, int((one["ends"] - one["start"] - 1) * FPS)))
+            i = add("-ss", one["start"] + back / FPS, *safe, "-i", one["path"])
+            fit = max(w / across_, h / down_)
+            convert = f":in_color_matrix={assumed}" if assumed else ""
+            # tpad holds the last frame of a video that ends early
+            graph.append(f"[{i}:v:0]fps={FPS}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=start_frame={shown - back},"
+                         f"setpts=PTS-STARTPTS+{first},{hdr}scale={max(w, round(across_ * fit))}:"
+                         f"{max(h, round(down_ * fit))}{convert},setsar=1,format=gbrp,crop={w}:{h}[layer{k}]")
+        graph.append(f"[{last}][layer{k}]overlay={x}:{y}:format=rgb:enable='between(n,{first},{first + frames - 1})'"
+                     f"[under{k}]")
+        last = f"under{k}"
     if title:
         layer = add("-loop", 1, "-framerate", FPS, "-i", title)
         fade, y = "", "0"
