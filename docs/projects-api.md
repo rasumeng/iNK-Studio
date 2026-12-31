@@ -213,7 +213,7 @@ Operations, applied in order, all or nothing: `set_name {name}`, `set_ratio {rat
 second halves made by earlier splits. Each result is checked like a save.
 
 - **Claude and Codex cannot write text.** Their operations may not carry `text` or rename the project.
-- `state`: `working`, `ready`, `failed` (`error` says why), `applied`, `rejected`, `interrupted`.
+- `state`: `working`, `ready`, `failed` (`error` says why; an answer with no operations is one, and `error` starts "Nothing was changed."), `applied`, `rejected`, `interrupted`.
 - Apply answers 409 if the project was saved since `base_revision`. Ask again from the new revision.
 - Undo an applied proposal by restoring `base_revision`.
 - **What leaves the laptop** is listed in `sent.what`: the request; the timeline, including the text on clips; each

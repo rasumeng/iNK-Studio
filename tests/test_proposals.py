@@ -104,6 +104,17 @@ def test_a_model_that_fails_says_so(client, files, monkeypatch):
     assert client.post(_url(project, f"/{made['id']}/apply")).status_code == 409
 
 
+def test_an_answer_with_no_operations_says_nothing_was_changed(client, files, monkeypatch):
+    project, _ = _project(client, files)
+    monkeypatch.setattr(helper, "installed", lambda config=None: [{"id": "codex"}])
+    monkeypatch.setattr(helper, "ask", lambda *a, **k: (json.dumps({"summary": "I cannot hear it.", "ops": []}), {}))
+    made = client.post(_url(project), json={"base_revision": 2, "who": "codex", "request": "Add subtitles"}).json()
+    _wait(client)
+    after = client.get(_url(project, f"/{made['id']}")).json()
+    assert after["state"] == "failed" and after["error"] == "Nothing was changed. I cannot hear it."
+    assert client.post(_url(project, f"/{made['id']}/apply")).status_code == 409
+
+
 def test_only_a_studio_recording_sends_its_words(client, root, files):
     job = root / "made-up-clip"
     job.mkdir(parents=True)
