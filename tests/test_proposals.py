@@ -88,7 +88,7 @@ def test_a_model_proposes_but_never_writes_the_authors_words(client, files, monk
     assert any("only the author writes text" in line for line in made["activity"])
     assert made["result"]["tracks"][0]["clips"][0]["props"]["text"] == WORDS
     prompt, pictures = sent[0]
-    assert len(pictures) == proposals.STILLS and "Make the words bigger" in prompt and "A made-up line." in prompt
+    assert len(pictures) == 2 and "Make the words bigger" in prompt and "A made-up line." in prompt
     assert "someone.mp4" not in prompt and "Private made-up name" not in prompt
     assert client.get(f"/api/projects/{project['id']}").json()["revision"] == 2
 
@@ -138,7 +138,14 @@ def test_the_model_gets_what_was_heard_and_still_frames(client, files, monkeypat
     _wait(client)
     assert client.get(_url(project, f"/{made['id']}")).json()["state"] == "ready"
     assert '["pelican", 500]' in sent["prompt"] and "clip.mp4" not in sent["prompt"]
-    assert sent["pictures"] and all(p[:2] == b"\xff\xd8" for p in sent["pictures"])
+    assert len(sent["pictures"]) == 2 and all(p[:2] == b"\xff\xd8" for p in sent["pictures"])
+
+
+def test_frames_are_picked_where_the_picture_changes():
+    looks = [bytes(4)] * 30 + [bytes([200] * 4)] + [bytes(4)] * 17
+    picked = proposals._pick(looks)
+    assert len(picked) == proposals.STILLS and {30, 31} <= set(picked) and picked == sorted(picked)
+    assert proposals._pick(looks[:3]) == [0, 1, 2]
 
 
 def test_only_a_studio_recording_sends_its_words(client, root, files):
