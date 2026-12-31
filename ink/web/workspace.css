@@ -241,3 +241,13 @@
 .ws-moments p:empty {display:none}
 .ws-moments progress {width:100%;accent-color:var(--accent)}
 .ws-moments a {color:var(--accent);padding:6px}
+.ws-overlay {position:absolute;inset:0;pointer-events:none;isolation:isolate}
+.ws-overlay :is(img,video) {object-fit:cover;border-radius:0}
+.ws-layers {position:relative;height:44px;margin-bottom:4px;overflow:hidden}
+.workspace .ws-layers .ws-segment {position:absolute;height:100%;background-size:cover;background-position:center;cursor:grab}
+.ws-layers .ws-segment:is(:focus-visible,[aria-pressed=true]) {z-index:1;outline-offset:-4px}
+.ws-layers .ws-label {pointer-events:none}
+.ws-bin .ws-row:has(> :nth-child(3)) {flex-wrap:wrap}
+.ws-bin .ws-row:has(> :nth-child(3)) > :first-child {min-width:0;flex-basis:50px}
+.ws-bin .ws-row > :nth-child(3) {font-size:13px;padding-inline:6px}
+.ws-timeline p {overflow-wrap:anywhere;min-width:0}

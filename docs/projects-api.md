@@ -8,7 +8,7 @@ code, restart `ink serve`.
 ## Capability discovery
 
 `GET /api/projects/capabilities` (404 means the studio is older than this). It returns the schema number, the ratios,
-limits, and every clip property with its default and range. `render` is `false`.
+limits, the places a layer can take, and every clip property with its default and range.
 
 ## Schema 1
 
@@ -40,10 +40,37 @@ limits, and every clip property with its default and range. `render` is `false`.
 
 - A title card is a clip with `asset_id: null`. There is no card asset.
 - Clips play in list order, one after another. Nothing stores a start position.
-- One `sequence` track. More tracks or other kinds are refused, so nothing pretends to composite. Layers will come
-  with a new schema number.
+- One `sequence` track, and optionally a `layers` track after it (below). Anything else is refused.
 - `assets` is not part of a save. Adding media does not change the revision.
 - Selection, playhead, mode and the undo stack are view state and are not stored.
+
+### Layers: pictures and clips over the speaker
+
+The optional second track is `{"id": "t_…", "kind": "layers", "clips": [layer]}`, always after the sequence track.
+A project without it is unchanged; the schema is still 1. Capabilities: `"tracks": ["sequence", "layers"]`,
+`max_tracks: 2`, `max_layers: 100`, `places`. A save whose `tracks` holds only the sequence removes the layers.
+
+```json
+{"id": "c_2b3c4d5e6f708192", "asset_id": "a_8d7c6b5a49382716", "over": {"asset_id": "a_7c6b5a4938271605", "at_ms": 12345},
+ "in_ms": 0, "out_ms": 4000, "place": "Full"}
+```
+
+- `asset_id`: a video or picture of this project. `in_ms`/`out_ms`: the part of it that shows, at least 500 ms. A
+  picture starts at 0 and lasts up to 60 s.
+- `over`: the moment the layer belongs to, in the time of a **recording** (a video or sound asset), from 0 to its
+  duration, not in timeline time. Splitting, trimming, cutting pauses and moving clips need no change to layers.
+- `place` and its box as shares of the canvas, `[x, y, w, h]`: `Full` (default) `[0,0,1,1]`, `Top` `[0,0,1,0.5]`,
+  `Corner` `[0.56,0.08,0.38,0.24]`. The picture fills its box and is cropped in the middle. No rounded corners.
+- A layer has no sound. Captions and titles are drawn above layers. Later layers in the list are on top.
+
+**Where a layer shows** (the page and the renderer use this one rule): walk the sequence clips in order, `t0` being each
+one's start on the timeline. The layer starts at the first clip with `clip.asset_id == over.asset_id`,
+`clip.out_ms > over.at_ms` and `clip.in_ms < over.at_ms + (out_ms - in_ms)`, at `t0 + max(0, over.at_ms - clip.in_ms)`.
+It lasts `out_ms - in_ms` from there, over whatever clips follow, cut at the end of the video. With no such clip it is
+hidden: kept, not drawn, and its media may be missing.
+
+Extract copies the layers whose `over` is inside the stretch, with their assets. No proposal operation touches layers;
+pause cutting, proposals and restore keep them.
 
 ### Time
 
@@ -74,7 +101,7 @@ Opaque strings. The editor may name new clips itself (`"c_" + crypto.randomUUID(
 | Call | Body | Answer |
 | --- | --- | --- |
 | `GET /api/projects` | | `[{id, revision, name, ratio, saved_at, clips, duration_ms}]`, newest first |
-| `POST /api/projects` | `{}` or `{"name", "ratio"}` | the project, revision 1, one empty track |
+| `POST /api/projects` | `{}` or `{"name", "ratio"}` | the project, revision 1, one empty sequence track |
 | `GET /api/projects/{id}` | | the project with `assets` |
 | `PUT /api/projects/{id}` | `{base_revision, name, ratio, tracks}` | the project at its new revision |
 | `GET /api/projects/{id}/revisions` | | summaries, newest first |
@@ -297,7 +324,7 @@ marked from its `start_ms` to the next word's (the last until the line ends). `H
 - Referencing a vault item, or the finished video of a non-recording job.
 - Making a light copy of a format the browser cannot play (some HEVC `.mov` or `.mkv` files import or reference fine
   and then fail to preview, though they render).
-- Transitions between clips, more tracks.
+- Transitions between clips, more kinds of track.
 
 ## Follow-up sizes (rough guesses, not measured)
 
