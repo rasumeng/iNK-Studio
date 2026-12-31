@@ -251,3 +251,9 @@
 .ws-bin .ws-row:has(> :nth-child(3)) > :first-child {min-width:0;flex-basis:50px}
 .ws-bin .ws-row > :nth-child(3) {font-size:13px;padding-inline:6px}
 .ws-timeline p {overflow-wrap:anywhere;min-width:0}
+.ws-canvas > :is(video,img) {translate:0 var(--split,0px)}
+.workspace .ws-canvas .ws-caption.ws-seam[data-place] {top:50%;bottom:auto;transform:translateY(-50%)}
+.workspace .ws-song {display:block;min-width:0;min-height:32px;height:32px;margin-top:4px;padding:3px 9px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;background:var(--accent-bg);color:var(--accent)}
+.ws-song[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--accent)}
+.ws-song:focus-visible {outline-offset:-4px}

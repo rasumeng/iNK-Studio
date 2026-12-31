@@ -349,7 +349,10 @@ def material(root, project_id, doc, request, shown=()):
     """Exactly the text that is sent. No file names, project name or paths: only what SENDS says."""
     used = {a["id"] for a in _used(root, project_id, doc)}
     files = []
+    music = {c["asset_id"] for c in projects.track(doc, "music")} - used  # nothing about the music is sent
     for a in projects._assets(projects._folder(root, project_id)):
+        if a["id"] in music:
+            continue
         heard = words.cached(root, project_id, a) if a["id"] in used else None
         if heard:
             heard = [w for w in words.corrected(heard, words.fixes(root, project_id, a)) if w[0]]

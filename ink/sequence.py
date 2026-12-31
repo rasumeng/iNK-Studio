@@ -2,7 +2,8 @@
 
 Chromium draws titles, pictures and title cards from templates/sequence.html, so they are laid out as in the editor.
 ffmpeg draws recordings, with the same arithmetic as the CSS filters. Each clip is one segment file and the segments
-are joined. Layers are drawn into the segments they cross.
+are joined. Layers are drawn into the segments they cross,
+and the song is mixed over the joined video.
 A render is kept in <project>/renders; it is not a job and never reaches the vault or a send."""
 
 import hashlib
@@ -21,7 +22,7 @@ FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
 KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "veryfast", 18)}  # (size, x264 preset, quality)
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 2  # part of a render's id: a new number draws everything again
+DRAWN = 3  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
@@ -93,6 +94,7 @@ def _sources(root, config, project_id, doc):
     known = {a["id"]: a for a in projects._assets(folder)}
     used = {c["asset_id"] for c in _clips(doc) if c["asset_id"]}
     used |= {c["asset_id"] for c, _, _ in projects.placed(doc)}  # a hidden layer needs no media
+    used |= {c["asset_id"] for c in projects.track(doc, "music")}
     found = {i: (known[i], projects._media(root, config, folder, known[i])) for i in used}
     missing = sorted(known[i]["name"] for i, (_, path) in found.items() if not path)
     if missing:
@@ -186,8 +188,10 @@ def render(root, config, project_id, record, tell=lambda share: None):
                 pass
 
 
-def _captions(page, tmp, n, lines, seconds, style="Clean", place="Low"):
-    """A list ffmpeg reads as one track: each caption for as long as it shows, and a clear picture between."""
+def _captions(page, tmp, n, lines, seconds, style="Clean", place="Low", splits=()):
+    """A list ffmpeg reads as one track: each caption for as long as it shows, and a clear picture between.
+
+    splits are the (start, end) ms of "Top" layers: captions sit on the seam of the two pictures exactly then."""
     clear = tmp / f"clear{n}.png"
     page.evaluate("() => drawCaption([])")
     page.screenshot(path=clear, omit_background=True)
@@ -199,13 +203,18 @@ def _captions(page, tmp, n, lines, seconds, style="Clean", place="Low"):
             continue
         ends = [w["start_ms"] for w in line["words"][1:]] + [line["end_ms"]]
         states += [(said, k, w["start_ms"], ends[k]) for k, w in enumerate(line["words"])]
+    edges = sorted({ms for split in splits for ms in split})
+    placed = []
+    for said, now, begins, stops in states:
+        cuts = [begins, *(ms for ms in edges if begins < ms < stops), stops]
+        placed += [(said, now, a, b, "Seam" if any(x <= a < y for x, y in splits) else place) for a, b in zip(cuts, cuts[1:])]
     shown, at = [], 0.0
-    for i, (said, now, begins, stops) in enumerate(states):
+    for i, (said, now, begins, stops, where) in enumerate(placed):
         start, end = max(at, begins / 1000), min(seconds, stops / 1000)
         if end <= start:
             continue
         picture = tmp / f"caption{n}-{i}.png"
-        page.evaluate("a => drawCaption(...a)", [said, style, place, now])
+        page.evaluate("a => drawCaption(...a)", [said, style, where, now])
         page.screenshot(path=picture, omit_background=True)
         if start > at:
             shown.append((clear, start - at))
@@ -225,7 +234,8 @@ def _layers(browser, tmp, doc, sources, width, height):
         asset, path = sources[c["asset_id"]]
         x, y, w, h = projects.PLACES[c["place"]]
         box = (round(x * width), round(y * height), round(w * width), round(h * height))
-        one = {"box": box, "first": (start * FPS + 500) // 1000, "last": (end * FPS + 500) // 1000,  # as _frames rounds
+        one = {"box": box, "place": c["place"],
+               "first": (start * FPS + 500) // 1000, "last": (end * FPS + 500) // 1000,  # as _frames rounds
                "path": path, "still": None, "start": c["in_ms"] / 1000}
         if asset["kind"] == "image":  # Chromium turns it as its EXIF says, as the editor does
             page = browser.new_page(viewport={"width": box[2], "height": box[3]})
@@ -279,8 +289,10 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                 spoken = None
                 if props["captions"] == "On" and asset["id"] in heard:
                     lines = words.lines(heard[asset["id"]], c["in_ms"], c["out_ms"], props["caption_style"])
+                    splits = [((one["first"] - done) * 1000 / FPS, (one["last"] - done) * 1000 / FPS)
+                              for one in layers if one["place"] == "Top"]
                     spoken = lines and _captions(page, tmp, n, lines, count / FPS,
-                                                 props["caption_style"], props["caption_place"])
+                                                 props["caption_style"], props["caption_place"], splits)
                 follow = None
                 if props["fit"] == "follow" and asset["id"] in looks:
                     start = c["in_ms"] / 1000
@@ -304,7 +316,20 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
     listed = tmp / "segments.txt"
     listed.write_text("".join(f"file '{s.name}'\n" for s in segments), "utf-8")
     video = tmp / "video.mp4"
-    clip._ffmpeg("-f", "concat", "-i", listed, "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-c:a", "aac",
+    music, mix = [], ["-map", "0:a"]
+    for song in projects.track(doc, "music"):
+        if song["asset_id"] in record["silenced"]:
+            continue
+        asset, path = sources[song["asset_id"]]
+        stop = min(total / FPS, (asset["duration_ms"] - song["in_ms"]) / 1000)  # it does not loop
+        fade = min(projects.SONG_FADE_MS / 1000, stop)
+        music = ["-ss", song["in_ms"] / 1000, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file",
+                 "-i", path]
+        mix = ["-filter_complex", f"[1:a:0]aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+               f"volume={song['volume'] / 100},atrim=end={stop},afade=t=out:st={stop - fade}:d={fade},apad,"
+               f"atrim=end_sample={total * RATE // FPS}[song];"
+               "[0:a][song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "[a]"]  # the speech stays as loud
+    clip._ffmpeg("-f", "concat", "-i", listed, *music, "-map", "0:v", *mix, "-c:v", "copy", "-c:a", "aac",
                  "-b:a", "192k", *clip.CLEAN, video)
     return video
 
@@ -371,6 +396,13 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
                      f"crop={min(w, width)}:{min(h, height)}{across}[pic]")
         graph.append("[back][pic]overlay=(W-w)/2:(H-h)/2:format=rgb[base]")
     last = "base"
+    split = "+".join(f"between(n,{first},{first + frames - 1})"
+                     for one, first, frames, _ in over if one["place"] == "Top")
+    if split:  # the picture moves down under a "Top" layer, on the layer's own frames, and loses its bottom
+        down = round(projects.SPLIT * height)
+        graph.append(f"[base]pad={width}:{height + down}:0:{down}:color=0x{props['background'][1:]},"
+                     f"crop={width}:{height}:0:'if({split},0,{down})':exact=1[split]")
+        last = "split"
     for k, (one, first, frames, shown) in enumerate(over):
         x, y, w, h = one["box"]
         if one["still"]:

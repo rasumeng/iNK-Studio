@@ -1,4 +1,4 @@
-"""Saved projects for the local editor: a sequence of clips, layers over it and the media, with every revision kept.
+"""Saved projects for the local editor: a sequence of clips, layers, a song and the media, with every revision kept.
 
 A project is <jobs>/.projects/<id>/: revisions/000001.json ... (the highest number is the project), assets.json
 and media/ for imported files. It is not a job, so nothing that lists, draws or approves jobs sees it, and nothing
@@ -31,6 +31,9 @@ MAX_LAYERS = 100
 SHORTEST_LAYER = 500  # ms
 LONGEST_LAYER_STILL = 60_000  # ms a picture may lie over the sequence
 PLACES = {"Full": (0, 0, 1, 1), "Top": (0, 0, 1, 0.5), "Corner": (0.56, 0.08, 0.38, 0.24)}  # x, y, w, h of the canvas
+SPLIT = 0.25  # of the canvas height: how far the picture moves down under a "Top" layer, so the speaker stays in view
+TRACKS = ("sequence", "layers", "music")  # in this order, each at most once
+SONG_VOLUME, SONG_FADE_MS = 20, 1500
 MAX_IMPORT = 2_000_000_000
 STRIP = 40  # frames in the timeline's strip of a video
 NUMBERS = {  # prop: (default, lowest, highest)
@@ -70,8 +73,9 @@ class Unsupported(ValueError):
 
 
 def capabilities():
-    return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": ["sequence", "layers"],
-            "max_tracks": 2, "max_layers": MAX_LAYERS, "places": {k: list(v) for k, v in PLACES.items()},
+    return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": list(TRACKS), "max_tracks": len(TRACKS),
+            "split": SPLIT, "music": {"volume": {"default": SONG_VOLUME, "min": 0, "max": 100}, "fade_ms": SONG_FADE_MS},
+            "max_layers": MAX_LAYERS, "places": {k: list(v) for k, v in PLACES.items()},
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
@@ -211,14 +215,33 @@ def _layer(given, assets, used):
             "over": {"asset_id": under["id"], "at_ms": at}, "in_ms": start, "out_ms": end, "place": place}
 
 
+def _song(given, assets, used):
+    """The one sound that plays under the whole video, from in_ms on."""
+    _keys(given, ("id", "asset_id", "in_ms", "volume"), "a song")
+    asset_id, start, volume = given.get("asset_id"), given.get("in_ms"), given.get("volume", SONG_VOLUME)
+    asset = assets.get(asset_id) if isinstance(asset_id, str) else None
+    if not asset or asset["kind"] != "audio" or asset["source"]["type"] != "import":
+        raise ValueError("the music is an imported sound of this project")
+    if type(start) is not int or not 0 <= start <= asset["duration_ms"] - 1000:
+        raise ValueError("the song's in_ms is whole milliseconds, from 0 to a second before its end")
+    if type(volume) not in (int, float) or not math.isfinite(volume) or not 0 <= volume <= 100:
+        raise ValueError("volume must be a number from 0 to 100")
+    return {"id": _id(given.get("id"), "c", used), "asset_id": asset_id, "in_ms": start, "volume": volume}
+
+
+def track(doc, kind):
+    """The clips of the track of this kind, or none."""
+    return next((t["clips"] for t in doc["tracks"] if t["kind"] == kind), [])
+
+
 def placed(doc):
     """[(layer, start_ms, end_ms)] on the timeline of the layers that show, bottom first. The page uses the same rule."""
     clips, total = [], 0
-    for c in doc["tracks"][0]["clips"]:
+    for c in track(doc, "sequence"):
         clips.append((c, total))
         total += c["out_ms"] - c["in_ms"]
     found = []
-    for layer in (layer for track in doc["tracks"][1:] for layer in track["clips"]):
+    for layer in track(doc, "layers"):
         at, length = layer["over"]["at_ms"], layer["out_ms"] - layer["in_ms"]
         for c, t0 in clips:  # the first clip that holds any of the moment
             if c["asset_id"] == layer["over"]["asset_id"] and c["out_ms"] > at and c["in_ms"] < at + length:
@@ -234,21 +257,27 @@ def _document(given, assets):
     if given.get("ratio") not in RATIOS:
         raise ValueError(f"ratio must be one of: {', '.join(RATIOS)}")
     tracks = given.get("tracks")
-    if not isinstance(tracks, list) or len(tracks) not in (1, 2):
-        raise ValueError("a project has a sequence track, and may have a layers track after it")
-    track, used = _keys(tracks[0], ("id", "kind", "clips"), "a track"), set()
-    clips = track.get("clips")
-    if track.get("kind") != "sequence" or not isinstance(clips, list) or len(clips) > MAX_CLIPS:
+    if not isinstance(tracks, list) or not 1 <= len(tracks) <= len(TRACKS):
+        raise ValueError("a project has a sequence track, and may have layers and music tracks after it")
+    first, used = _keys(tracks[0], ("id", "kind", "clips"), "a track"), set()
+    clips = first.get("clips")
+    if first.get("kind") != "sequence" or not isinstance(clips, list) or len(clips) > MAX_CLIPS:
         raise ValueError(f"the track is a 'sequence' of up to {MAX_CLIPS} clips")
-    out = [{"id": _id(track.get("id"), "t", used), "kind": "sequence",
+    out = [{"id": _id(first.get("id"), "t", used), "kind": "sequence",
             "clips": [_clip(c, assets, used) for c in clips]}]
-    for track in tracks[1:]:
-        _keys(track, ("id", "kind", "clips"), "a track")
-        layers = track.get("clips")
-        if track.get("kind") != "layers" or not isinstance(layers, list) or len(layers) > MAX_LAYERS:
-            raise ValueError(f"the second track is 'layers', of up to {MAX_LAYERS}")
-        out.append({"id": _id(track.get("id"), "t", used), "kind": "layers",
-                    "clips": [_layer(c, assets, used) for c in layers]})
+    rules = {"layers": (_layer, MAX_LAYERS), "music": (_song, 1)}
+    at = 0
+    for after in tracks[1:]:
+        _keys(after, ("id", "kind", "clips"), "a track")
+        kind, held = after.get("kind"), after.get("clips")
+        if kind not in TRACKS[at + 1:]:
+            raise ValueError("after the sequence come layers and then music, each at most once")
+        at = TRACKS.index(kind)
+        check, most = rules[kind]
+        if not isinstance(held, list) or len(held) > most:
+            raise ValueError(f"the {kind} track holds up to {most}")
+        out.append({"id": _id(after.get("id"), "t", used), "kind": kind,
+                    "clips": [check(c, assets, used) for c in held]})
     return {"name": name, "ratio": given["ratio"], "tracks": out}
 
 
@@ -293,7 +322,7 @@ def extract(root, config, project_id, payload):
         raise Conflict("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
     if asset["kind"] == "video" and wider(path, doc["ratio"]):
         doc["tracks"][0]["clips"][0]["props"]["fit"] = "follow"
-    layers = [c for track in _latest(source)["tracks"][1:] for c in track["clips"]  # those of a moment in the stretch
+    layers = [c for c in track(_latest(source), "layers")  # those of a moment in the stretch
               if c["over"]["asset_id"] == asset["id"] and wanted["in_ms"] <= c["over"]["at_ms"] < wanted["out_ms"]]
     if layers:
         doc["tracks"].append({"id": _new_id("t"), "kind": "layers", "clips": layers})

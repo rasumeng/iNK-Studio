@@ -47,8 +47,9 @@ limits, the places a layer can take, and every clip property with its default an
 ### Layers: pictures and clips over the speaker
 
 The optional second track is `{"id": "t_…", "kind": "layers", "clips": [layer]}`, always after the sequence track.
-A project without it is unchanged; the schema is still 1. Capabilities: `"tracks": ["sequence", "layers"]`,
-`max_tracks: 2`, `max_layers: 100`, `places`. A save whose `tracks` holds only the sequence removes the layers.
+A project without it is unchanged; the schema is still 1. Capabilities: `"tracks": ["sequence", "layers", "music"]`,
+`max_tracks: 3`, `max_layers: 100`, `places`, `split`. Tracks are found by `kind`; their order is sequence, layers,
+music, each at most once. A save whose `tracks` leaves one out removes it.
 
 ```json
 {"id": "c_2b3c4d5e6f708192", "asset_id": "a_8d7c6b5a49382716", "over": {"asset_id": "a_7c6b5a4938271605", "at_ms": 12345},
@@ -69,8 +70,32 @@ one's start on the timeline. The layer starts at the first clip with `clip.asset
 It lasts `out_ms - in_ms` from there, over whatever clips follow, cut at the end of the video. With no such clip it is
 hidden: kept, not drawn, and its media may be missing.
 
+**Split screen.** While a layer with place `Top` shows, the picture under it (recording, still or card) is moved down
+by `split` (0.25) of the canvas height, after fit, zoom and follow; what falls off the bottom is lost, so the speaker
+fills the lower half. It is a cut, on the layer's own frames. Titles do not move; `Full` and `Corner` change nothing;
+two overlapping `Top` layers count once. On those same frames captions are centred on the seam, at 50% of the height,
+whatever `caption_place` says. An older studio has no `split`: nothing moves.
+
 Extract copies the layers whose `over` is inside the stretch, with their assets. No proposal operation touches layers;
 pause cutting, proposals and restore keep them.
+
+### Music: one song under the video
+
+The optional track `{"id": "t_…", "kind": "music", "clips": [song]}` holds no song or one:
+
+```json
+{"id": "c_3c4d5e6f70819203", "asset_id": "a_9e8d7c6b5a493827", "in_ms": 0, "volume": 20}
+```
+
+- `asset_id`: an **imported sound** of this project. `in_ms`: where in the song it begins, from 0 to its duration less
+  1000. `volume` 0–100, default 20. Capabilities: `"music": {"volume": {"default": 20, "min": 0, "max": 100},
+  "fade_ms": 1500}`.
+- It starts with the video and plays under everything until the video or the song ends; it does not loop. The last
+  `fade_ms` before that fade linearly to silence. The speech is no quieter and the video no longer.
+- A preview plays it. An export leaves it out and lists it in `silenced` unless its id is in `own_audio`, as for sounds
+  on the sequence.
+- Pause cutting, proposals, restore and rename keep it. Extract does not copy it. No proposal operation touches it and
+  nothing about it is sent to a model.
 
 ### Time
 
@@ -194,8 +219,9 @@ differently or written to.
 
 ### Sound in an export
 
-The sound of video assets is included at the clip's volume. **Sound files (`kind: "audio"`) are silent unless their ids
-are in `own_audio`**, which means the author says each one is their own reading. The studio does not bundle songs.
+The sound of video assets is included at the clip's volume. **Sound files (`kind: "audio"`), the music included, are silent
+unless their ids are in `own_audio`**, which means the author says each one is their own reading. The studio does not
+bundle songs.
 `silenced` lists what was left out. The choice is per render and is not saved. Loudness is not normalised, so the
 export keeps the levels of the preview.
 
