@@ -1,26 +1,5 @@
 "use strict";
 
-// Keep one navigation tree and one set of controls when rotating the device.
-const phoneLayout = matchMedia("(max-width: 719px)");
-const studioTabs = document.querySelector(".top .tabs");
-const settingsLink = studioTabs.querySelector('[data-tab="settings"]');
-const createLink = studioTabs.querySelector('[data-tab="words"]');
-function positionStudioTabs() {
-  const phone = phoneLayout.matches;
-  createLink.href = "#/studio";
-  createLink.lastChild.textContent = phone ? "New" : "Create";
-  studioTabs.querySelector('[data-tab="videos"]').lastChild.textContent = phone ? "Media" : "Videos";
-  studioTabs.querySelector('[data-tab="library"]').lastChild.textContent = phone ? "Projects" : "Library";
-  const destination = phone ? document.querySelector(".top-right") : studioTabs;
-  if (settingsLink.parentElement !== destination) destination.append(settingsLink);
-  const add = document.querySelector(".library .new-post");
-  if (add) add.href = createLink.href;
-  const formats = document.querySelector(".phone-home .examples")?.closest("section").querySelector(".row a");
-  if (formats) formats.href = createLink.href;
-}
-positionStudioTabs();
-phoneLayout.addEventListener("change", positionStudioTabs);
-
 function studioLauncher() {
   const choices = [
     ["upload", "Import video", "Choose footage from this device"],
@@ -109,7 +88,7 @@ function preparePhoneView(view) {
   if (review) phoneTools(review);
   const home = view.querySelector(".overview:has(.examples)");
   if (home) home.classList.add("phone-home");
-  positionStudioTabs();
+
   if (!home) return;
   home.querySelector(".v-head").after(el("nav", { class: "phone-only quick-start", "aria-label": "Start a project" },
     ...[["upload", "Import video"], ["words", "Write"], ["live", "Live OBS"]].map(([path, text]) =>

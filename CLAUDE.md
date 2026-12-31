@@ -94,7 +94,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   raise `DRAWN` to draw renders again
 - `ink/proposals.py`: edit operations Claude or Codex propose for a project, applied only by the author. No operation from a
   model may carry text. Only what `SENDS` lists leaves the laptop
-- `ink/words.py`: what is heard in a project's videos and sounds, for subtitles (clip prop `captions`) and the AI edit
+- `ink/words.py`: what is heard in a project's videos and sounds, for subtitles (clip prop `captions`), pause cutting and
+  the AI edit; the author's corrections are kept beside it and never overwrite what was heard
 - `ink/vault.py`: approved posts copied to `~/ink-vault/YYYY-MM-DD_slug/` (setting `vault_dir`)
 - `ink/server.py`: FastAPI server, one-job-at-a-time worker, SSE progress, pairing codes and QR
 - `ink/notify.py`, `ink/web/sw.js`: a notification when work that took over 20 seconds is done, needs the author or failed; clips

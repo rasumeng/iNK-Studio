@@ -223,17 +223,40 @@ second halves made by earlier splits. Each result is checked like a save.
   file's kind and length; the words heard in the videos and sounds on the timeline; and up to 16 small still frames from its
   videos, half spread evenly and half where the picture changes most, eight to a picture. No video or sound files, file names or project name.
 - Words are heard on the laptop by the speech model the first time a request or a captioned render needs them, and
-  kept in `<project>/words/<asset id>.json`. A ten-minute video takes a few minutes. They cannot be corrected yet.
+  kept in `<project>/words/<asset id>.json`. A ten-minute video takes a few minutes. The author's corrections are what is sent.
 - It uses the author's own Claude Code or Codex sign-in, without tools, and one refused answer is asked for again.
+
+## Timeline strip, words, pauses and cancel
+
+`capabilities` has `strip: {frames: 40}`, `words`, `pauses` and `cancel`. All under `/api/projects/{id}`.
+
+| Call | Body | Answer |
+| --- | --- | --- |
+| `GET /assets/{aid}/strip` | | one JPEG, 40 equal tiles in a row; tile i is the video at `duration_ms * (i + 0.5) / 40`. 404 if not a video |
+| `GET /assets/{aid}/words` | | `{state, error, words}` |
+| `POST /assets/{aid}/words` | | starts listening; the same object |
+| `PUT /assets/{aid}/words` | `{i, text}` | the same object. `text: null` undoes the correction |
+| `GET /assets/{aid}/captions?in_ms=0&out_ms=5000` | | `{state, lines: [{text, start_ms, end_ms}]}`, counted from `in_ms` |
+| `POST /tools/pauses` | `{base_revision}` | a proposal, `who: "studio"` |
+| `DELETE /renders/{renderId}` | | 204: cancels a queued or running render, or removes a finished one |
+
+- `state`: `none`, `queued`, `running`, `ready` or `error`; `words` is empty unless `ready`. Each word is
+  `{i, text, heard, start_ms}`: `text` is the correction when there is one. An empty `text` leaves the word out of captions.
+- A correction is one line of up to 80 characters. Corrections are kept in `<project>/words/<asset id>.fixes.json`;
+  what was heard is never rewritten. Captions, exports and what Claude or Codex get use the corrected words. A
+  correction in a captioned file gives the next render a new id.
+- Pause cutting uses what was heard. It cuts long pauses, "um"s and restarts inside each spoken video clip (gentler for a
+  file over 2 minutes) with `split`, `trim` and `remove` operations, never text. It is `working` while the words are
+  heard, then `ready`, or `failed` with an `error` that starts "Nothing was changed:".
 
 ## Not built yet
 
-- Deleting a project, asset or render, pruning old revisions, and cancelling a render that is running.
+- Deleting a project or asset, and pruning old revisions.
 - A notification when a long render is done.
 - Referencing a vault item, or the finished video of a non-recording job.
 - Making a light copy of a format the browser cannot play (some HEVC `.mov` or `.mkv` files import or reference fine
   and then fail to preview, though they render).
-- Correcting a heard word, subtitles in the live editor preview, transitions between clips, more tracks.
+- Transitions between clips, more tracks.
 
 ## Follow-up sizes (rough guesses, not measured)
 

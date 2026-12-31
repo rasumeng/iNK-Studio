@@ -2,7 +2,7 @@
 
 const PROJECTS = "/api/projects";
 function projectSummary(p) {
-  return "v" + p.revision + " · " + p.ratio + " · " + p.clips + " clips · " +
+  return p.ratio + " · " +
     duration(p.duration_ms / 1000) + " · " + new Date(p.saved_at).toLocaleString();
 }
 
@@ -21,25 +21,44 @@ async function openWorkspace(id) {
     if (!/^p_[0-9a-f]{16}$/.test(id)) throw new Error("Invalid project address.");
     return workspaceScreen(await api(PROJECTS + "/" + id), limits);
   }
-  const list = el("div", { class: "types" });
-  const name = el("input", { class: "text", maxlength: limits.max_name, placeholder: "Untitled sequence",
-    "aria-label": "New project name" });
-  const create = el("button", { class: "btn", text: "Create project" });
+  const list = el("div", { class:"types", "aria-label":"Saved projects" });
+  const picker = el("input", { type:"file", hidden:true, accept:"video/*", onchange:() => {
+    if (picker.files.length) start(picker.files[0]);
+  } });
+  const create = el("button", { class: "btn", text: "Choose video", onclick: () => picker.click() });
   const status = el("p", { role: "alert" });
-  const form = el("form", { onsubmit: async event => {
-    event.preventDefault();
+  async function start(file) {
     if (create.disabled) return;
+    if (file && ((!file.type.startsWith("video/") && !/\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(file.name)) || file.size > limits.max_import_bytes)) {
+      status.textContent = "Choose a video within the import limit.";
+      picker.value = "";
+      return;
+    }
     create.disabled = true;
+    let doc;
     try {
-      const project = await api(PROJECTS, { json: { name: name.value || "Untitled sequence" } });
-      location.hash = "#/workspace/" + project.id;
-    } catch (error) { status.textContent = error.message; }
-    finally { create.disabled = false; }
-  } }, name, create);
-  const root = el("section", { class: "project-picker overview" },
-    el("h1", {}, "Editor ", el("em", {}, "projects")), form, status,
-    el("div", { class: "row" }, el("h2", { text: "Saved sequences" }),
-      el("a", { href: "#/library", text: "Post library →" })), list);
+      doc = await api(PROJECTS, { json: { name: file?.name.replace(/\.[^.]+$/, "").slice(0, limits.max_name || 80) || "Untitled project" } });
+      if (file) {
+        status.textContent = "Importing…";
+        const item = await api(PROJECTS + "/" + doc.id + "/assets?name=" + enc(file.name), { method:"POST", body:file });
+        doc.tracks[0].clips.push({ asset_id:item.id, in_ms:0, out_ms:item.duration_ms ?? 5000, props:{} });
+        await api(PROJECTS + "/" + doc.id, { method:"PUT", json:{ base_revision:doc.revision, name:doc.name,
+          ratio:nearestRatio(item, limits, doc.ratio), tracks:doc.tracks } });
+      }
+      create.disabled = false;
+      location.hash = "#/workspace/" + doc.id;
+    } catch (error) {
+      status.textContent = (doc ? "Project created. " : "") + error.message;
+      picker.value = "";
+      create.disabled = false;
+    }
+  }
+  const root = el("section", { class: "project-picker overview", ondragover:e => e.preventDefault(),
+    ondrop:e => { e.preventDefault(); if (e.dataTransfer.files.length) start(e.dataTransfer.files[0]); } },
+    el("h1", { text:"Projects" }), picker,
+    el("div", { class:"ws-drop" }, el("h2", { text:"Drop a video here" }), create,
+      el("button", { class:"btn secondary", text:"Empty project", onclick:() => start() })), status, list);
+
   let request = 0;
   root.refreshProjects = async () => {
     const mine = ++request;
@@ -48,9 +67,9 @@ async function openWorkspace(id) {
       if (mine !== request) return;
       const focus = list.querySelector(":focus")?.href;
       list.replaceChildren(...projects.map(p => el("a", { class: "type", href: "#/workspace/" + p.id },
-        el("span", { class: "t" }, el("strong", { text: p.name || "Untitled sequence" }),
+        el("span", { class: "t" }, el("strong", { text: p.name || "Untitled project" }),
           el("span", { class: "small", text: projectSummary(p) })), "→")));
-      if (!projects.length) list.append(el("p", { class: "muted", text: "Create your first sequence above." }));
+
       if (focus) [...list.children].find(a => a.href === focus)?.focus({ preventScroll: true });
     } catch (error) {
       if (error instanceof NotPaired) { if (!root.isConnected) throw error; }
@@ -63,11 +82,17 @@ async function openWorkspace(id) {
   return root;
 }
 
-function workspaceScreen(project, limits, previewOnly = false) {
-  const studioSession = {
-    project_id: project.id, mode: "Video", selected: 0, time: 0, undo: [], redo: [], dirty: false,
+function nearestRatio(item, limits, fallback) {
+  if (!item.width || !item.height) return fallback;
+  const distance = ratio => {
+    const [x,y] = ratio.split(":");
+    return Math.abs(x / y - item.width / item.height);
   };
-  const state = studioSession;
+  return limits.ratios.reduce((a,b) => distance(a) <= distance(b) ? a : b);
+}
+
+function workspaceScreen(project, limits, previewOnly = false) {
+  const state = { project_id: project.id };
   const basePath = PROJECTS + "/" + state.project_id;
   function readProject(doc) {
     const track = doc.tracks[0];
@@ -75,8 +100,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
   }
   readProject(project);
-  const modes = ["Video", "Clipping", "Photo", "Design", "Audio", "Motion"];
-  const root = el("section", { class: "workspace" });
+
+  const root = el("section", { class: "workspace", tabindex:-1 });
   const life = new AbortController();
   const button = (text, onclick, cls = "") => el("button", { type: "button", class: cls, text, onclick });
   const link = (text, path) => el("a", { text, href: "#/" + path });
@@ -95,16 +120,24 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const title = el("div", { class: "ws-title" });
   const play = button("Play", toggle, "primary");
   const readout = el("output");
-  const ruler = el("input", { type: "range", min: 0, step: "any", "aria-label": "Timeline position" });
-  const tracks = el("div", { class: "ws-tracks" });
+  const ruler = previewOnly && el("input", { type:"range", min:0, step:"any", "aria-label":"Preview position" });
+  const tracks = el("div", { class: "ws-tracks", tabindex:0, role:"group", "aria-label":"Timeline" });
   const bin = el("div", { class: "ws-bin" });
   const inspector = el("div", { class: "ws-inspector" });
-  const modesBar = el("nav", { class: "ws-modes", "aria-label": "Workspace" });
-  const undo = button("↶ Undo", () => restore(state.undo, state.redo));
-  const redo = button("↷ Redo", () => restore(state.redo, state.undo));
+
+  const undo = button("↶", () => restore(state.undo, state.redo));
+  const redo = button("↷", () => restore(state.redo, state.undo));
   const split = button("Split", splitHere);
-  const name = el("input", { value: state.name, maxlength: 80, "aria-label": "Sequence name",
-    oninput: e => { state.name = e.target.value; changedCut(); } });
+  let naming = false;
+  const name = el("input", { value: state.name, maxlength: limits.max_name || 80, "aria-label": "Project name",
+    oninput: e => {
+      if (!naming) remember();
+      naming = true;
+      state.name = e.target.value;
+      undo.disabled = false;
+      redo.disabled = true;
+      changedCut();
+    }, onchange:() => { naming = false; } });
   const ratio = el("select", { "aria-label": "Canvas aspect ratio", onchange: () => {
     remember(); state.ratio = ratio.value; renderCut();
   } }, limits.ratios.map(text => el("option", { text })));
@@ -119,31 +152,47 @@ function workspaceScreen(project, limits, previewOnly = false) {
     notice.textContent = "Could not load the source. Check your host connection or import a supported file.";
   };
   const image = el("img", { alt: "Selected photograph" });
-  const empty = el("div", { class: "ws-empty" }, el("strong", { text: "Start a sequence" }),
-    hint("Drop files here to copy them to the studio host."), row(importButton(), button("Add title card", addCard)));
-  let playing = false, raf, lastTick, loaded, pane = "Inspect", busy = false;
-  let sources = [], sourceError = "";
-  const paneBar = row(...["Inspect","AI Editor","History"].map(text => button(text, () => {
-    pane = text; showInspector();
-  })));
+  const empty = el("div", { class: "ws-empty" }, el("strong", { text: "Drop files here" }), importButton());
+  let debounce, dragging = false;
+  let playing = false, raf, lastTick, loaded, pane = "Clip", busy = false;
+  const paneBar = row(...["Clip", (limits.words || limits.pauses) && "Words", (limits.proposals || limits.pauses) && "AI"].filter(Boolean)
+    .map(text => button(text, () => { pane = text; showInspector(); })));
+  const caption = el("div", { class:"ws-caption", hidden:true });
+  const captions = new Map();
+  const frame = 1 / 30;
+  const step = direction => seek(state.time + direction * frame);
+  const previous = button("‹", () => step(-1));
+  const next = button("›", () => step(1));
   const library = el("section", { class: "ws-library" },
     row(el("h2", { text: "Media" }), importButton()), input, bin);
+  const backSecond = button("−1s", () => seek(state.time - 1));
+  const forwardSecond = button("+1s", () => seek(state.time + 1));
   const stage = el("section", { class: "ws-stage" },
-    row(name, ratio), el("div", { class: "ws-mat" }, canvas),
-    row(button("−1s", () => seek(state.time - 1)), play, button("+1s", () => seek(state.time + 1)), readout), notice);
+    el("div", { class: "ws-mat" }, canvas),
+    row(backSecond, previous, play, next, forwardSecond, readout), notice);
   const tools = el("section", { class: "ws-tools" }, paneBar, inspector);
-  const timeline = el("section", { class: "ws-timeline" },
-    row(el("h2", { text: "Timeline" }), undo, redo, split), ruler, tracks);
-  const tabs = el("div", { class: "ws-tabs" });
-  for (const [text, id] of [["Media","library"],["Timeline","timeline"],["Tools","tools"]]) {
-    tabs.append(button(text, () => switchTab(id)));
+  let zoom = 1;
+  const scroll = el("div", { class:"ws-scroll" }, tracks);
+  function magnify(value) {
+    zoom = Math.max(1, Math.min(512, value));
+    tracks.style.width = zoom * 100 + "%";
+    showTracks();
+    scroll.scrollLeft = tracks.clientWidth * state.time / (total() || 1) - scroll.clientWidth / 2;
   }
+  const removeClip = button("Remove", () => selected() && reorder(state.selected, null));
+  const zoomOut = button("−", () => magnify(zoom / 2));
+  const zoomIn = button("+", () => magnify(zoom * 2));
+  const fit = button("Fit", () => magnify(1));
+  const timeline = el("section", { class:"ws-timeline", "aria-label":"Timeline" },
+    row(split, removeClip, zoomOut, zoomIn, fit),
+    scroll);
+  const tabs = el("div", { class:"ws-tabs" }, button("Media", () => switchTab("library")), button("Tools", () => switchTab("tools")));
   function switchTab(id) {
     root.dataset.tab = id;
-    [...tabs.children].forEach((b, i) => b.setAttribute("aria-pressed", String(["library","timeline","tools"][i] === id)));
+    [...tabs.children].forEach((b, i) => b.setAttribute("aria-pressed", String(["library","tools"][i] === id)));
   }
   let saving = false, checking = 0, remoteRevision = 0, timer;
-  const saveButton = button("Save", () => save(), "primary");
+
   const status = el("span", { role: "status" });
   const conflict = row(button("Load newer", () => refresh(true)),
     button("Save mine over it", () => {
@@ -156,15 +205,31 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const heading = el("h2", { id: "ws-output-title" });
   const dialog = el("dialog", { class: "ws-output", "aria-labelledby": heading.id },
     row(heading, button("Close", () => dialog.close())), choices, errors, results);
-  const preview = button("Preview", () => submit("preview"));
-  const exportButton = button("Export", () => review(state));
-  const videos = button("Videos", () => openOutput("Videos"));
-  const output = row(preview, exportButton, videos);
-  output.hidden = !limits.render;
+
+  async function afterSave(action) {
+    if (!await flush()) {
+      dialog.close();
+      notice.textContent ||= "Resolve the save before continuing.";
+      return;
+    }
+    if (!life.signal.aborted) return action();
+  }
+  const exportButton = button("Export", () => afterSave(() => review(state)), "primary");
+  exportButton.hidden = !limits.render;
+  const videos = button("Videos made", () => openOutput("Videos made"));
+  const menu = el("dialog", { class:"ws-output", "aria-label":"Project menu" },
+    row(button("History", () => {
+      menu.close();
+      openOutput("History");
+      results.hidden = true;
+      historyList(choices);
+    }), videos, button("Close", () => menu.close())));
   videos.hidden = true;
   let posting = false, generation = 0;
   function openOutput(title) {
     pause();
+    if (menu.open) menu.close();
+    results.hidden = false;
     heading.textContent = title;
     choices.replaceChildren();
     errors.textContent = "";
@@ -191,7 +256,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     warn();
     const send = button("Export video", () => {
-      if (exportButton.disabled) { errors.textContent = "Save your changes first."; return; }
+      if (posting) return;
+      if (state.dirty || saving || revision !== state.revision) {
+        return afterSave(() => review(state));
+      }
       submit("export", revision, checks.filter(c => c.checked).map(c => c.value));
     }, "primary");
     choices.append(warning, send);
@@ -218,17 +286,17 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
   }
   async function retry(r) {
-    if (preview.disabled) { errors.textContent = "Save your changes first."; return; }
-    if (r.kind === "preview") return submit(r.kind, r.revision);
+    if (posting) { errors.textContent = "Save your changes first."; return; }
+
     try {
       const doc = await api(basePath + "/revisions/" + r.revision, { signal: life.signal });
-      if (dialog.open) review({ ...doc, clips: doc.tracks[0].clips });
+      if (dialog.open) review({ ...doc, assets:state.assets, clips: doc.tracks[0].clips });
     } catch (error) { errors.textContent = error.message; }
   }
   function display(records, full = true) {
     const active = records.find(r => ["queued", "running"].includes(r.state));
-    videos.hidden = !records.length;
-    videos.textContent = active ? progress(active) : "Videos";
+    videos.hidden = !limits.render;
+    videos.textContent = active ? progress(active) : "Videos made";
     if (full) {
       for (const node of [...results.children]) {
         if (!records.some(r => r.id === node.dataset.id)) node.remove();
@@ -255,7 +323,15 @@ function workspaceScreen(project, limits, previewOnly = false) {
       } else if (r.state === "error" || r.state === "interrupted") {
         item.append(hint(r.state === "error" ? "Error: " + r.error : "Interrupted when the studio closed."),
           button("Retry", () => retry(r)));
-      } else item.append(hint(progress(r)));
+      } else {
+        item.append(hint(progress(r)));
+        if (limits.cancel) item.append(button("Cancel", async () => {
+          try {
+            await api(path + "/" + enc(r.id), { method:"DELETE" });
+            await listRenders();
+          } catch (error) { errors.textContent = error.message; }
+        }));
+      }
     }
   }
   function progress(r) {
@@ -274,26 +350,38 @@ function workspaceScreen(project, limits, previewOnly = false) {
       errors.textContent = notice.textContent = error.message;
     }
   }
-  const projectBar = el("div", { class: "ws-project" }, link("← Projects", "workspace"), status, conflict, saveButton, output);
+  const more = button("…", () => menu.showModal());
+  const back = link("← Projects","workspace");
+  back.setAttribute("aria-label","Back to projects");
+  const projectBar = el("div", { class:"ws-project" }, back, name, status, undo, redo, ratio, more, exportButton);
+  const retrySave = button("Retry save", () => flush());
+  retrySave.hidden = true;
+  const alerts = row(conflict, retrySave);
+  alerts.classList.add("ws-alerts");
   function content() {
     return { name: state.name, ratio: state.ratio, tracks: [{ id: state.track_id, kind: "sequence", clips: state.clips }] };
   }
   let baseline = JSON.stringify(content());
   function indicate() {
     if (assistant) assistant.update();
-    saveButton.disabled = busy || saving || !state.dirty || !!remoteRevision;
-    preview.disabled = exportButton.disabled = saving || busy || posting || state.dirty || !!remoteRevision || !state.clips.length;
+    exportButton.disabled = busy || posting || !state.clips.length;
     conflict.hidden = !remoteRevision || saving || busy;
-    status.textContent = saving ? "Saving…" : busy ? "Importing…" : remoteRevision ?
-      "Another device saved v" + remoteRevision + ". Your changes are still here." :
-      (state.dirty ? "Unsaved changes · " : "Saved · ") + "v" + state.revision;
+    status.textContent = saving ? "Saving…" : busy ? "Importing…" : remoteRevision ? "Conflict" :
+      state.dirty ? "Unsaved" : "Saved";
+
   }
   function changedCut() {
     state.dirty = JSON.stringify(content()) !== baseline;
+    clearTimeout(debounce);
+    if (!state.dirty || remoteRevision) retrySave.hidden = true;
+    if (state.dirty && !saving && !busy && !remoteRevision && !dragging && retrySave.hidden) {
+      debounce = setTimeout(() => save(), 1000);
+    }
     indicate();
   }
   function load(doc) {
-    pause(); readProject(doc); name.value = state.name; loaded = null; aiPanels.clear();
+    captions.clear();
+    pause(); readProject(doc); name.value = state.name; loaded = null;
     baseline = JSON.stringify(content()); remoteRevision = 0;
     notice.textContent = "";
     renderCut();
@@ -302,22 +390,42 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (error.status === 409 && error.currentRevision) remoteRevision = error.currentRevision;
     else notice.textContent = error.message;
   }
-  async function save(revision = state.revision) {
-    if (busy || saving || !state.dirty) return;
-    saving = true; checking++; indicate();
-    const sent = JSON.stringify(content());
-    try {
-      const doc = await api(basePath, { method: "PUT", json: { base_revision: revision, ...content() } });
-      state.revision = doc.revision; baseline = sent; remoteRevision = 0;
-      notice.textContent = "Saved to the studio.";
-    } catch (error) { handleError(error); }
-    finally {
-      saving = false; changedCut(); refresh();
-      if (pane === "History") showInspector();
+  let pendingSave;
+  async function flush() {
+    while (saving || state.dirty) {
+      if (busy || dragging || remoteRevision || (saving && !pendingSave)) return false;
+      if (!await (pendingSave || save())) return false;
     }
+    return true;
+  }
+  function save(revision = state.revision) {
+    if (busy || dragging || saving || !state.dirty || life.signal.aborted) return;
+    clearTimeout(debounce);
+    saving = true;
+    checking++;
+    indicate();
+    retrySave.hidden = true;
+    const sent = JSON.stringify(content());
+    pendingSave = api(basePath, { method:"PUT", json:{ base_revision:revision, ...content() } }).then(doc => {
+      state.revision = doc.revision;
+      baseline = sent;
+      remoteRevision = 0;
+      notice.textContent = "";
+      return true;
+    }).catch(error => {
+      handleError(error);
+      retrySave.hidden = !!remoteRevision;
+      return false;
+    }).finally(() => {
+      saving = false;
+      pendingSave = null;
+      changedCut();
+      refresh();
+    });
+    return pendingSave;
   }
   async function refresh(force = false) {
-    if (busy || saving || life.signal.aborted) return;
+    if (busy || dragging || saving || life.signal.aborted) return;
     const mine = ++checking;
     try {
       const doc = await api(basePath, { signal: life.signal });
@@ -343,11 +451,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
     timer = setTimeout(() => refresh(), 200);
   };
   root.canLeave = () => {
-    if (saving || busy) { notice.textContent = "Wait for the current request to finish."; return false; }
-    return !state.dirty || confirm("Leave without saving this sequence?");
+    if (saving || busy || dragging) { notice.textContent = "Wait for the current request to finish."; return false; }
+    return !state.dirty || confirm("Leave without saving this project?");
   };
   window.addEventListener("beforeunload", event => {
-    if (state.dirty || saving || busy) { event.preventDefault(); event.returnValue = true; }
+    if (state.dirty || saving || busy || dragging) { event.preventDefault(); event.returnValue = true; }
   }, { signal: life.signal });
   async function restoreVersion(n) {
     if (saving || busy || !confirm("Restore v" + n + " as a new revision?" +
@@ -369,13 +477,17 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }));
     } catch (error) { container.textContent = error.message; }
   }
-  root.append(dialog, projectBar, modesBar, stage, tabs, library, tools, timeline);
+  root.append(dialog, menu, projectBar, alerts, stage, timeline, tabs, library, tools);
   switchTab("library");
-  for (const text of modes) modesBar.append(button(text, () => {
-    state.mode = text; pane = "Inspect"; switchTab("tools"); showInspector();
-  }));
+
+  root.ondragover = e => e.preventDefault();
+  root.ondrop = e => {
+    e.preventDefault();
+    importFiles([...e.dataTransfer.files]);
+  };
   function snapshot() {
-    return { clips: structuredClone(state.clips), selected: state.selected, time: state.time, ratio: state.ratio };
+    const { name, clips, selected, time, ratio } = state;
+    return { name, clips: structuredClone(clips), selected, time, ratio };
   }
   function remember() {
     pause(); state.undo.push(snapshot());
@@ -384,11 +496,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
   }
   function restore(from, to) {
     if (!from.length) return;
-    pause(); to.push(snapshot()); Object.assign(state, from.pop()); renderCut();
+    pause(); to.push(snapshot()); Object.assign(state, from.pop()); name.value = state.name; renderCut();
   }
   function appendClip(item) {
     if (state.clips.length >= limits.max_clips) { notice.textContent = "This sequence is full."; return; }
     remember();
+    if (!state.clips.length) state.ratio = nearestRatio(item, limits, state.ratio);
     state.selected = state.clips.length;
     state.time = total();
     state.clips.push({ id: newClipId(), asset_id: item.id, in_ms: 0, out_ms: item.duration_ms ?? 5000,
@@ -396,11 +509,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
     renderCut();
   }
   function addCard() {
-    state.mode = "Design"; pane = "Inspect"; appendClip(card); switchTab("tools");
+    pane = "Clip"; appendClip(card); switchTab("tools");
     inspector.querySelector("textarea")?.focus();
   }
   async function ingest(items) {
-    if (busy || saving) { notice.textContent = "Wait for the current request to finish."; return; }
+    if (busy || (saving && !await flush())) return;
     busy = true; checking++; indicate();
     const errors = [];
     try {
@@ -417,8 +530,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
         } catch (error) { errors.push(entry.name + " — " + error.message); }
       }
     } finally {
-      busy = false; indicate(); showBin();
-      notice.textContent = errors.join(" ") || "Media added. Save the sequence to keep your timeline changes.";
+      busy = false; changedCut(); showBin();
+      notice.textContent = errors.join(" ") || "";
       refresh();
     }
   }
@@ -438,24 +551,19 @@ function workspaceScreen(project, limits, previewOnly = false) {
       choose.title = choose.textContent;
       return row(choose, add);
     });
-    const recordings = sources.map(job => row(button(job.title, () => ingest([{ name: job.title,
-      reference: { job: job.slug } }])), link("Edit", "job/" + enc(job.slug))));
-    const videos = shelf.map(v => button(v.name, () => ingest([{ name: v.name, reference: { video: v.id } }])));
-    bin.replaceChildren(hint("Imports copy files to the host and use disk space. Recordings and folder videos link to their originals."),
-      el("h3", { text: "Project media · " + items.length }), ...items, button("+ Title card", addCard),
-      el("h3", { text: "Studio recordings" }), hint(sourceError || "Select a recording to add its source."),
-      ...recordings, link("Browse posts →", "library"), el("h3", { text: "Folder videos" }),
-      ...videos, link("Manage folders →", "videos"));
+    const recordings = jobs.map(job => button(job.title, () => ingest([{ name:job.title, reference:{ job:job.slug } }])));
+    const videos = shelf.map(v => button(v.name, () => ingest([{ name:v.name, reference:{ video:v.id } }])));
+    bin.replaceChildren(hint("Imports copy files to the studio."), ...items, ...recordings,
+      el("h3", { text:"From your folders" }), ...videos, button("+ Title card", addCard));
   }
-  let shelf = [];
-  if (!previewOnly) api("/api/videos", { signal: life.signal }).then(result => {
+  let shelf = [], jobs = [];
+  if (!previewOnly && limits.references?.includes("job")) api("/api/jobs", { signal:life.signal }).then(items => {
+    jobs = items.filter(j => j.content_type === CLIP && !j.from && !["queued","running","error"].includes(j.state));
+    showBin();
+  }).catch(error => { if (!life.signal.aborted) notice.textContent = error.message; });
+  if (!previewOnly && limits.references?.includes("video")) api("/api/videos", { signal: life.signal }).then(result => {
     shelf = result.videos || []; showBin();
   }).catch(() => { if (!life.signal.aborted) notice.textContent = "Could not load folder videos."; });
-  if (!previewOnly) api("/api/jobs", { signal: life.signal }).then(jobs => {
-    sources = jobs.filter(j => j.content_type === CLIP && !j.from && !["queued","running","error"].includes(j.state));
-    if (!sources.length) sourceError = "No processed recordings yet.";
-    showBin();
-  }).catch(() => { sourceError = "Projects unavailable. Check your host connection."; showBin(); });
 
   function pause() {
     playing = false; cancelAnimationFrame(raf); media.pause(); play.textContent = "Play";
@@ -472,7 +580,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (changed && !previewOnly) { showInspector(); showTracks(); }
     if (resume && !play.disabled && state.time < total()) toggle();
   }
-  ruler.oninput = () => seek(+ruler.value);
+  if (previewOnly) ruler.oninput = () => seek(+ruler.value);
   function toggle() {
     if (playing) return pause();
     if (!selected() || play.disabled) return;
@@ -507,10 +615,22 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function updateClock() {
     const c = selected(), t = state.time - offset(state.selected);
     readout.textContent = clock(state.time) + " / " + clock(total());
-    ruler.value = state.time;
+    if (previewOnly) ruler.value = state.time;
     tracks.style.setProperty("--head-number", total() ? state.time / total() : 0);
-    split.disabled = !c || state.clips.length >= limits.max_clips || t < 0.05 || length(c) - t < 0.05;
+    removeClip.disabled = !c;
+    const ms = c ? Math.min(c.out_ms - c.in_ms - 1, Math.round(t * 1000)) : 0;
+    split.disabled = !c || state.clips.length >= limits.max_clips || ms < 50 || c.out_ms - c.in_ms - ms < 50;
+    caption.hidden = true;
     if (!c) return;
+    const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= ms && ms < l.end_ms);
+    if (line) {
+      caption.textContent = line.text;
+      caption.hidden = false;
+    }
+    if (playing && !previewOnly) {
+      const x = state.time / total() * tracks.clientWidth;
+      if (x > scroll.scrollLeft + scroll.clientWidth || x < scroll.scrollLeft) scroll.scrollLeft = x;
+    }
     const factor = Math.max(0, Math.min(1, t / (c.props.fade_ms / 1000), (length(c) - t) / (c.props.fade_ms / 1000)));
     title.style.opacity = c.props.motion === "None" ? 1 : factor;
     title.style.transform = "translateY(" + (-50 + (c.props.motion === "Rise" ? 45 * (1 - factor) : 0)) + "%)";
@@ -520,6 +640,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (!c) return;
     const picture = loaded.kind === "image" ? image : media;
     media.volume = c.props.volume / 100;
+    media.muted = c.props.volume === 0;
     picture.style.objectFit = c.props.fit;
     picture.style.transform = "scale(" + c.props.scale / 100 + ")";
     picture.style.filter = "brightness(" + c.props.brightness + "%) contrast(" + c.props.contrast + "%) saturate(" + c.props.saturation + "%)";
@@ -531,9 +652,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function paint() {
     const c = selected();
     ratio.value = state.ratio;
+    canvas.classList.toggle("portrait", ["9:16","4:5"].includes(state.ratio));
     canvas.style.setProperty("--ratio", state.ratio.split(":").reduce((a,b) => a / b));
-    play.disabled = ruler.disabled = !c;
-    ruler.max = total() || 1;
+    play.disabled = !c;
+    if (previewOnly) {
+      ruler.disabled = !c;
+      ruler.max = total() || 1;
+    }
     if (!c) {
       loaded = null; media.removeAttribute("src"); media.load(); canvas.style.backgroundColor = "";
       canvas.replaceChildren(empty); updateClock(); return;
@@ -557,9 +682,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
         media.src = item.url; media.hidden = item.kind === "audio"; canvas.append(media);
         if (media.hidden) canvas.append(el("strong", { text: "Audio" }));
       }
-      canvas.append(title);
+      canvas.append(title, caption);
     }
-    if (["video","audio"].includes(item.kind)) media.currentTime = c.in_ms / 1000 + state.time - offset(state.selected);
+    if (["video","audio"].includes(item.kind)) {
+      const localMs = Math.round((state.time - offset(state.selected)) * 1000);
+      media.currentTime = Math.min(c.out_ms - 1, c.in_ms + localMs) / 1000;
+    }
     stylePreview();
   }
   function splitHere() {
@@ -576,47 +704,167 @@ function workspaceScreen(project, limits, previewOnly = false) {
     state.selected = Math.max(0, Math.min(state.selected, state.clips.length - 1));
     state.time = offset(state.selected); renderCut();
   }
-  function showTracks() {
-    tracks.replaceChildren();
-    if (!selected()) { tracks.append(hint("Add media or a title card to begin.")); return; }
-    for (const track of ["Title","Picture","Sound"]) {
-      const lane = el("div", { class: "ws-lane", "aria-label": track });
-      state.clips.forEach((c, i) => {
-        const item = asset(c);
-        const label = track === "Title" ? c.props.text : track === "Sound" ?
-          (["audio","video"].includes(item.kind) ? c.props.volume + "%" : "") : item.name;
-        const film = track === "Picture" && ["video","image"].includes(item.kind);
-        const segment = button(film ? "" : label || "—", () => {
-          seek(offset(i)); state.mode = track === "Title" ? "Design" : track === "Sound" ? "Audio" : "Video";
-          pane = "Inspect"; switchTab("tools"); showInspector();
-        });
-        segment.style.flex = length(c) + " 1 0px";
-        if (film) {
-          const frames = Math.max(1, Math.round(24 * length(c) / total()));
-          segment.classList.add("ws-film");
-          for (let n = 0; n < frames; n++) segment.append(el("img", { alt: "", draggable: "false", src: item.kind === "image" ?
-            item.url : item.url.replace(/media$/, "thumb?at_ms=" + Math.round(c.in_ms + (c.out_ms - c.in_ms) * (n + .5) / frames)) }));
-        }
-        segment.title = track + " " + (i + 1) + " · " + (label || "Empty") + " · " + clock(length(c));
-        segment.setAttribute("aria-label", segment.title);
-        segment.setAttribute("aria-pressed", String(i === state.selected));
-        segment.draggable = true;
-        segment.ondragstart = event => {
-          pause();
-          event.dataTransfer.setData("application/x-ink-segment", String(i));
-        };
-        segment.ondrop = event => {
-          const from = event.dataTransfer.getData("application/x-ink-segment");
-          if (!/^\d+$/.test(from)) return;
-          event.stopPropagation(); event.preventDefault();
-          if (+from !== i && state.clips[+from]) reorder(+from, i);
-        };
-        segment.classList.toggle("vacant", !label);
-        lane.append(segment);
-      });
-      tracks.append(row(el("span", { text: track }), lane));
+  const captionKey = c => [c.asset_id,c.in_ms,c.out_ms].join(":");
+  async function fetchLines(c) {
+    const key = captionKey(c);
+    if (captions.has(key) || dragging) return;
+    captions.set(key, []);
+    try {
+      const file = basePath + "/assets/" + c.asset_id;
+      const data = await api(file + "/captions?in_ms=" + c.in_ms + "&out_ms=" + c.out_ms, { signal:life.signal });
+      if (data.state === "none") data.state = (await api(file + "/words", { method:"POST", signal:life.signal })).state;
+      if (data.state === "ready") captions.set(key, data.lines);
+      else {
+        captions.delete(key);
+        if (data.state === "error") notice.textContent = data.error || "Captions unavailable.";
+        if (["queued","running"].includes(data.state)) setTimeout(() => {
+          if (!life.signal.aborted && state.clips.includes(c)) fetchLines(c);
+        }, 2500);
+      }
+      updateClock();
+      for (const slot of tracks.querySelectorAll("[data-caption]")) {
+        if (slot.dataset.caption === key) slot.textContent = data.lines.map(l => l.text).join(" ") ||
+          (data.state === "ready" ? "No speech" : data.state === "error" ? "Captions unavailable" : "Listening…");
+      }
+    } catch (error) {
+      captions.delete(key);
+      if (!life.signal.aborted) notice.textContent = error.message;
     }
   }
+  // Keep one strip per source across trims, splits and undo, even with the HTTP cache disabled.
+  const strips = new Map();
+  function stripFor(id) {
+    if (!strips.has(id)) {
+      const request = fetch(basePath + "/assets/" + enc(id) + "/strip", { signal: life.signal })
+        .then(response => {
+          if (!response.ok) throw new Error("Could not load the video strip.");
+          return response.blob();
+        })
+        .then(blob => life.signal.aborted ? null : URL.createObjectURL(blob))
+        .catch(error => {
+          if (!life.signal.aborted) notice.textContent = error.message;
+          return null;
+        });
+      strips.set(id, request);
+    }
+    return strips.get(id);
+  }
+  function showTracks() {
+    const focusIndex = tracks.querySelector(":focus")?.dataset.index;
+    const lane = el("div", { class:"ws-lane" });
+    const subs = el("div", { class:"ws-subs" });
+    const ticks = el("div", { class:"ws-ticks", "aria-hidden":true });
+    tracks.replaceChildren(ticks, lane);
+    if (!selected()) return;
+    const seconds = total();
+    const room = seconds * 80 / ((scroll.clientWidth || 390) * zoom);  // seconds that 80 pixels show
+    const every = [.1, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800].find(s => s >= room) || 3600;
+    for (let i = 0; i * every < seconds && i < 1500; i++) {
+      const tick = el("span", { text:every < 1 ? clock(i * every) : duration(i * every) });
+      tick.style.width = Math.min(every, seconds - i * every) / seconds * 100 + "%";
+      ticks.append(tick);
+    }
+
+    for (const [index,c] of state.clips.entries()) {
+      const item = asset(c);
+      const width = length(c) / seconds * 100 + "%";
+      const segment = button("", e => { if (!e.detail) seek(offset(index)); }, "ws-segment");
+      segment.dataset.index = index;
+      segment.style.width = width;
+      segment.title = item.name + " · " + clock(length(c));
+      segment.setAttribute("aria-label", segment.title);
+      segment.setAttribute("aria-pressed", String(index === state.selected));
+      const frames = limits.strip?.frames;
+      if (item.kind === "video" && frames && item.status !== "missing") {
+        const film = el("span", { class:"ws-film" });
+        stripFor(item.id).then(url => {
+          if (url && !life.signal.aborted) film.style.backgroundImage = 'url("' + url + '")';
+        });
+        film.style.width = item.duration_ms / (c.out_ms - c.in_ms) * 100 + "%";
+        film.style.left = -c.in_ms / (c.out_ms - c.in_ms) * 100 + "%";
+        segment.append(film);
+      } else if (item.kind === "image") segment.style.backgroundImage = 'url("' + item.url + '")';
+      const marks = (c.props.text ? "T · " : "") + (c.props.volume === 0 ? "Muted · " : "");
+      segment.append(el("span", { class:"ws-label", text:marks + item.name }));
+      if (index === state.selected) {
+        for (const edge of ["in_ms","out_ms"]) segment.append(el("span", { "data-edge":edge, title:"Trim " + edge.split("_")[0] }));
+      }
+      lane.append(segment);
+      const on = limits.words && c.props.captions === "On";
+      const slot = el("span", { "data-caption":captionKey(c) });
+      slot.style.width = width;
+      if (on) {
+        slot.textContent = captions.get(captionKey(c))?.map(l => l.text).join(" ") || "Captions";
+        if (limits.words && item.status !== "missing") fetchLines(c);
+      }
+      subs.append(slot);
+
+    }
+    if (limits.words && state.clips.some(c => c.props.captions === "On")) tracks.append(subs);
+    if (focusIndex !== undefined) lane.children[state.selected]?.focus({ preventScroll:true });
+    updateClock();
+  }
+  tracks.onpointerdown = event => {
+    if (event.button || !selected() || !event.isPrimary) return;
+    const segment = event.target.closest("[data-index]");
+    const index = segment ? +segment.dataset.index : -1;
+    const edge = event.target.dataset.edge;
+    const clip = state.clips[index];
+    const start = event.clientX;
+    const bounds = tracks.getBoundingClientRect();
+    const scale = total() / bounds.width;
+    const original = clip?.[edge];
+    let moved = false, target = index;
+    pause();
+    tracks.setPointerCapture(event.pointerId);
+    tracks.focus({ preventScroll:true });
+    const position = e => (e.clientX - bounds.left) * scale;
+    if (!clip) seek(position(event));
+    tracks.onpointermove = e => {
+      if (!clip) return seek(position(e));
+      const dx = e.clientX - start;
+      if (!moved && Math.abs(dx) < 4) return;
+      if (!moved && edge) {
+        dragging = true;
+        clearTimeout(debounce);
+        remember();
+        state.selected = index;
+      }
+      moved = true;
+      if (!edge) {
+        const x = e.clientX - bounds.left;
+        let end = 0;
+        target = state.clips.findIndex(c => {
+          end += length(c);
+          return end >= x * scale;
+        });
+        if (target < 0) target = state.clips.length - 1;
+
+        segment.style.transform = "translateX(" + dx + "px)";
+        segment.style.zIndex = 2;
+        return;
+      }
+      const min = edge === "in_ms" ? 0 : clip.in_ms + 50;
+      const max = edge === "in_ms" ? clip.out_ms - 50 : asset(clip).duration_ms ?? limits.longest_still_ms;
+      clip[edge] = Math.max(min, Math.min(max, original + Math.round(dx * scale * 1000)));
+      state.time = offset(index) + (edge === "in_ms" ? 0 : length(clip) - .001);
+      paint();
+      showTracks();
+    };
+
+    tracks.onlostpointercapture = () => {
+      tracks.onpointermove = tracks.onlostpointercapture = null;
+      dragging = false;
+      if (moved && edge) {
+        if (clip[edge] === original) state.undo.pop();
+        renderCut();
+      }
+      else if (moved) {
+        if (target !== index) reorder(index,target);
+        else showTracks();
+      } else if (clip) seek(position(event));
+    };
+  };
   function field(label, key, options) {
     const c = selected();
     const timed = key === "in_ms" || key === "out_ms";
@@ -624,6 +872,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const value = timed || key === "fade_ms" ? props[key] / 1000 : props[key];
     const control = Array.isArray(options) ? el("select", {}, options.map(text => el("option", { text }))) :
       key === "text" ? el("textarea", { rows: 3, placeholder: "Type a title" }) : el("input", options);
+    if (key === "fit") {
+      control.options[0].value = "contain";
+      control.options[1].value = "cover";
+    }
     control.value = value;
     const output = el("span", { text: control.type === "range" ? value : "" });
     let saved = false;
@@ -655,10 +907,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const message = el("p", { role: "alert" });
     const progress = el("p", { role: "status" });
     const cards = el("div", { class: "ws-ai" });
-    const disclosure = "Your request, timeline (order, times, settings and clip text), each file’s kind and length, " +
-      "the words heard in your videos and sounds with their timings, and up to 16 small still frames from the videos. The video and sound files, file names and project name stay on the laptop.";
+    const disclosure = "Sends your request, timeline settings and text, file types and lengths, timed speech and up to 16 stills.";
     const panel = el("div", { class: "ws-ai ws-proposals" },
-      el("h3", { text: "Change this timeline" }), hint("Review each proposal before applying it to the timeline on screen."),
+      el("h3", { text: "Change this timeline" }),
       row(who, model), el("label", {}, "What should change?", request), hint(disclosure), progress, send, message, cards);
     let editors = [], records = [], pending = false, serial = 0, poll, shownRevision;
     function models() {
@@ -667,19 +918,20 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (editor?.model) model.value = editor.model;
       model.hidden = !model.length;
     }
-    api("/api/editors", { signal }).then(data => {
+    if (!limits.proposals) panel.replaceChildren(message, cards);
+    else api("/api/editors", { signal }).then(data => {
       editors = data.editors;
       who.replaceChildren(...editors.map(e => el("option", { value: e.id, text: EDITORS[e.id] || e.name })));
       models(); update();
     }).catch(error => { message.textContent = error.message; });
 
     function update() {
-      const blocked = saving || busy || state.dirty || !!remoteRevision;
+      const blocked = busy || !!remoteRevision;
       send.disabled = blocked || pending || !who.value;
       progress.textContent = blocked ? "Save or resolve changes first." : pending ? "Sending…" :
-        !who.value ? "No editor available yet." : "Saved timeline · v" + state.revision;
+        !who.value ? "No editor available yet." : "";
       for (const b of cards.querySelectorAll("[data-revision]")) {
-        b.disabled = blocked || Number(b.dataset.revision) !== state.revision;
+        b.disabled = blocked || saving || state.dirty || Number(b.dataset.revision) !== state.revision;
       }
     }
     function retry(p) {
@@ -694,7 +946,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     async function ask() {
       const text = request.value.trim();
       if (!text) return request.focus();
-      if (send.disabled || !confirm("Send to " + who.selectedOptions[0].text + " for v" + state.revision +
+      if (send.disabled || !await flush() || !confirm("Send to " + who.selectedOptions[0].text + " for v" + state.revision +
         "?\n\n" + disclosure + "\n\nRequest: " + text)) return;
       pending = true; update(); message.textContent = "";
       try {
@@ -760,20 +1012,28 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }
       return el("ul", {}, lines.map(text => el("li", { text })));
     }
+    async function pauses() {
+      try {
+        if (!await flush()) return;
+        const proposal = await api(basePath + "/tools/pauses", { signal, json:{ base_revision:state.revision } });
+        display([proposal, ...records.filter(p => p.id !== proposal.id)]);
+        list();
+      } catch (error) { notice.textContent = error.message; }
+    }
     function cardFor(p) {
       const card = el("article", { class: "ws-ai" },
-        el("strong", { text: (p.sent?.to || EDITORS[p.who] || "Proposal") + " · v" + p.base_revision + " · " + p.state }),
-        hint(p.request || p.summary));
+        el("strong", { text: (p.sent?.to || EDITORS[p.who] || "Studio") + " · " + p.state }),
+        hint(p.request || (p.state === "ready" ? "" : p.summary)));
       if (p.state === "working") card.append(hint(p.activity?.at(-1) || "Working…"));
       if (p.state === "failed" || p.state === "interrupted") {
-        card.append(hint(p.error || "The request was interrupted."), button("Retry", () => retry(p)));
+        card.append(hint(p.error || "The request was interrupted."), button("Retry", () => p.who === "studio" ? pauses() : retry(p)));
       }
       if (p.state === "ready") {
         const apply = button("Apply", () => decide(p, "apply"), "primary");
         apply.dataset.revision = p.base_revision;
-        card.append(hint(p.summary), differences(p.changes), button("Preview proposal", () => look(p)),
+        card.append(hint(p.summary), p.who === "studio" ? "" : differences(p.changes), button("Preview", () => look(p)),
           row(apply, button("Reject", () => decide(p, "reject"))));
-        if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => retry(p)));
+        if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => p.who === "studio" ? pauses() : retry(p)));
       }
       if (p.state === "applied" && state.revision === p.base_revision + 1) {
         const back = button("Undo · restore v" + p.base_revision, () => restoreVersion(p.base_revision));
@@ -805,121 +1065,143 @@ function workspaceScreen(project, limits, previewOnly = false) {
     panel.tabIndex = -1;
     signal.addEventListener("abort", () => clearTimeout(poll));
     list();
-    return { panel, list, update };
+    return { panel, list, update, pauses };
   }
-  const aiPanels = new Map();
-  function recordingAssistant(item) {
-    if (aiPanels.has(item.source.slug)) return aiPanels.get(item.source.slug);
-    const base = "/api/jobs/" + enc(item.source.slug);
-    const status = el("p", { role: "status", text: "Checking available editors…" });
-    const panel = el("div", { class: "ws-ai" }, status);
-    aiPanels.set(item.source.slug, panel);
-    const { signal } = life;
-    api(base, { signal }).then(job => {
-      if (!job.clip || job.clip.only_clips || !["planned", "ready"].includes(job.state)) {
-        status.textContent = "Open the source project to check its status or select a shorter clip.";
-        return;
-      }
-      const ask = async (who, text, model) => {
-        if (!confirm("Send the request, transcript and stills to " + EDITORS[who] +
-          " and update the studio recording “" + job.title + "”? Timeline edits are excluded.")) return;
-        panel.inert = true;
-        try {
-          const current = await api(base, { signal });
-          if (current.state !== job.state || current.changed !== job.changed) throw new Error("The source changed. Reopen it before editing.");
-          await api(base + "/edit", { json: { who, text, model }, signal });
-          panel.replaceChildren(hint("Request queued."), link("View progress →", "job/" + enc(item.source.slug)));
-        } catch (error) { status.textContent = error.message; }
-        finally { panel.inert = false; }
-      };
-      status.textContent = "No editor available? Check the host’s editor settings.";
-      const editor = clipEditor(job.clip, ask, null, signal);
-      panel.append(editor);
-      new MutationObserver(() => { if (!editor.hidden) status.textContent = ""; })
-        .observe(editor, { attributes: true, attributeFilter: ["hidden"] });
-    }).catch(error => { status.textContent = error.message; });
-    return panel;
+  function showWords(c) {
+    const path = basePath + "/assets/" + c.asset_id + "/words";
+    const box = el("div", { class:"ws-words" }, hint("Loading…"));
+    inspector.append(box);
+    async function words(options = {}) {
+      try {
+        const data = await api(path, { ...options, signal:life.signal });
+        if (data.state === "ready" && (options.method === "PUT" || state.clips.some(clip => clip.asset_id === c.asset_id && clip.props.captions === "On" && !captions.has(captionKey(clip))))) {
+          captions.clear();
+          showTracks();
+          updateClock();
+        }
+        if (!box.isConnected || life.signal.aborted) return;
+        if (data.state === "queued" || data.state === "running") {
+          box.replaceChildren(hint(data.state === "queued" ? "Queued…" : "Listening…"));
+          setTimeout(() => { if (box.isConnected) words(); }, 2000);
+          return;
+        }
+        if (data.state !== "ready") {
+          box.replaceChildren(hint(data.error || ""), button("Listen to this video", () => words({ method:"POST" })));
+          return;
+        }
+        box.replaceChildren(...data.words.map(word => {
+          const wordButton = button(word.text || "…", () => {
+            const time = Math.min(c.out_ms - 1, Math.max(c.in_ms, word.start_ms));
+            seek(offset(state.selected) + (time - c.in_ms) / 1000);
+          });
+          if (word.start_ms < c.in_ms || word.start_ms >= c.out_ms) wordButton.className = "outside";
+          wordButton.title = "Double-click or press F2 to correct";
+          function edit() {
+            const input = el("input", { value:word.text, "aria-label":"Correct " + word.heard });
+            const save = text => words({ method:"PUT", json:{ i:word.i, text } });
+            const editor = row(input, button("OK", () => save(input.value)), button("Reset", () => save(null)));
+            input.onkeydown = e => {
+              if (e.key === "Enter") save(input.value);
+              if (e.key === "Escape") editor.replaceWith(wordButton);
+            };
+            wordButton.replaceWith(editor);
+            input.select();
+          }
+          wordButton.ondblclick = edit;
+          wordButton.oncontextmenu = event => { event.preventDefault(); edit(); };
+          wordButton.onkeydown = e => { if (e.key === "F2") edit(); };
+          return wordButton;
+        }));
+        box.prepend(hint("Double-click, hold or press F2 to correct a word."));
+      } catch (error) { box.prepend(hint(error.message)); }
+    }
+    words();
   }
   function showInspector() {
     const c = selected(), item = c && asset(c);
-    for (const b of modesBar.children) b.setAttribute("aria-pressed", String(state.mode === b.textContent));
     for (const b of paneBar.children) b.setAttribute("aria-pressed", String(pane === b.textContent));
     inspector.replaceChildren();
-    if (pane === "History") {
-      const revisions = el("div", { class: "ws-versions" });
-      inspector.append(el("h3", { text: "Saved revisions" }), revisions);
-      historyList(revisions);
-      inspector.append(hint(state.undo.length + " undo steps · " + state.redo.length + " redo steps"),
-        ...state.undo.slice(-8).reverse().map((s, i) => button("Restore · " + s.clips.length + " clips · " + clock(s.time), () => {
-          const n = i + 1;
-          for (let step = 0; step < n; step++) restore(state.undo, state.redo);
-        })));
-      return;
-    }
-    if (pane === "AI Editor") {
-      if (assistant) inspector.append(assistant.panel);
-      inspector.append(el("h3", { text: "Change a source recording" }),
-        hint(item?.source?.type === "job" ? "Editing the source project “" + item.name + "”. This request excludes timeline edits." :
-          "Select a studio recording from Media or upload a video to enable AI editing. Imported files are separate from recording jobs."),
-        item?.source?.type === "job" && recordingAssistant(item),
-        item?.source?.type === "job" ? link("Open source editor →", "job/" + enc(item.source.slug) + "/plan") : link("Upload a recording →", "upload"),
-        link("Editor preference", "settings"));
-      return;
-    }
-    inspector.append(el("h3", { text: item?.name || state.mode }));
-    if (!c) {
-      inspector.append(hint("Import media to adjust the selected clip."), importButton(), button("Add title card", addCard));
+    if (pane === "AI") return inspector.append(assistant.panel);
+    if (!c) return inspector.append(hint("Select a clip."));
+    inspector.append(el("h3", { text:item.name }));
+    const timed = ["audio","video"].includes(item.kind);
+    if (pane === "Words") {
+      if (timed && limits.words && item.status !== "missing") showWords(c);
+      else if (!timed) inspector.append(hint("Select a video or sound file."));
+      if (limits.pauses) inspector.append(button("Cut pauses and ums", () => {
+        pane = "AI"; showInspector(); assistant.pauses();
+      }));
       return;
     }
     const range = (label,key,min,max,step=1) => field(label,key,{ type:"range", min, max, step });
-    const number = (label,key,min,max) => field(label,key,{ type:"number", min, max, step:"any" });
-    const still = ["image","card"].includes(item.kind);
-    if (["Video","Clipping"].includes(state.mode)) {
-      inspector.append(still ? number("End · seconds","out_ms",(c.in_ms + 50)/1000,limits.longest_still_ms/1000) :
-        row(number("In · s","in_ms",0,(c.out_ms - 50)/1000), number("Out · s","out_ms",(c.in_ms + 50)/1000,item.duration_ms/1000)));
-      if (state.mode === "Video") inspector.append(field("Framing","fit",["contain","cover"]),range("Scale %","scale",100,220),
-        field("Subtitles","captions",["Off","On"]),hint("Subtitles show in Preview and Export, not while editing."));
-      else inspector.append(hint("Position the playhead and split to isolate a passage."), link("Find transcript highlights →","videos"));
-    }
-    if (state.mode === "Photo") {
-      if (["video","image"].includes(item.kind)) inspector.append(range("Brightness","brightness",0,200),
-        range("Contrast","contrast",0,200),range("Saturation","saturation",0,200));
-      else inspector.append(hint("Select a photo or video for color adjustments."));
-    }
-    if (state.mode === "Audio") inspector.append(still ? hint("This item is silent. Import an audio file to add a separate segment.") : range("Preview level %","volume",0,100));
-    if (["Design","Motion"].includes(state.mode)) {
-      inspector.append(field("Title","text"));
-      if (state.mode === "Design") inspector.append(range("Size","size",2,18),range("Position","y",10,90),
-        row(field("Text","color",{type:"color"}),field("Canvas","background",{type:"color"})),link("Create carousel →","compose"));
-      else inspector.append(field("Entrance & exit","motion",["None","Fade","Rise"]),
-        range("Transition · seconds","fade_ms",.1,3,.1),hint("Play the sequence to preview title timing."),link("Open scene planner →","reel/generate"));
-    }
+    const group = (text,...kids) => el("details", {}, el("summary", { text }), ...kids);
+    const number = (label,key,min,max) => field(label,key,{ type:"number", min, max, step:.001 });
+    inspector.append(el("h3", { text:"Trim" }), row(number("In · s","in_ms",0,(c.out_ms-50)/1000),
+      number("Out · s","out_ms",(c.in_ms+50)/1000,(item.duration_ms ?? limits.longest_still_ms)/1000)));
+    if (["video","image"].includes(item.kind)) inspector.append(el("h3",{ text:"Frame" }),
+      field("Fit","fit",["Fit whole picture","Fill the frame"]),range("Zoom","scale",100,220),
+      group("Colour",range("Brightness","brightness",0,200),range("Contrast","contrast",0,200),range("Saturation","saturation",0,200)));
+    if (timed && limits.props.captions) inspector.append(field("Captions","captions",["Off","On"]));
+    inspector.append(group("Title",field("Title","text"),range("Size","size",2,18),range("Position","y",10,90),
+      row(field("Text","color",{type:"color"}),field("Canvas","background",{type:"color"})),
+      group("Animation",field("Motion","motion",["None","Fade","Rise"]),range("Transition · seconds","fade_ms",.1,3,.1))));
+    if (item.kind === "card") inspector.querySelector("details").open = true;
+    if (timed) inspector.append(range("Sound","volume",0,100));
     const left = button("Earlier", () => reorder(state.selected, state.selected - 1));
     const right = button("Later", () => reorder(state.selected, state.selected + 1));
     left.disabled = !state.selected; right.disabled = state.selected === state.clips.length - 1;
-    inspector.append(row(left,right,button("Remove", () => reorder(state.selected, null))));
+    inspector.append(row(left,right));
   }
   function renderCut() {
     changedCut();
     undo.disabled = !state.undo.length; redo.disabled = !state.redo.length;
     paint(); showTracks(); showInspector(); showBin();
   }
-  root.onkeydown = event => {
-    if (event.target.closest("textarea,input,select") || event.altKey) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-      event.preventDefault();
-      (event.shiftKey ? redo : undo).click();
-    }
+  for (const [control,tip] of [[removeClip,"Remove (Delete / Backspace)"], [zoomOut,"Zoom out"],
+    [zoomIn,"Zoom in"], [fit,"Fit timeline"], [backSecond,"Back one second (Shift+Left)"],
+    [forwardSecond,"Forward one second (Shift+Right)"], [previous,"Previous frame (Left)"],[next,"Next frame (Right)"],
+    [play,"Play / pause (Space)"],[split,"Split (S)"],[undo,"Undo (Ctrl+Z)"],[redo,"Redo (Ctrl+Shift+Z / Ctrl+Y)"],
+    [more,"History and videos"]]) {
+    control.title = tip;
+    control.setAttribute("aria-label",tip);
+  }
+  // A keyboard edit may remove the focused segment. Keep the next key in this editor.
+  root.addEventListener("focusout", e => {
+    if (!e.relatedTarget && e.target.closest(".ws-tracks")) root.focus({ preventScroll:true });
+  });
+  // The document hears them, because a press on Play or an edit can leave the focus on the page itself.
+  if (!previewOnly) document.addEventListener("keydown", e => {
+    if (e.target.closest("textarea,input,select,dialog,[contenteditable]") || e.altKey) return;
+    const key = e.key.toLowerCase();
+    const command = e.ctrlKey || e.metaKey;
+    if (command && key === "z") (e.shiftKey ? redo : undo).click();
+    else if (command && key === "y") redo.click();
+    else if (command) return;
+    else if (key === " " && (!e.target.closest("button,a,summary") || e.target.closest(".ws-segment"))) toggle();
+    else if (key === "s") split.click();
+    else if (key === "delete" || key === "backspace") { if (selected()) reorder(state.selected,null); }
+    else if (key === "arrowleft" || key === "arrowright") seek(state.time + (key === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : frame));
+    else return;
+    e.preventDefault();
+  }, { signal: life.signal });
+  root.dispose = () => {
+    clearTimeout(timer);
+    clearTimeout(debounce);
+    pause();
+    life.abort();
+    for (const strip of strips.values()) strip.then(url => { if (url) URL.revokeObjectURL(url); });
+    media.onerror = null;
+    media.removeAttribute("src");
+    media.load();
   };
-  root.dispose = () => { clearTimeout(timer); pause(); life.abort(); media.onerror = null; media.removeAttribute("src"); media.load(); };
   if (previewOnly) {
-    stage.firstElementChild.replaceChildren(hint(state.name + " · " + state.ratio));
+
     stage.append(ruler);
     root.replaceChildren(stage);
     paint();
     return root;
   }
-  const assistant = limits.proposals && timelineAssistant();
+  const assistant = (limits.proposals || limits.pauses) && timelineAssistant();
   listRenders();
   renderCut();
   return root;

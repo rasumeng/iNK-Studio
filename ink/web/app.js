@@ -40,7 +40,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 19;
+const API_VERSION = 20;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -406,7 +406,7 @@ async function libraryScreen(refresh) {
     if (!list.childElementCount && query) {
       list.append(el("p", { role: "status", text: "No matching titles in this filter." }));
     } else if (!list.childElementCount) list.append(el("div", { class: "start" },
-      el("p", { text: empty }), el("a", { href: "#/home", text: "Start a post" })));
+      el("p", { text: empty }), el("a", { href: "#/studio", text: "Start a post" })));
   }
   for (const filter of filters) {
     const [label, matches] = filter;
@@ -416,8 +416,8 @@ async function libraryScreen(refresh) {
   show(filters.find(([label]) => label === libraryFilter) || filters[0]);
   return [el("section", { class: "library" },
     el("div", { class: "v-head" }, el("h1", {}, "Post ", el("em", {}, "library")),
-      el("a", { href: "#/workspace", class: "open-editor" }, "Saved sequences"),
-      el("a", { href: "#/words", class: "new-post" }, "+  Create")), search, controls, list)];
+      el("a", { href: "#/videos" }, "Folders"), el("a", { href: "#/post" }, "Publish"),
+      el("a", { href: "#/activity" }, "Activity"), el("a", { href: "#/studio" }, "Text posts")), search, controls, list)];
 }
 
 // The end of a draft's own screen, away from the buttons used every time.
@@ -1721,6 +1721,7 @@ async function settingsScreen() {
   const [profile, look, posting] = await Promise.all([api("/api/profile"), videoDefaults(), bufferSettings()]);
   return [el("section", { class: "preferences" },
     el("div", { class: "v-head" }, el("h1", {}, "Studio ", el("em", {}, "settings"))),
+    el("a", { href: "#/videos", class: "open-editor" }, "Videos"), el("a", { href: "#/post", class: "open-editor" }, "Publish"),
     el("div", { class: "preferences-grid" },
       el("div", { class: "preference-stack" },
         el("section", { class: "preference" }, ...posting),
@@ -1875,10 +1876,8 @@ async function render(keepScroll) {
     return;
   }
   const mine = ++renderToken;
-  const activeTab = ["library", "projects", "vault", "job"].includes(name) ? "library"
-    : ["settings", "profile", "account"].includes(name) ? "settings" : ["videos", "video"].includes(name) ? "videos"
-    : ["studio", "words", "live", "compose", "card", "reel", "upload"].includes(name) ? "words"
-    : name === "workspace" ? "workspace" : name === "post" ? "post" : "home";
+  const activeTab = ["settings", "profile", "account"].includes(name) ? "settings"
+    : ["workspace", "home", ""].includes(name) ? "workspace" : "library";
   document.querySelectorAll(".top a[data-tab]").forEach((a) => {
     const tab = a.dataset.tab;
     const on = tab === activeTab;
@@ -1891,7 +1890,7 @@ async function render(keepScroll) {
     if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
     else if (name === "activity") nodes = await activityScreen(keepScroll);
     else if (name === "studio") nodes = studioLauncher();
-    else if (name === "workspace") nodes = [await openWorkspace(id)];
+    else if (name === "workspace" || !name || name === "home") nodes = [await openWorkspace(id)];
     else if (name === "post") nodes = await postScreen(id);
     else if (name === "upload") nodes = uploadScreen();
     else if (name === "words") nodes = wordsScreen();

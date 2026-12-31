@@ -112,7 +112,7 @@ def test_an_export_is_silent_until_the_author_says_a_sound_is_theirs(client, fil
 
 
 def test_captions_show_the_heard_words_while_they_are_said(client, files, tmp_path, monkeypatch):
-    monkeypatch.setattr(recording, "hear", lambda path, info: {"words": [["pelican", 0.5]], "quiet": []})
+    monkeypatch.setattr(recording, "hear", lambda path, info, tell=None: {"words": [["pelican", 0.5]], "quiet": []})
     project = _new(client)
     sound = _import(client, project, files["audio"]).json()  # over a plain dark card
 

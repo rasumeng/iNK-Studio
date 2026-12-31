@@ -24,6 +24,10 @@ DRAWN = 2  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
+class Cancelled(Exception):
+    """The author removed this render while it waited or ran."""
+
+
 def _record(folder, render_id):
     return folder / "renders" / f"{render_id}.json"
 
@@ -48,6 +52,14 @@ def video_path(root, project_id, render_id):
     if not path.is_file():
         raise LookupError("that video is not made yet, or a newer one replaced it")
     return path
+
+
+def remove(root, project_id, render_id):
+    """The record and the video. The caller has stopped its drawing."""
+    read(root, project_id, render_id)
+    folder = projects._folder(root, project_id)
+    (folder / "renders" / f"{render_id}.mp4").unlink(missing_ok=True)
+    _record(folder, render_id).unlink(missing_ok=True)
 
 
 def view(project_id, record, progress, made):
@@ -107,11 +119,14 @@ def prepare(root, config, project_id, number, kind, own_audio=()):
         raise ValueError("own_audio lists ids of sound assets that this revision uses")
     own = sorted(set(own_audio)) if kind == "export" else []
     silenced = sorted(sounds - set(own)) if kind == "export" else []
-    render_id = f"{kind}-" + hashlib.sha256(json.dumps([DRAWN, number, own]).encode()).hexdigest()[:16]
+    captioned = {c["asset_id"] for c in clips if c["asset_id"] and c["props"].get("captions") == "On"}
+    fixed = {i: f for i in sorted(captioned) if (f := words.fixes(root, project_id, sources[i][0]))}
+    drawn = [DRAWN, number, own, *([fixed] if fixed else [])]  # corrected words make another video
+    render_id = f"{kind}-" + hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:16]
     size = KINDS[kind][0]
     width, height = (int(n * size) for n in SIZES[doc["ratio"]])
     record = {"id": render_id, "kind": kind, "revision": number, "own_audio": own, "silenced": silenced,
-              "width": width, "height": height, "duration_ms": round(sum(_frames(clips)) * 1000 / FPS), "error": None}
+              "width": width, "height": height, "duration_ms": round(sum(_frames(clips)) * 1000 / FPS), "fixes": fixed, "error": None}
     path = _record(projects._folder(root, project_id), render_id)
     path.parent.mkdir(exist_ok=True)
     jobs._write(path, jobs._dump(record))
@@ -132,12 +147,18 @@ def render(root, config, project_id, record, tell=lambda share: None):
             asset = sources[c["asset_id"]][0] if c["asset_id"] else None
             if asset and c["props"].get("captions") == "On" and asset["kind"] != "image":
                 try:
-                    heard[asset["id"]] = words.listen(root, config, project_id, asset)
+                    said = words.listen(root, config, project_id, asset, tell=lambda _: tell(0))
+                    heard[asset["id"]] = words.corrected(said, record.get("fixes", {}).get(asset["id"], {}))
                 except ValueError as e:
                     raise projects.Conflict(f"captions could not be made: {e}") from None
         with tempfile.TemporaryDirectory(dir=folder / "renders", prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
             made = _draw(Path(tmp), doc, sources, record, tell, heard)
+            tell(0.99)  # the last chance to cancel before the video is there
             jobs.replace(made, out)
+            if not _record(folder, record["id"]).is_file():  # removed in that instant
+                out.unlink(missing_ok=True)
+    except Cancelled:
+        raise
     except Exception as e:
         # ffmpeg and Chromium name files on the laptop, which no answer may do; serve.log gets the whole of it.
         print(f"A project video was not drawn: {e}", file=sys.stderr)
@@ -191,6 +212,7 @@ def _draw(tmp, doc, sources, record, tell, heard):
             for n, (c, count) in enumerate(zip(clips, frames)):
                 if not count:
                     continue
+                tell(done / total * 0.95)
                 asset, path = sources[c["asset_id"]] if c["asset_id"] else ({"kind": "card", "id": None}, None)
                 props = {**projects.DEFAULT_PROPS, **c["props"]}
                 title, rise = None, 0

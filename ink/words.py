@@ -1,10 +1,15 @@
 """What is said in a project's videos and sounds, heard on the laptop, for captions and for the AI editor.
 
-Cached in <project>/words/<asset id>.json. These are the words as the speech model heard them: nothing rewrites them."""
+Cached in <project>/words/<asset id>.json. These are the words as the speech model heard them: nothing rewrites them.
+The author's corrections are kept beside them in <asset id>.fixes.json."""
 
 import json
+import sys
+import unicodedata
 
 from ink import clip, jobs, projects, recording, voice
+
+MAX_WORD = 80  # characters of a corrected word
 
 
 def _of(asset):
@@ -12,29 +17,46 @@ def _of(asset):
     return [asset.get(k) for k in ("digest", "size", "changed")]
 
 
-def cached(root, project_id, asset):
-    """[[word, start ms]] heard before, or None."""
+def _file(root, project_id, asset, more=""):
+    return projects._folder(root, project_id) / "words" / f"{asset['id']}{more}.json"
+
+
+def _kept(path, asset):
+    """What a file in <project>/words holds for this very asset, or None."""
     try:
-        found = json.loads((projects._folder(root, project_id) / "words" / f"{asset['id']}.json").read_text("utf-8"))
-        return found["words"] if found["of"] == _of(asset) else None
-    except (OSError, ValueError, KeyError):
-        pass
-    if asset["source"]["type"] != "job":
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return found if found["of"] == _of(asset) else None
+    except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _stored(root, project_id, asset):
+    """{"words": [[word, start ms]], "quiet": [[start s, end s]]} heard before, or None. An old file has no "quiet"."""
+    found = _kept(_file(root, project_id, asset), asset)
+    if found or asset["source"]["type"] != "job":
+        return found
     try:  # a studio recording was heard when it was made
         job = jobs.job_folder(root, asset["source"]["slug"])
         if jobs.read_job(job).get("source") != asset["digest"]:
             return None
         heard = json.loads((job / "heard.json").read_text(encoding="utf-8"))
-        return [[word, round(start * 1000)] for word, start in heard["words"]]
+        return {**heard, "words": [[word, round(start * 1000)] for word, start in heard["words"]]}
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def listen(root, config, project_id, asset):
-    """[[word, start ms]] of a video or sound, heard now if it was not before. ValueError without the speech model."""
-    found = cached(root, project_id, asset)
-    if found is not None:
+def cached(root, project_id, asset):
+    """[[word, start ms]] as heard before, or None."""
+    found = _stored(root, project_id, asset)
+    return found and found["words"]
+
+
+def heard(root, config, project_id, asset, quiet=False, tell=None):
+    """_stored, heard now if it was not before, or if the silences are wanted and were not kept.
+
+    ValueError without the speech model."""
+    found = _stored(root, project_id, asset)
+    if found and (not quiet or "quiet" in found):
         return found
     folder = projects._folder(root, project_id)
     path = projects._media(root, config, folder, asset)
@@ -42,11 +64,92 @@ def listen(root, config, project_id, asset):
         raise ValueError("that media is missing")
     streams = projects._ffprobe(path, "-format_whitelist", voice.FORMATS)["streams"]
     sound = any(s["codec_type"] == "audio" for s in streams)
-    heard = recording.hear(path, {"seconds": asset["duration_ms"] / 1000, "sound": sound})
-    found = [[word, round(start * 1000)] for word, start in heard["words"]]
+    new = recording.hear(path, {"seconds": asset["duration_ms"] / 1000, "sound": sound}, *([tell] if tell else []))
+    words = found["words"] if found else [[word, round(start * 1000)] for word, start in new["words"]]
+    made = {"of": _of(asset), "words": words, "quiet": new["quiet"]}  # words once heard are never heard over
     (folder / "words").mkdir(exist_ok=True)
-    jobs._write(folder / "words" / f"{asset['id']}.json", jobs._dump({"of": _of(asset), "words": found}))
+    jobs._write(_file(root, project_id, asset), jobs._dump(made))
+    return made
+
+
+def listen(root, config, project_id, asset, tell=None):
+    """[[word, start ms]] of a video or sound, heard now if it was not before."""
+    return heard(root, config, project_id, asset, tell=tell)["words"]
+
+
+def fixes(root, project_id, asset):
+    """{"index": the author's correction}, kept beside what was heard, which is never rewritten."""
+    found = _kept(_file(root, project_id, asset, ".fixes"), asset)
+    return found["fixes"] if found else {}
+
+
+def corrected(words, fixed):
+    """The words with the author's corrections. An empty one stays in place and is left out of captions."""
+    return [[fixed.get(str(i), word), at] for i, (word, at) in enumerate(words)]
+
+
+def fix(root, project_id, asset, payload):
+    """Correct one heard word, or undo that with text null."""
+    projects._keys(payload, ("i", "text"), "a correction")
+    words, i, text = cached(root, project_id, asset), payload.get("i"), payload.get("text")
+    if type(i) is not int or "text" not in payload or words is None or not 0 <= i < len(words):
+        raise ValueError("send i, the number of a heard word, and text")
+    if text is not None:
+        text = projects._text(text, "text", MAX_WORD)
+        if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in text):
+            raise ValueError("a word is one line, without control characters")
+    with projects.lock:
+        fixed = fixes(root, project_id, asset)
+        if text is None:
+            fixed.pop(str(i), None)
+        else:
+            fixed[str(i)] = text.strip()
+        path = _file(root, project_id, asset, ".fixes")
+        path.parent.mkdir(exist_ok=True)
+        jobs._write(path, jobs._dump({"of": _of(asset), "fixes": fixed}))
+
+
+def asset(root, project_id, asset_id):
+    """The video or sound of this project with this id."""
+    found = next((a for a in projects._assets(projects._folder(root, project_id)) if a["id"] == asset_id), None)
+    if not found:
+        raise LookupError("there is no such file in this project")
+    if found["kind"] == "image":
+        raise ValueError("a picture has no words")
     return found
+
+
+def view(root, project_id, asset, progress):
+    """What the editor sees. progress is the worker's entry while it listens."""
+    words = cached(root, project_id, asset)
+    if words is None:
+        state = progress.get("state")
+        state = state if state in ("queued", "running", "error") else "none"
+        return {"state": state, "error": progress.get("error") if state == "error" else None, "words": []}
+    shown = corrected(words, fixes(root, project_id, asset))
+    return {"state": "ready", "error": None,
+            "words": [{"i": i, "text": text, "heard": was, "start_ms": at}
+                      for i, ((text, at), (was, _)) in enumerate(zip(shown, words))]}
+
+
+def stretch(root, project_id, asset, progress, in_ms, out_ms):
+    """The caption lines an export draws for this stretch of the file."""
+    if not 0 <= in_ms < out_ms <= asset["duration_ms"]:
+        raise ValueError("in_ms and out_ms are times in the file, in order")
+    state = view(root, project_id, asset, progress)["state"]
+    words = cached(root, project_id, asset) or []
+    return {"state": state, "lines": lines(corrected(words, fixes(root, project_id, asset)), in_ms, out_ms)}
+
+
+def start(root, config, project_id, asset):
+    """Listen, as the worker runs it: its error is shown to the editor, so it holds no path."""
+    try:
+        listen(root, config, project_id, asset)
+    except ValueError:
+        raise
+    except Exception as e:
+        print(f"Words were not heard: {e}", file=sys.stderr)
+        raise ValueError("the laptop could not hear this: see serve.log") from None
 
 
 def lines(words, in_ms, out_ms):

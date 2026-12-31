@@ -94,10 +94,14 @@ def _run(args, seconds, tell):
     with tempfile.TemporaryFile() as problems:
         with subprocess.Popen([find_ffmpeg(), "-v", "error", "-y", "-nostdin", "-progress", "pipe:1", *map(str, args)],
                               stdout=subprocess.PIPE, stderr=problems, text=True) as going:
-            for line in going.stdout:
-                name, _, value = line.strip().partition("=")
-                if name == "out_time_us" and value.isdigit():
-                    tell(min(1, int(value) / 1e6 / seconds))
+            try:
+                for line in going.stdout:
+                    name, _, value = line.strip().partition("=")
+                    if name == "out_time_us" and value.isdigit():
+                        tell(min(1, int(value) / 1e6 / seconds))
+            except BaseException:  # tell stops a cancelled render: ffmpeg must not run on
+                going.kill()
+                raise
         if going.returncode:
             problems.seek(0)
             raise RuntimeError("ffmpeg could not work with the video: "
