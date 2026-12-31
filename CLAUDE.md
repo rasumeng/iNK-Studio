@@ -87,6 +87,13 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/profile.py`: account labels
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
+- `ink/projects.py`: saved projects of the local editor (`<jobs>/.projects`), revision-checked, separate from jobs.
+  Contract in `docs/projects-api.md`
+- `ink/sequence.py`, `ink/templates/sequence.html`: preview and export of a saved project. An export leaves sound files
+  silent unless the author says each is their own reading. Never approved, sent or put in the vault. Not hashed:
+  raise `DRAWN` to draw renders again
+- `ink/proposals.py`: edit operations Claude or Codex propose for a project, applied only by the author. No operation from a
+  model may carry text. Only what `SENDS` lists leaves the laptop
 - `ink/vault.py`: approved posts copied to `~/ink-vault/YYYY-MM-DD_slug/` (setting `vault_dir`)
 - `ink/server.py`: FastAPI server, one-job-at-a-time worker, SSE progress, pairing codes and QR
 - `ink/notify.py`, `ink/web/sw.js`: a notification when work that took over 20 seconds is done, needs the author or failed; clips

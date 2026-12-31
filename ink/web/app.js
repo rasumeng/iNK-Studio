@@ -58,7 +58,8 @@ async function api(path, options = {}) {
   try { body = await res.json(); } catch { body = null; }
   if (!res.ok) {
     const detail = body && (body.detail || body.error);
-    throw new Error(typeof detail === "string" ? detail : `Something went wrong (${res.status})`);
+    throw Object.assign(new Error(typeof detail === "string" ? detail : `Something went wrong (${res.status})`),
+      { status: res.status, currentRevision: body?.current_revision });
   }
   return body;
 }
@@ -253,7 +254,7 @@ function connectEvents() {
   events.onerror = () => setOnline(false, "Reconnecting…");
   events.onmessage = () => {
     // Redraw screens that show progress; never the compose box, so typing is not lost.
-    if (/^(home|new|projects|library|vault$|making|job)/.test(route)) {
+    if (/^(workspace|home|activity|new|projects|library|vault$|making|job)/.test(route)) {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => render(true), 250);
     }
@@ -290,8 +291,13 @@ function projectCard(project, { home = false } = {}) {
   const cover = saved ? project.cover : project.slides[0];
   const busy = ["queued", "running"].includes(project.state);
   const state = saved ? (project.posted ? "Posted" : "Ready to post")
+    : project.state === "queued" ? "Queued"
     : busy ? "Working, " + percent(project) + "%"
-    : ["error", "needs run"].includes(project.state) ? "Something went wrong"
+    : project.state === "needs run" ? "Preview needs updating"
+    : project.state === "error" ? "Something went wrong"
+    : home && project.state === "planned" ? "Draft"
+    : home && project.state === "needs you" ? "Input needed"
+    : home && project.state === "ready" ? "Ready for review"
     : project.state === "approved" ? "Approved" : "Look it over";
   const kind = project.from ? "Clip" : project.recording ? "Recording"
     : project.content_type === CLIP ? "Video" : project.content_type === SCENE ? "Reel with moving pictures"
@@ -322,7 +328,7 @@ function projectCard(project, { home = false } = {}) {
       el("strong", { text: project.title }),
       el("span", { class: "small", text: !home && kind === "Slides" ? "Carousel" : kind }),
       el("span", { class: statusClass, text: status }),
-      busy && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
+      project.state === "running" && el("div", { class: "bar" }, el("div", { style: `width:${percent(project)}%` }))));
 }
 
 // Seconds: a draft says when it last changed, a vault item when it was approved.
@@ -353,8 +359,14 @@ async function libraryScreen(refresh) {
     ["Posted", post => post.id && post.posted, "Posts you mark as posted will appear here."],
   ];
   const list = el("div", { class: "projects" });
+  const search = el("input", { class: "text project-search", type: "search",
+    placeholder: "Search projects and clips", "aria-label": "Search projects and clips" });
+  if (refresh) search.value = view.querySelector(".project-search")?.value || "";
+  search.oninput = () => show(filters.find(([name]) => name === libraryFilter) || filters[0]);
   const controls = el("div", { class: "chips", role: "group", "aria-label": "Filter library" });
-  function show([label, matches, empty]) {
+  function show([label, filter, empty]) {
+    const query = search.value.trim().toLocaleLowerCase();
+    const matches = post => filter(post) && (!query || (post.title || "").toLocaleLowerCase().includes(query));
     libraryFilter = label;
     sessionStorage.setItem("libraryFilter", label);
     for (const button of controls.children) {
@@ -391,7 +403,9 @@ async function libraryScreen(refresh) {
       }
       list.append(el("section", { class: "collection", "aria-label": name }, rows, heading, children));
     }
-    if (!list.childElementCount) list.append(el("div", { class: "start" },
+    if (!list.childElementCount && query) {
+      list.append(el("p", { role: "status", text: "No matching titles in this filter." }));
+    } else if (!list.childElementCount) list.append(el("div", { class: "start" },
       el("p", { text: empty }), el("a", { href: "#/home", text: "Start a post" })));
   }
   for (const filter of filters) {
@@ -402,7 +416,8 @@ async function libraryScreen(refresh) {
   show(filters.find(([label]) => label === libraryFilter) || filters[0]);
   return [el("section", { class: "library" },
     el("div", { class: "v-head" }, el("h1", {}, "Post ", el("em", {}, "library")),
-      el("a", { href: "#/words", class: "new-post" }, "+  Create")), controls, list)];
+      el("a", { href: "#/workspace", class: "open-editor" }, "Saved sequences"),
+      el("a", { href: "#/words", class: "new-post" }, "+  Create")), search, controls, list)];
 }
 
 // The end of a draft's own screen, away from the buttons used every time.
@@ -1674,6 +1689,34 @@ async function videoDefaults() {
   return panel;
 }
 
+function editorPreference() {
+  const panel = el("section", { class: "preference" },
+    el("h2", { class: "label", text: "AI Editor" }));
+  const status = el("p", { class: "muted", role: "status", text: "Checking available editors…" });
+  panel.append(status);
+  api("/api/editors").then(({ editors, longest }) => {
+    if (!editors.length) {
+      status.textContent = "No AI editor detected on the host. Manual editing is available.";
+      return;
+    }
+    const choice = el("select", { class: "text", onchange() {
+      if (choice.value) localStorage.setItem("ink-preferred-editor", choice.value);
+      else localStorage.removeItem("ink-preferred-editor");
+      status.textContent = "Preference saved on this device.";
+    } }, el("option", { value: "", text: "Last used" }),
+    editors.map(one => el("option", { value: one.id, text: one.name })));
+    const preferred = localStorage.getItem("ink-preferred-editor");
+    const unavailable = preferred && !editors.some(one => one.id === preferred);
+    if (unavailable) choice.append(el("option", { value: preferred, text: preferred + " (unavailable)", disabled: true }));
+    choice.value = preferred || "";
+    panel.insertBefore(el("label", { class: "field" }, "Default for new video edits", choice), status);
+    status.textContent = unavailable ? "Choose an available editor before requesting an edit." : "Saved on this device.";
+    panel.append(el("p", { class: "muted", text: "For clips up to " + longest / 60 +
+      " minutes. Existing edits keep their editor when available. Only an explicit request shares speech text and stills." }));
+  }).catch(() => { status.textContent = "Couldn’t check editors. Reopen Settings to retry."; });
+  return panel;
+}
+
 async function settingsScreen() {
   const [profile, look, posting] = await Promise.all([api("/api/profile"), videoDefaults(), bufferSettings()]);
   return [el("section", { class: "preferences" },
@@ -1681,7 +1724,7 @@ async function settingsScreen() {
     el("div", { class: "preferences-grid" },
       el("div", { class: "preference-stack" },
         el("section", { class: "preference" }, ...posting),
-        look),
+        editorPreference(), look),
       el("div", { class: "preference-stack" },
         el("section", { class: "preference" },
           el("h2", { class: "label", text: "Accounts" }),
@@ -1802,6 +1845,12 @@ window.addEventListener("beforeunload", e => {
 async function render(keepScroll) {
   // An event during the first load must not cancel it and then find nothing new to draw: that left the page empty.
   keepScroll = keepScroll && drawn === (location.hash || "#/home").slice(2);
+  const workspace = view.querySelector(".workspace, .project-picker");
+  if (workspace && keepScroll) return workspace.refreshProjects();
+  if (workspace && !workspace.canLeave()) {
+    history.replaceState(null, "", "#/" + drawn);
+    return;
+  }
   if (keepScroll && editingDraft()) return;
   if (location.hash.startsWith("#/edit/")) history.replaceState(null, "", location.hash.replace("#/edit/", "#/job/"));
   const draft = dirtyReview();
@@ -1828,9 +1877,9 @@ async function render(keepScroll) {
   const mine = ++renderToken;
   const activeTab = ["library", "projects", "vault", "job"].includes(name) ? "library"
     : ["settings", "profile", "account"].includes(name) ? "settings" : ["videos", "video"].includes(name) ? "videos"
-    : ["words", "live", "compose", "card", "reel", "upload"].includes(name) ? "words"
-    : name === "post" ? "post" : "home";
-  document.querySelectorAll(".tabs a").forEach((a) => {
+    : ["studio", "words", "live", "compose", "card", "reel", "upload"].includes(name) ? "words"
+    : name === "workspace" ? "workspace" : name === "post" ? "post" : "home";
+  document.querySelectorAll(".top a[data-tab]").forEach((a) => {
     const tab = a.dataset.tab;
     const on = tab === activeTab;
     a.classList.toggle("on", on);
@@ -1840,6 +1889,9 @@ async function render(keepScroll) {
   try {
     const id = arg ? decodeURIComponent(arg) : "";
     if (name === "library" || name === "projects" || (name === "vault" && !id)) nodes = await libraryScreen(keepScroll);
+    else if (name === "activity") nodes = await activityScreen(keepScroll);
+    else if (name === "studio") nodes = studioLauncher();
+    else if (name === "workspace") nodes = [await openWorkspace(id)];
     else if (name === "post") nodes = await postScreen(id);
     else if (name === "upload") nodes = uploadScreen();
     else if (name === "words") nodes = wordsScreen();
@@ -1868,13 +1920,14 @@ async function render(keepScroll) {
     nodes.forEach(node => node?.dispose?.());
     return;
   }
-  view.querySelector(".review, .clip-screen, .shelf")?.dispose();
+  view.querySelector(".review, .clip-screen, .shelf, .workspace, .project-picker")?.dispose();
   const y = window.scrollY;
   const focused = keepScroll && view.querySelector(".opening, .overview, .library") && view.querySelector(":focus");
   if (failed) nodes = recoveryScreen(nodes);
   const library = nodes[0]?.matches?.(".library");
   view.classList.toggle("wide", nodes.some(node => node?.matches?.(".prompt, .review, .clip-list, .job-status, .publish, .preferences, .account-page, .library, .vault-page, .batch-heading, .opening, .overview, .create-gallery, .clip-upload, .live-panel, .shelf")));
   view.replaceChildren(...nodes.flat().filter(Boolean));
+  preparePhoneView(view);
   drawn = failed ? "" : route;
   if (keepScroll) {
     if (focused) {
@@ -1882,7 +1935,11 @@ async function render(keepScroll) {
         focused.href ? node.href === focused.href :
         focused.dataset.label ? node.dataset.label === focused.dataset.label :
         focused.dataset.group && node.dataset.group === focused.dataset.group);
-      (target || view.querySelector(".library .on"))?.focus({ preventScroll: true });
+      if (focused.matches(".project-search")) {
+        const input = view.querySelector(".project-search");
+        input?.focus({ preventScroll: true });
+        input?.setSelectionRange(focused.selectionStart, focused.selectionEnd);
+      } else (target || view.querySelector(".library .on"))?.focus({ preventScroll: true });
     }
     window.scrollTo(0, y);
   }

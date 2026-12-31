@@ -1,0 +1,398 @@
+"""Saved projects for the local editor: a sequence of clips and the media it uses, with every revision kept.
+
+A project is <jobs>/.projects/<id>/: revisions/000001.json ... (the highest number is the project), assets.json
+and media/ for imported files. It is not a job, so nothing that lists, draws or approves jobs sees it, and nothing
+here is exported. Times are whole milliseconds. The author's text is kept exactly as sent. See docs/projects-api.md."""
+
+import json
+import math
+import re
+import secrets
+import subprocess
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ink import clip, jobs, recording, voice
+
+SCHEMA = 1
+TIMEBASE = 1000  # stored ticks per second
+RATIOS = ("16:9", "9:16", "1:1", "4:5")
+MAX_NAME = 80
+MAX_TEXT = 20_000
+MAX_CLIPS = 500
+SHORTEST = 50  # ms a clip must last
+LONGEST_STILL = 3_600_000  # ms a picture or title card may last
+MAX_IMPORT = 2_000_000_000
+NUMBERS = {  # prop: (default, lowest, highest)
+    "volume": (100, 0, 100), "brightness": (100, 0, 200), "contrast": (100, 0, 200), "saturation": (100, 0, 200),
+    "scale": (100, 100, 220), "size": (8, 2, 18), "y": (50, 10, 90), "fade_ms": (600, 100, 3000),
+}
+CHOICES = {"fit": ("contain", "cover"), "motion": ("None", "Fade", "Rise")}  # the first is the default
+COLORS = {"color": "#ffffff", "background": "#202844"}
+DEFAULT_PROPS = {**{k: v[0] for k, v in NUMBERS.items()}, **{k: v[0] for k, v in CHOICES.items()}, **COLORS, "text": ""}
+ID = re.compile(r"[tc]_[A-Za-z0-9_-]{8,40}")
+PROJECT_ID = re.compile(r"p_[0-9a-f]{16}")
+TYPES = {  # ffprobe's name for the container: (file ending, type with a picture, type with sound only)
+    "mov,mp4,m4a,3gp,3g2,mj2": ("mp4", "video/mp4", "audio/mp4"),
+    "matroska,webm": ("webm", "video/webm", "audio/webm"),
+    "ogg": ("ogg", "video/ogg", "audio/ogg"),
+    "wav": ("wav", None, "audio/wav"),
+    "mp3": ("mp3", None, "audio/mpeg"),
+    "aac": ("aac", None, "audio/aac"),
+    "flac": ("flac", None, "audio/flac"),
+}
+PICTURES = {"jpg": ("jpeg_pipe", "image/jpeg"), "png": ("png_pipe", "image/png"), "webp": ("webp_pipe", "image/webp")}
+UNSUPPORTED = "that file is not a video, sound, JPEG, PNG or WebP the studio can read"
+
+lock = threading.Lock()  # one server process writes projects
+
+
+class Conflict(Exception):
+    def __init__(self, message, current=None):
+        super().__init__(message)
+        self.current = current  # the revision the project is at, for a save made from an older one
+
+
+class Unsupported(ValueError):
+    pass
+
+
+def capabilities():
+    return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": ["sequence"], "max_tracks": 1,
+            "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
+            "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
+            "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
+            "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
+                      **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
+                      **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _new_id(prefix):
+    return f"{prefix}_{secrets.token_hex(8)}"
+
+
+def _folder(root, project_id):
+    if PROJECT_ID.fullmatch(project_id):
+        folder = Path(root) / ".projects" / project_id
+        if (folder / "revisions").is_dir():
+            return folder
+    raise LookupError("there is no such project")
+
+
+def _numbers(folder):
+    return sorted(int(p.stem) for p in (folder / "revisions").glob("*.json") if p.stem.isdigit())
+
+
+def _read(folder, number):
+    return json.loads((folder / "revisions" / f"{number:06}.json").read_text(encoding="utf-8"))
+
+
+def _latest(folder):
+    numbers = _numbers(folder)
+    if not numbers:
+        raise LookupError("there is no such project")
+    return _read(folder, numbers[-1])
+
+
+def _commit(folder, doc):
+    jobs._write(folder / "revisions" / f"{doc['revision']:06}.json", jobs._dump(doc))
+
+
+def _assets(folder):
+    path = folder / "assets.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+
+def _text(value, what, most):
+    if not isinstance(value, str) or len(value) > most:
+        raise ValueError(f"{what} must be text of up to {most} characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(f"{what} holds a broken character") from None
+    return value
+
+
+def _keys(obj, allowed, what):
+    if not isinstance(obj, dict):
+        raise ValueError(f"{what} must be an object")
+    unknown = sorted(set(obj) - set(allowed))
+    if unknown:
+        raise ValueError(f"{what} has unknown field(s): {', '.join(unknown)}")
+    return obj
+
+
+def _id(given, prefix, used):
+    """The id the editor made, or a new one. It must be this prefix's and used once."""
+    if given is None:
+        given = _new_id(prefix)
+    if not isinstance(given, str) or not ID.fullmatch(given) or given[0] != prefix or given in used:
+        raise ValueError(f"an id is '{prefix}_' and 8 to 40 letters or digits, used once")
+    used.add(given)
+    return given
+
+
+def _props(given):
+    _keys(given, DEFAULT_PROPS, "props")
+    props = {**DEFAULT_PROPS, **given}
+    for name, (_, low, high) in NUMBERS.items():
+        value = props[name]
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"{name} must be a number from {low} to {high}")
+    for name, choices in CHOICES.items():
+        if props[name] not in choices:
+            raise ValueError(f"{name} must be one of: {', '.join(choices)}")
+    for name in COLORS:
+        if not isinstance(props[name], str) or not re.fullmatch("#[0-9a-fA-F]{6}", props[name]):
+            raise ValueError(f"{name} must be a colour like #202844")
+    _text(props["text"], "text", MAX_TEXT)
+    return props
+
+
+def _clip(given, assets, used):
+    _keys(given, ("id", "asset_id", "in_ms", "out_ms", "props"), "a clip")
+    asset_id, start, end = given.get("asset_id"), given.get("in_ms"), given.get("out_ms")
+    if asset_id is not None and (not isinstance(asset_id, str) or asset_id not in assets):
+        raise ValueError("a clip names an asset that is not in this project")
+    most = (assets[asset_id]["duration_ms"] if asset_id else None) or LONGEST_STILL
+    if type(start) is not int or type(end) is not int or not 0 <= start <= end - SHORTEST or end > most:
+        raise ValueError(f"in_ms and out_ms are whole milliseconds: 0 <= in_ms, at least {SHORTEST} apart, "
+                         f"out_ms up to {most}")
+    return {"id": _id(given.get("id"), "c", used), "asset_id": asset_id, "in_ms": start, "out_ms": end,
+            "props": _props(given.get("props", {}))}
+
+
+def _document(given, assets):
+    """The author's part of a project, checked."""
+    name = _text(given.get("name"), "name", MAX_NAME)
+    if given.get("ratio") not in RATIOS:
+        raise ValueError(f"ratio must be one of: {', '.join(RATIOS)}")
+    tracks = given.get("tracks")
+    if not isinstance(tracks, list) or len(tracks) != 1:
+        raise ValueError("this version has exactly one sequence track")
+    track, used = _keys(tracks[0], ("id", "kind", "clips"), "a track"), set()
+    clips = track.get("clips")
+    if track.get("kind") != "sequence" or not isinstance(clips, list) or len(clips) > MAX_CLIPS:
+        raise ValueError(f"the track is a 'sequence' of up to {MAX_CLIPS} clips")
+    return {"name": name, "ratio": given["ratio"], "tracks": [
+        {"id": _id(track.get("id"), "t", used), "kind": "sequence",
+         "clips": [_clip(c, assets, used) for c in clips]}]}
+
+
+def _view(root, config, project_id, doc, assets):
+    return {**doc, "assets": [asset_view(root, config, project_id, a) for a in assets]}
+
+
+def create(root, name="Untitled sequence", ratio="16:9"):
+    doc = {"schema": SCHEMA, "id": _new_id("p"), "revision": 1, "timebase": TIMEBASE, "saved_at": _now(),
+           **_document({"name": name, "ratio": ratio, "tracks": [{"kind": "sequence", "clips": []}]}, {})}
+    folder = Path(root) / ".projects" / doc["id"]
+    (folder / "revisions").mkdir(parents=True)
+    _commit(folder, doc)
+    return {**doc, "assets": []}
+
+
+def load(root, config, project_id):
+    folder = _folder(root, project_id)
+    return _view(root, config, project_id, _latest(folder), _assets(folder))
+
+
+def _summary(doc):
+    clips = doc["tracks"][0]["clips"]
+    return {**{k: doc[k] for k in ("id", "revision", "name", "ratio", "saved_at")}, "clips": len(clips),
+            "duration_ms": sum(c["out_ms"] - c["in_ms"] for c in clips)}
+
+
+def listing(root):
+    """Every project, newest save first. A damaged one is left out, not deleted."""
+    top, found = Path(root) / ".projects", []
+    for folder in top.iterdir() if top.is_dir() else []:
+        try:
+            found.append(_summary(_latest(_folder(root, folder.name))))
+        except (OSError, ValueError, LookupError, KeyError, TypeError):
+            continue
+    return sorted(found, key=lambda p: p["saved_at"], reverse=True)
+
+
+def _replace_latest(folder, base, make):
+    """A new revision from make(assets), only if base is still the latest. Call with the lock held."""
+    current = _latest(folder)
+    if type(base) is not int:
+        raise ValueError("base_revision is needed: the revision your changes started from")
+    if base != current["revision"]:
+        raise Conflict("the project was saved somewhere else since you opened it", current["revision"])
+    assets = _assets(folder)
+    changed = make({a["id"]: a for a in assets})
+    if all(current[k] == changed[k] for k in changed):
+        return current, assets
+    doc = {**current, **changed, "revision": base + 1, "saved_at": _now()}
+    _commit(folder, doc)
+    return doc, assets
+
+
+def save(root, config, project_id, payload):
+    _keys(payload, ("base_revision", "name", "ratio", "tracks"), "a save")
+    folder = _folder(root, project_id)
+    with lock:
+        doc, assets = _replace_latest(folder, payload.get("base_revision"), lambda known: _document(payload, known))
+    return _view(root, config, project_id, doc, assets)
+
+
+def revisions(root, project_id):
+    folder, found = _folder(root, project_id), []
+    for number in reversed(_numbers(folder)):
+        try:
+            found.append(_summary(_read(folder, number)))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return found
+
+
+def revision(root, project_id, number):
+    try:
+        return _read(_folder(root, project_id), number)
+    except FileNotFoundError:
+        raise LookupError("there is no such revision") from None
+
+
+def restore(root, config, project_id, number, base):
+    """An old revision's content as a new revision. History is never rewritten."""
+    old, folder = revision(root, project_id, number), _folder(root, project_id)
+    with lock:
+        doc, assets = _replace_latest(folder, base, lambda known: {k: old[k] for k in ("name", "ratio", "tracks")})
+    return _view(root, config, project_id, doc, assets)
+
+
+def _ffprobe(path, *how):
+    tool = Path(recording.find_ffmpeg())
+    done = subprocess.run([str(tool.with_name(tool.name.replace("ffmpeg", "ffprobe"))), "-v", "error", *how,
+                           "-protocol_whitelist", "file", "-show_streams", "-show_format", "-of", "json", str(path)],
+                          capture_output=True)
+    return json.loads(done.stdout or b"{}")
+
+
+def inspect(path):
+    """What a media file is: kind, mime, ending, duration_ms (None for a picture), width, height."""
+    try:
+        with open(path, "rb") as f:
+            ending = clip.picture_type(f.read(12))
+    except ValueError:
+        ending = None
+    try:
+        if ending:
+            demuxer, mime = PICTURES[ending]
+            stream = _ffprobe(path, "-f", demuxer)["streams"][0]
+            if not stream["width"] or not stream["height"]:
+                raise Unsupported(UNSUPPORTED)
+            return {"kind": "image", "mime": mime, "ending": ending, "duration_ms": None,
+                    "width": stream["width"], "height": stream["height"]}
+        # a crafted playlist must not make ffmpeg open other files
+        info = _ffprobe(path, "-format_whitelist", voice.FORMATS)
+        ending, video, audio = TYPES[info["format"]["format_name"]]
+        kinds = {s["codec_type"] for s in info["streams"] if not s.get("disposition", {}).get("attached_pic")}
+        seconds = float(info["format"]["duration"])
+    except (KeyError, IndexError, ValueError):
+        raise Unsupported(UNSUPPORTED) from None
+    kind = "video" if "video" in kinds else "audio" if "audio" in kinds else None
+    mime = video if kind == "video" else audio
+    if not kind or not mime or not math.isfinite(seconds) or seconds * TIMEBASE < SHORTEST:
+        raise Unsupported(UNSUPPORTED)
+    size = recording.shape(path) if kind == "video" else None
+    return {"kind": kind, "mime": mime, "ending": ending, "duration_ms": int(seconds * TIMEBASE),
+            "width": size[0] if size else None, "height": size[1] if size else None}
+
+
+def _add(folder, asset):
+    with lock:
+        jobs._write(folder / "assets.json", jobs._dump([*_assets(folder), asset]))
+
+
+def import_asset(root, config, project_id, uploaded, name):
+    """Keep an uploaded file, which is moved into the project."""
+    folder = _folder(root, project_id)
+    about, asset_id = inspect(uploaded), _new_id("a")
+    ending = about.pop("ending")
+    name = _text(Path(name.replace("\\", "/")).name[:200] or f"{about['kind']}.{ending}", "name", 200)
+    (folder / "media").mkdir(exist_ok=True)
+    asset = {"id": asset_id, "name": name, **about, "bytes": Path(uploaded).stat().st_size,
+             "source": {"type": "import"}, "file": f"{asset_id}.{ending}"}
+    jobs.replace(uploaded, folder / "media" / asset["file"])
+    _add(folder, asset)
+    return asset_view(root, config, project_id, asset)
+
+
+def reference(root, config, project_id, payload):
+    """Use a recording the studio already has, without copying it: {"job": slug} or {"video": shelf id}."""
+    folder = _folder(root, project_id)
+    _keys(payload, ("job", "video"), "a reference")
+    if len(payload) != 1 or not isinstance(next(iter(payload.values())), str):
+        raise ValueError('send either {"job": slug} or {"video": id}')
+    if "job" in payload:
+        job = jobs.job_folder(root, payload["job"])
+        data = jobs.read_job(job)
+        if data.get("content_type") != jobs.CLIP:
+            raise Unsupported("only a recorded video's post can be used")
+        path, name = job / jobs.BASE, data["title"]
+        if not path.is_file():
+            raise Conflict("that video is not ready yet: try again when it has been processed")
+        source, where = {"type": "job", "slug": job.name}, {"digest": data.get("source")}
+    else:
+        recording.find_video(config, payload["video"])  # only a video on the Videos page
+        path = recording.path_of(config, payload["video"])
+        stat, name = path.stat(), path.name
+        source, where = {"type": "video", "id": payload["video"]}, {
+            "path": str(path), "size": stat.st_size, "changed": stat.st_mtime_ns}
+    for asset in _assets(folder):  # asking twice must not make two
+        if asset["source"] == source and all(asset.get(k) == v for k, v in where.items()):
+            return asset_view(root, config, project_id, asset)
+    about = inspect(path)
+    about.pop("ending")
+    asset = {"id": _new_id("a"), "name": name, **about, "bytes": path.stat().st_size, "source": source, **where}
+    _add(folder, asset)
+    return asset_view(root, config, project_id, asset)
+
+
+def _media(root, config, folder, asset):
+    """Where an asset's file is now, or None if it is gone, changed, or no longer the studio's to show."""
+    try:
+        kind = asset["source"]["type"]
+        if kind == "import":
+            path = folder / "media" / asset["file"]
+        elif kind == "job":
+            job = jobs.job_folder(root, asset["source"]["slug"])
+            if jobs.read_job(job).get("source") != asset["digest"]:  # another post took the name
+                return None
+            path = job / jobs.BASE
+        else:
+            path = Path(asset["path"])
+            if not {path.parent, path.parent.parent} & set(recording.folders(config)):
+                return None
+            stat = path.stat()
+            if (stat.st_size, stat.st_mtime_ns) != (asset["size"], asset["changed"]):
+                return None
+        return path if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def asset_view(root, config, project_id, asset):
+    """What the editor may know of an asset: never where its file is on the laptop."""
+    there = _media(root, config, _folder(root, project_id), asset)
+    shown = ("id", "name", "kind", "mime", "bytes", "duration_ms", "width", "height", "source")
+    return {**{k: asset[k] for k in shown}, "status": "ok" if there else "missing",
+            "url": f"/api/projects/{project_id}/assets/{asset['id']}/media"}
+
+
+def media(root, config, project_id, asset_id):
+    """(path, mime) of an asset's file."""
+    folder = _folder(root, project_id)
+    asset = next((a for a in _assets(folder) if a["id"] == asset_id), None)
+    path = asset and _media(root, config, folder, asset)
+    if not path:
+        raise LookupError("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
+    return path, asset["mime"]

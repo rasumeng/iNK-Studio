@@ -1018,8 +1018,12 @@ input.text[hidden] { display: none; }
 }
 
 /* Home */
+.phone-only { display: none; }
 .overview { display: grid; gap: 30px; grid-template-columns: minmax(0, 1fr); font: 15px/1.4 "Segoe UI", sans-serif; }
 .overview .v-head { margin-bottom: 0; }
+.overview .v-head .btn { width: auto; min-height: 44px; }
+.overview section > h2 + .attention { margin-top: 14px; }
+.overview .row:has(h1) { flex-wrap: wrap; }
 .overview h1 em, .overview h2 em { font: italic 500 1em/1 var(--display); }
 .overview :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .overview a { text-decoration: none; min-width: 0; }

@@ -107,7 +107,7 @@ async function postScreen(selected) {
   } else {
     const state = await api("/api/buffer");
     panel.append(el("h2", {}, "Posting accounts"),
-      state.key && state.channels.map(channel => el("div", {
+      ...(state.key ? state.channels : []).map(channel => el("div", {
         text: [SERVICE[channel.service] || channel.service, channel.name, channel.ready ? "Connected" : "Reconnect"].join(" - "),
       })),
       el("p", { class: "muted", text: state.error || (!state.key ? "Buffer is not connected."

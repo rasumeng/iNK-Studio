@@ -14,6 +14,31 @@ function homeVideo(video) {
     el("span", { class: "v-meta", text: new Date(video.changed * 1000).toLocaleDateString("en-US", { dateStyle: "medium" }) }));
 }
 
+async function activityScreen(refresh) {
+  const jobs = (await api("/api/jobs")).filter(job => job.state !== "approved")
+    .sort((a, b) => b.changed - a.changed);
+  changed("activity", jobs, refresh);
+  const sections = [
+    ["In progress", ["running", "queued"]],
+    ["Needs attention", ["error", "needs you", "needs run"]],
+    ["Ready for review", ["ready"]],
+    ["Drafts", ["planned"]],
+  ];
+  const groups = new Map(sections.map(([title]) => [title, []]));
+  for (const job of jobs) {
+    const title = sections.find(([, states]) => states.includes(job.state))?.[0] || "Needs attention";
+    groups.get(title).push(job);
+  }
+  return [el("div", { class: "overview" },
+    el("div", { class: "row" }, el("h1", {}, "Project ", el("em", {}, "activity")),
+      el("a", { href: "#/home", text: "Overview" })),
+    !jobs.length && el("p", { class: "muted", text: "No open projects. Start one from Overview." }),
+    ...Array.from(groups, ([title, rows]) => rows.length ? el("section", {},
+      el("h2", { text: title + " (" + rows.length + ")" }),
+      el("div", { class: "attention" }, rows.map(job => projectCard(job, { home: true })))) : null),
+    el("a", { class: "btn secondary", href: "#/library", text: "Open library and approved work" }))];
+}
+
 async function startScreen(refresh) {
   const [jobs, items, shelf] = await Promise.all([
     api("/api/jobs"), api("/api/vault"), api("/api/videos").catch(error => {
@@ -26,7 +51,7 @@ async function startScreen(refresh) {
   const ready = items.filter(item => !item.posted).sort((a, b) => madeAt(b) - madeAt(a));
   const videos = shelf.videos.slice().sort((a, b) => b.changed - a.changed).slice(0, 4);
   const queue = [drafts.find(job => !busy(job)), ready[0], drafts.find(busy)].filter(Boolean);
-  changed("home", [queue, videos, shelf.error], refresh);
+  changed("home", [queue, videos, shelf.error, drafts.length], refresh);
 
   const section = (title, emphasis, path, link, content) => el("section", {},
     el("div", { class: "row" }, el("h2", {}, title, el("em", {}, emphasis)),
@@ -37,9 +62,8 @@ async function startScreen(refresh) {
   ];
   return [el("div", { class: "overview" },
     el("div", { class: "v-head" }, el("h1", {}, "Studio ", el("em", {}, "overview")),
-      el("span", { class: "muted" }, new Date().toLocaleDateString("en-US", {
-        weekday: "long", month: "long", day: "numeric",
-      }))),
+      el("a", { class: "open-editor", href: "#/workspace", text: "Open editor ↗" }),
+      el("a", { class: "btn secondary", href: "#/activity", text: "Activity (" + drafts.length + ")" })),
     queue.length ? el("nav", { class: "attention", "aria-label": "Current work" },
       queue.map(project => projectCard(project, { home: true })))
       : el("p", { class: "muted" }, "You’re all caught up. ", el("a", { href: "#/library" }, "View library")),
