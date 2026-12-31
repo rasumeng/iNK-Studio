@@ -7,7 +7,7 @@ import json
 import sys
 import unicodedata
 
-from ink import clip, jobs, projects, recording, voice
+from ink import clip, jobs, moments, projects, recording, voice
 
 MAX_WORD = 80  # characters of a corrected word
 
@@ -141,14 +141,43 @@ def stretch(root, project_id, asset, progress, in_ms, out_ms):
     return {"state": state, "lines": lines(corrected(words, fixes(root, project_id, asset)), in_ms, out_ms)}
 
 
-def start(root, config, project_id, asset):
-    """Listen, as the worker runs it: its error is shown to the editor, so it holds no path."""
+def find_moments(root, config, project_id, asset, tell):
+    """The stretches of a long one that could be posted on their own, best first, kept in <asset id>.moments.json."""
+    share = 0.8 if cached(root, project_id, asset) is None else 0  # how much of the bar the hearing takes
+    words = heard(root, config, project_id, asset, tell=lambda done: tell(done * share))["words"]
+    length = asset["duration_ms"]
+    found, _ = moments.find([[w, at / 1000] for w, at in words], length / 1000, config.get("model", ""),
+                            tell=lambda done: tell(share + done * (1 - share)))
+    made = [{"start_ms": max(0, round(m["start"] * 1000)), "end_ms": min(length, round(m["end"] * 1000)),
+             "why": m["why"]} for m in found]
+    path = _file(root, project_id, asset, ".moments")
+    path.parent.mkdir(exist_ok=True)
+    jobs._write(path, jobs._dump({"of": _of(asset), "moments": made}))
+
+
+def moments_view(root, project_id, asset, progress):
+    """The moments found, with the words in each as the author corrected them. progress is the worker's entry."""
+    state = progress.get("state")
+    found = _kept(_file(root, project_id, asset, ".moments"), asset)
+    if state not in ("queued", "running", "error"):
+        state = "ready" if found else "none"
+    out = []
+    if state == "ready" and found:
+        said = corrected(cached(root, project_id, asset) or [], fixes(root, project_id, asset))
+        out = [{**m, "text": " ".join(w for w, at in said if w and m["start_ms"] <= at < m["end_ms"])}
+               for m in found["moments"]]
+    return {"state": state, "share": progress.get("share") if state == "running" else None,
+            "error": progress.get("error") if state == "error" else None, "moments": out}
+
+
+def start(root, config, project_id, asset, work=listen):
+    """Listen, or other work on the words, as the worker runs it: its error is shown to the editor, so it holds no path."""
     try:
-        listen(root, config, project_id, asset)
+        work(root, config, project_id, asset)
     except ValueError:
         raise
     except Exception as e:
-        print(f"Words were not heard: {e}", file=sys.stderr)
+        print(f"Words were not heard or searched: {e}", file=sys.stderr)
         raise ValueError("the laptop could not hear this: see serve.log") from None
 
 
