@@ -220,8 +220,8 @@ second halves made by earlier splits. Each result is checked like a save.
 - Apply answers 409 if the project was saved since `base_revision`. Ask again from the new revision.
 - Undo an applied proposal by restoring `base_revision`.
 - **What leaves the laptop** is listed in `sent.what`: the request; the timeline, including the text on clips; each
-  file's kind and length; the words heard in the videos and sounds on the timeline; and up to 8 still frames from its
-  videos. No video or sound files, file names or project name.
+  file's kind and length; the words heard in the videos and sounds on the timeline; and up to 16 small still frames from its
+  videos, half spread evenly and half where the picture changes most, eight to a picture. No video or sound files, file names or project name.
 - Words are heard on the laptop by the speech model the first time a request or a captioned render needs them, and
   kept in `<project>/words/<asset id>.json`. A ten-minute video takes a few minutes. They cannot be corrected yet.
 - It uses the author's own Claude Code or Codex sign-in, without tools, and one refused answer is asked for again.

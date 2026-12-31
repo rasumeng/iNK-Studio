@@ -7,6 +7,8 @@ on a clip: no operation from them may carry it. See docs/projects-api.md."""
 import copy
 import json
 import re
+import tempfile
+from pathlib import Path
 
 from ink import clip, helper, jobs, projects, voice, words
 
@@ -14,7 +16,8 @@ WHO = ("claude", "codex")
 MAX_REQUEST = 2000
 MAX_OPS = 200
 MAX_WORDS = 4000  # of one recording, sent with a request
-STILLS = 8  # frames of the videos, sent with a request
+STILLS = 16  # frames of the videos, sent with a request, eight to a picture
+LOOKED_AT = 48  # frames they are picked from
 TRIES = 2
 OPS = {  # op: (fields it needs, fields it may have)
     "set_name": (("name",), ()), "set_ratio": (("ratio",), ()), "remove": (("clip",), ()), "move": (("clip", "after"), ()),
@@ -24,7 +27,7 @@ OPS = {  # op: (fields it needs, fields it may have)
 SENDS = ["your request", "the timeline: clip order, times, look settings and the text on clips",
          "the kind and length of each file, without its name",
          "the words heard in the videos and sounds on the timeline, and when each starts",
-         f"up to {STILLS} still frames from the videos on the timeline"]
+         f"up to {STILLS} small still frames from the videos on the timeline"]
 
 PROMPT = """You edit a short video as a timeline. Answer with one JSON object and nothing else:
 {"summary": "one or two plain sentences on what you changed and why", "ops": [...]}
@@ -209,25 +212,52 @@ def _used(root, project_id, doc):
     return [a for a in projects._assets(projects._folder(root, project_id)) if a["id"] in used]
 
 
+def _frame(path, at, box, out):
+    """Save the frame at this time as a tile of this size, and return it tiny and grey, to compare."""
+    wide, high = box
+    return clip._ffmpeg(
+        "-ss", at / 1000, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
+        "-map", "0:v:0", "-frames:v", 1, "-vf", f"scale={wide}:{high}:force_original_aspect_ratio=decrease,"
+        f"pad={wide}:{high}:(ow-iw)/2:(oh-ih)/2", "-q:v", 4, "-pix_fmt", "yuvj420p", out,
+        "-map", "0:v:0", "-frames:v", 1, "-vf", "scale=32:32,format=gray", "-f", "rawvideo", "-")
+
+
+def _pick(looks):
+    """Which frames to send: half spread evenly, the rest where the picture changes most."""
+    if len(looks) <= STILLS:
+        return list(range(len(looks)))
+    changed = [sum(abs(a - b) for a, b in zip(looks[i - 1], looks[i])) if i else 0 for i in range(len(looks))]
+    even = {(2 * i + 1) * len(looks) // STILLS for i in range(STILLS // 2)}
+    rest = sorted((i for i in range(len(looks)) if i not in even), key=lambda i: -changed[i])
+    return sorted(even | set(rest[:STILLS - len(even)]))
+
+
 def stills(root, config, project_id, doc):
-    """([JPEG], [what each one shows]): frames spread over the stretches of video the timeline uses."""
+    """([JPEG], [what each frame shows]): frames of the video the timeline uses, several to a picture."""
     folder = projects._folder(root, project_id)
     videos = {a["id"]: a for a in _used(root, project_id, doc) if a["kind"] == "video"}
     clips = [c for c in doc["tracks"][0]["clips"] if c["asset_id"] in videos]
     total = sum(c["out_ms"] - c["in_ms"] for c in clips)
-    pictures, shown, before = [], [], 0
-    for c in clips:
-        path, length = projects._media(root, config, folder, videos[c["asset_id"]]), c["out_ms"] - c["in_ms"]
-        for i in range(STILLS):
-            at = c["in_ms"] + total * (2 * i + 1) // (2 * STILLS) - before
-            if path and c["in_ms"] <= at < c["out_ms"]:
-                pictures.append(clip._ffmpeg(
-                    "-ss", at / 1000, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
-                    "-map", "0:v:0", "-frames:v", 1, "-vf", "scale=448:448:force_original_aspect_ratio=decrease",
-                    "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", 4, "-pix_fmt", "yuvj420p", "-"))
-                shown.append(f"{c['asset_id']} at {at} ms")
-        before += length
-    return pictures, shown
+    tall = bool(clips) and videos[clips[0]["asset_id"]]["height"] > videos[clips[0]["asset_id"]]["width"]
+    box, grid = ((216, 384), "4x2") if tall else ((384, 216), "2x4")
+    with tempfile.TemporaryDirectory() as tmp:
+        looks, found, before = [], [], 0
+        for c in clips:
+            path, length = projects._media(root, config, folder, videos[c["asset_id"]]), c["out_ms"] - c["in_ms"]
+            for i in range(LOOKED_AT):
+                at = c["in_ms"] + total * (2 * i + 1) // (2 * LOOKED_AT) - before
+                if path and c["in_ms"] <= at < c["out_ms"]:
+                    out = Path(tmp) / f"look{len(found)}.jpg"
+                    looks.append(_frame(path, at, box, out))
+                    found.append((out, f"{c['asset_id']} at {at} ms"))
+            before += length
+        picked = _pick(looks)
+        if not picked:
+            return [], []
+        for n, i in enumerate(picked):
+            found[i][0].rename(Path(tmp) / f"tile{n:02}.jpg")
+        clip._ffmpeg("-i", Path(tmp) / "tile%02d.jpg", "-vf", f"tile={grid}", "-q:v", 4, Path(tmp) / "sheet%02d.jpg")
+        return [p.read_bytes() for p in sorted(Path(tmp).glob("sheet*.jpg"))], [found[i][1] for i in picked]
 
 
 def material(root, project_id, doc, request, shown=()):
@@ -241,7 +271,8 @@ def material(root, project_id, doc, request, shown=()):
     ranges = {**{k: [low, high] for k, (_, low, high) in projects.NUMBERS.items()},
               **{k: list(v) for k, v in projects.CHOICES.items()}, **{k: "#rrggbb" for k in projects.COLORS}}
     timeline = {"ratio": doc["ratio"], "clips": doc["tracks"][0]["clips"], "files": files}
-    pictures = f"\n\nTHE PICTURES, in order, are frames of: {'; '.join(shown)}" if shown else ""
+    pictures = ("\n\nTHE PICTURES are sheets of still frames, read left to right, then top to bottom. In that order the "
+                f"frames are: {'; '.join(shown)}") if shown else ""
     return (PROMPT % json.dumps(ranges) + "\nTIMELINE\n" + json.dumps(timeline, ensure_ascii=False)
             + pictures + "\n\nREQUEST\n" + request)
 

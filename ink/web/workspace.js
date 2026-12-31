@@ -656,7 +656,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const progress = el("p", { role: "status" });
     const cards = el("div", { class: "ws-ai" });
     const disclosure = "Your request, timeline (order, times, settings and clip text), each file’s kind and length, " +
-      "the words heard in your videos and sounds with their timings, and up to 8 still frames from the videos. The video and sound files, file names and project name stay on the laptop.";
+      "the words heard in your videos and sounds with their timings, and up to 16 small still frames from the videos. The video and sound files, file names and project name stay on the laptop.";
     const panel = el("div", { class: "ws-ai ws-proposals" },
       el("h3", { text: "Change this timeline" }), hint("Review each proposal before applying it to the timeline on screen."),
       row(who, model), el("label", {}, "What should change?", request), hint(disclosure), progress, send, message, cards);
