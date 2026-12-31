@@ -172,7 +172,7 @@ function clipPart(clip, changes, preview, player, openClip) {
   let film;
   const start = sceneButton("Start here", () => set([player.position(), film.part[1]]));
   const end = sceneButton("End here", () => set([film.part[0], player.position()]));
-  const node = el("section", { class: "clip-section" }, el("h2", { class: "title", text: "Which part?" }),
+  const node = el("section", { class: "clip-section clip-range" }, el("h2", { class: "title", text: "Which part?" }),
     clip.moments.length ? el("p", { class: "muted", text: "Post the whole talk, or pull out a moment that could stand on its own." }) : null,
     list, el("div", { class: "btns" }, start, end),
     el("p", { class: "muted", text: "Move the player, then press Start here or End here." + (clip.words.length ? " Or tap a word below." : "") }));
@@ -575,7 +575,7 @@ function clipTranscript(clip, changes, preview, pause, shows, part) {
     tools.hidden = !cuts.length;
     hint.textContent = (cuts.length ? "Tap a cut to keep it or cut it again. " : "") + "Tap a word to fix its caption.";
   }
-  const node = el("section", { class: "clip-section" }, el("h2", { class: "title", text: "Transcript" }),
+  const node = el("section", { class: "clip-section clip-transcript" }, el("h2", { class: "title", text: "Transcript" }),
     summary, tools, hint, flow, dialog);
   return { node, update };
 }
@@ -825,7 +825,8 @@ function clipEditor(clip, ask, drop, signal) {
     placeholder: edit ? "Make the opening stronger, and keep me on screen for the last line" : "Calm and warm. Draw the three steps as I say them." });
   api("/api/editors", { signal }).then(({ editors, longest }) => {
     if (!editors.length && !edit) return;
-    let who = (editors.find(e => e.id === (edit?.by || localStorage.getItem("ink-editor"))) || editors[0])?.id;
+    const order = [edit?.by, localStorage.getItem("ink-preferred-editor"), localStorage.getItem("ink-editor")];
+    let who = order.find(id => editors.some(e => e.id === id)) || editors[0]?.id;
     const go = sceneButton("", () => {
       if (edit && !text.value.trim()) return text.focus();
       localStorage.setItem("ink-editor", who);
@@ -874,7 +875,7 @@ function clipEditor(clip, ask, drop, signal) {
     if (long) node.append(el("p", { class: "muted", text: "This works on up to " + longest / 60 + " minutes. Choose a shorter part first." }));
     else if (who) node.append(el("label", { class: "field" }, edit ? "What should change?" : "What do you want? (optional)", text),
       editors.length > 1 ? menu : null, sizes, about, goes, go);
-    if (edit) node.append(sceneButton("Go back to the simple edit", drop));
+    if (edit && drop) node.append(sceneButton("Go back to the simple edit", drop));
     node.hidden = false;
   }).catch(err => { if (!signal.aborted) toast(err.message); });
   return node;
@@ -994,7 +995,12 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     details.append(el("div", { class: "review-actions" }, actions), editor,
       el("a", { class: "btn secondary", href: link + "/plan", text: "Change the edit" }));
   } else {
-    player = clipPlayer(base, clip.fps, time => shows.position(time));
+    const map = el("div", { class: "cut-map" });
+    player = clipPlayer(base, clip.fps, time => {
+      shows.position(time);
+      map.style.setProperty("--position", time / (+player.node.querySelector("input").max || 1) * 100 + "%");
+    });
+    player.node.append(map);
     const shows = clipShows(clip, changes, preview, player, base, signal);
     root.append(player.node);
     const part = clipPart(clip, changes, preview, player, recording && openClip);
@@ -1051,6 +1057,27 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
 
     function display(film, view) {
       player.update(film, view);
+      const seconds = film.parts.reduce((sum, [a,b]) => sum + b - a, 0) / clip.fps;
+      map.replaceChildren();
+      function lane(name, spans) {
+        if (!spans.length || !seconds) return;
+        const strip = el("div", { class: "cut-strip" });
+        for (const [start, end, label] of spans) {
+          const text = name + " · " + clipTime(start) + " · " + label;
+          strip.append(el("button", { type: "button", title: text, "aria-label": text, text: label,
+            style: "left:" + start / seconds * 100 + "%;width:" + (end - start) / seconds * 100 + "%",
+            onclick: () => player.jump(start) }));
+        }
+        map.append(el("span", { text: name }), strip);
+      }
+      let cursor = 0;
+      lane("Cuts", film.parts.map(([a,b], index) => {
+        const start = cursor / clip.fps;
+        cursor += b - a;
+        return [start, cursor / clip.fps, String(index + 1)];
+      }));
+      lane("Captions", film.captions.map(c => [c.times[0], c.end, c.words.join(" ")]));
+      lane("Overlays", film.shows.map(s => [s.start, s.end, s.kind]));
       if (fill && view) fill.setAttribute("aria-checked", String(view.fill));
       part.update(film);
       shows.update(film);
@@ -1070,7 +1097,7 @@ function clipScreen(job, out, spelling, actions, title, caption, editing) {
     }
     display(clip, clip.view);
     if (clip.edit) details.append(el("p", { class: "muted", text: "This preview shows the cuts and captions. The graphics and the look appear in the finished video." }));
-    details.append(editor, part.node, el("section", { class: "clip-section" },
+    details.append(editor, part.node, el("section", { class: "clip-section clip-look" },
       el("div", { class: "row" }, el("h2", { class: "title", text: "Style" }), clip.words.length ? toggle : null),
       fill, menu, about, el("p", { class: "muted", text: "Suggested because " + clip.why + "." }),
       el("div", { class: "row" }, high)), shows.node, transcript.node);
