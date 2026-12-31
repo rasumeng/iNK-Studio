@@ -1307,6 +1307,11 @@ def create_app(config=None, run=None, token=None, pairing=None):
         found = _project(projects.media, root, config, project_id, asset_id)
         return FileResponse(found[0], media_type=found[1], headers={"Cache-Control": "private, no-cache"})
 
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/thumb")
+    def project_thumb(project_id: str, asset_id: str, at_ms: int = 0):
+        found = _project(projects.thumb, root, config, project_id, asset_id, at_ms)
+        return FileResponse(found, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
     def _render_view(project_id, record):
         progress = dict(worker.progress.get(f"render:{project_id}:{record['id']}", {}))
         try:

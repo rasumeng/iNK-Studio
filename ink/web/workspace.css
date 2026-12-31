@@ -124,6 +124,8 @@
 .ws-tracks:not(:has(p))::after {content:"";position:absolute;top:0;bottom:0;width:2px;background:var(--accent);left:calc(64px + (100% - 64px) * var(--head-number,0));pointer-events:none}
 .ws-tracks .ws-row > span {width:58px;font-size:12px;color:var(--muted)}
 .ws-lane {flex:1;display:flex;border-radius:8px;overflow:hidden}
+.workspace .ws-lane button.ws-film {display:flex;height:48px;padding:0}
+.ws-film img {flex:1;min-width:0;height:100%;object-fit:cover;pointer-events:none}
 .workspace .ws-lane button,.cut-map button {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   border-radius:6px;border:1px solid var(--surface);background:#cdd9ff;color:#182953;padding-inline:0}
 .workspace .ws-tracks .ws-row:first-child button {background:#ead6c6;color:#502b16}
