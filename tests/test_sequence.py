@@ -1,21 +1,24 @@
 import json
 import subprocess
+import time
 
 import pytest
 
 from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
 from test_projects import _clip, _clips, _import, _media, _new, _save, files  # noqa: F401
-from test_server import client, settle  # noqa: F401
+from test_server import client  # noqa: F401
 
 from ink import projects, sequence, vault
 from ink.reel import find_ffmpeg
 
 
 def _wait(client):
-    for _ in range(100):
+    """A render takes far longer than settle() allows, more so on a busy laptop."""
+    for _ in range(6000):
         if client.worker.idle():
             return
-        settle(client)
+        time.sleep(0.02)
+    raise AssertionError("render did not finish")
 
 
 def _render(client, project, kind, **more):
