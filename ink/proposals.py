@@ -261,8 +261,11 @@ def run(root, config, project_id, record):
                 if attempt == TRIES:
                     raise ValueError(f"{helper.NAMES[record['who']]} did not give changes the studio can make") from None
                 asked = f"{prompt}\n\nYour last answer was refused: {e}\nAnswer again."
-        _ready(record, doc, result, ops)
-        record["activity"].append(f"Checked {len(ops)} operation(s)")
+        if ops:
+            _ready(record, doc, result, ops)
+            record["activity"].append(f"Checked {len(ops)} operation(s)")
+        else:  # nothing to apply: it must not look like a proposal
+            record.update(state="failed", error=f"Nothing was changed. {record['summary']}".strip())
     except Exception as e:
         record.update(state="failed", error=str(e) if isinstance(e, ValueError) else "the request could not be made")
         raise
