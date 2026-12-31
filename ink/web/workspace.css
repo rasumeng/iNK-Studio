@@ -222,3 +222,10 @@
 .ws-project .primary {white-space:nowrap}
 .ws-tools .ws-words button:focus-visible {outline-offset:-3px}
 .ws-canvas:has(.ws-empty) {container-type:normal}
+
+.ws-moments {display:grid;gap:8px;overflow-wrap:anywhere}
+.ws-moments > div {display:grid;gap:6px;padding-block:10px;border-top:1px solid var(--line)}
+.ws-moments p {margin:0}
+.ws-moments p:empty {display:none}
+.ws-moments progress {width:100%;accent-color:var(--accent)}
+.ws-moments a {color:var(--accent);padding:6px}

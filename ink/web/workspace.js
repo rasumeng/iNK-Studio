@@ -146,16 +146,18 @@ function workspaceScreen(project, limits, previewOnly = false) {
       importFiles([...input.files]); input.value = "";
     } });
   const importButton = () => button("+ Import", () => input.click(), "primary");
-  const media = el("video", { playsinline: true, preload: "metadata", "aria-label": "Selected media" });
-  media.onerror = () => {
+  const player = () => el("video", { playsinline:true, preload:"auto", "aria-label":"Selected media" });
+  let media = player(), spare = player(), prepared;
+  function sourceError() {
     pause();
     notice.textContent = "Could not load the source. Check your host connection or import a supported file.";
-  };
+  }
+  media.onerror = sourceError;
   const image = el("img", { alt: "Selected photograph" });
   const empty = el("div", { class: "ws-empty" }, el("strong", { text: "Drop files here" }), importButton());
   let debounce, dragging = false;
   let playing = false, raf, lastTick, loaded, pane = "Clip", busy = false;
-  const paneBar = row(...["Clip", (limits.words || limits.pauses) && "Words", (limits.proposals || limits.pauses) && "AI"].filter(Boolean)
+  const paneBar = row(...["Clip", (limits.words || limits.pauses || limits.moments) && "Words", (limits.proposals || limits.pauses) && "AI"].filter(Boolean)
     .map(text => button(text, () => { pane = text; showInspector(); })));
   const caption = el("div", { class:"ws-caption", hidden:true });
   const captions = new Map();
@@ -565,8 +567,41 @@ function workspaceScreen(project, limits, previewOnly = false) {
     shelf = result.videos || []; showBin();
   }).catch(() => { if (!life.signal.aborted) notice.textContent = "Could not load folder videos."; });
 
+  function release(video) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+  }
+  function clearSpare() {
+    prepared = null;
+    if (spare.hasAttribute("src")) release(spare);
+  }
+  function prepareCut() {
+    // Look through continuous splits so even a short final half has time to buffer.
+    let index = state.selected;
+    let next = state.clips[index + 1];
+    while (next && next.asset_id === selected().asset_id && next.in_ms === state.clips[index].out_ms) {
+      index++;
+      next = state.clips[index + 1];
+    }
+    const item = next && asset(next);
+    if (!item || item.status === "missing" || !["video","audio"].includes(item.kind)) return;
+    prepared = next;
+    spare.muted = true;
+    spare.src = item.url;
+    spare.currentTime = next.in_ms / 1000;
+  }
+  let behind = false;  // the Words panel still shows the clip before a cut
+  function crossed() {
+    if (previewOnly) return;
+    showTracks();
+    if (pane === "Words") behind = true;  // a long transcript is too slow to draw again at every cut
+    else showInspector();
+  }
   function pause() {
+    clearSpare();
     playing = false; cancelAnimationFrame(raf); media.pause(); play.textContent = "Play";
+    if (behind) showInspector();
   }
   function seek(value, resume = false) {
     pause();
@@ -586,10 +621,18 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (!selected() || play.disabled) return;
     if (state.time >= total()) seek(0);
     playing = true; play.textContent = "Pause"; lastTick = performance.now();
-    if (loaded?.kind === "video" || loaded?.kind === "audio") media.play().catch(error => {
+    if (loaded?.kind === "video" || loaded?.kind === "audio") {
+      startMedia();
+      prepareCut();
+    }
+    raf = requestAnimationFrame(tick);
+  }
+  function startMedia() {
+    const current = media;
+    current.play().catch(error => {
+      if (current !== media || !playing) return;
       if (error.name !== "AbortError") { pause(); notice.textContent = "Playback unavailable. Check the source file."; }
     });
-    raf = requestAnimationFrame(tick);
   }
   function tick(now) {
     if (!playing) return;
@@ -597,13 +640,35 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const timed = ["video","audio"].includes(loaded.kind);
     const time = timed ? start + Math.max(0, media.currentTime - clip.in_ms / 1000) : state.time + (now - lastTick) / 1000;
     lastTick = now;
-    if (time >= start + length(clip) || (timed && media.ended)) {
+    if ((timed ? media.currentTime >= clip.out_ms / 1000 : time >= start + length(clip)) || (timed && media.ended)) {
       const next = state.clips[state.selected + 1];
       if (timed && !media.ended && next?.asset_id === clip.asset_id && next.in_ms === clip.out_ms) {
         // Adjacent halves of one shot share the decoder and the playback clock.
         state.selected++;
         state.time = time;
-        stylePreview(); showTracks(); showInspector();
+        stylePreview();
+        crossed();
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      if (next && next === prepared && !spare.seeking && !spare.error && spare.readyState >= 2 &&
+          Math.abs(spare.currentTime - next.in_ms / 1000) < 0.01) {
+        media.pause();
+        media.onerror = null;
+        [media, spare] = [spare, media];
+        prepared = null;
+        loaded = asset(next);
+        state.selected++;
+        state.time = start + length(clip);
+        media.onerror = sourceError;
+        media.hidden = loaded.kind === "audio";
+        stylePreview();
+        canvas.replaceChildren(media, title, caption);
+        if (media.hidden) canvas.prepend(el("strong", { text:"Audio" }));
+        startMedia();
+        release(spare);
+        prepareCut();
+        crossed();
         raf = requestAnimationFrame(tick);
         return;
       }
@@ -660,12 +725,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
       ruler.max = total() || 1;
     }
     if (!c) {
-      loaded = null; media.removeAttribute("src"); media.load(); canvas.style.backgroundColor = "";
+      loaded = null; release(media); canvas.style.backgroundColor = "";
       canvas.replaceChildren(empty); updateClock(); return;
     }
     const item = asset(c);
     if (item.status === "missing") {
-      media.removeAttribute("src"); media.load();
+      release(media);
       loaded = item; play.disabled = true;
       canvas.style.backgroundColor = "#202844";
       canvas.replaceChildren(el("strong", { text: "Missing media · " + item.name }));
@@ -674,6 +739,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (loaded !== item) {
       loaded = item;
       canvas.replaceChildren();
+      if (!["video","audio"].includes(item.kind)) release(media);
       if (item.kind === "image") {
         image.onerror = () => { notice.textContent = "Could not preview the image. Check the original or reconnect."; };
         image.src = item.url; canvas.append(image);
@@ -757,7 +823,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
     tracks.replaceChildren(ticks, lane);
     if (!selected()) return;
     const seconds = total();
-    const room = seconds * 80 / ((scroll.clientWidth || 390) * zoom);  // seconds that 80 pixels show
+    const pixels = (scroll.clientWidth || 390) * zoom;
+    const room = seconds * 80 / pixels;  // seconds that 80 pixels show
     const every = [.1, .5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800].find(s => s >= room) || 3600;
     for (let i = 0; i * every < seconds && i < 1500; i++) {
       const tick = el("span", { text:every < 1 ? clock(i * every) : duration(i * every) });
@@ -785,7 +852,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         segment.append(film);
       } else if (item.kind === "image") segment.style.backgroundImage = 'url("' + item.url + '")';
       const marks = (c.props.text ? "T · " : "") + (c.props.volume === 0 ? "Muted · " : "");
-      segment.append(el("span", { class:"ws-label", text:marks + item.name }));
+      if (pixels * length(c) / seconds > 60) segment.append(el("span", { class:"ws-label", text:marks + item.name }));
       if (index === state.selected) {
         for (const edge of ["in_ms","out_ms"]) segment.append(el("span", { "data-edge":edge, title:"Trim " + edge.split("_")[0] }));
       }
@@ -1067,6 +1134,76 @@ function workspaceScreen(project, limits, previewOnly = false) {
     list();
     return { panel, list, update, pauses };
   }
+  const madeProjects = new Map();  // moment -> the project made from it, so a redraw keeps its link
+  function showMoments(c) {
+    const path = basePath + "/assets/" + c.asset_id + "/moments";
+    const box = el("div", { class:"ws-moments", "aria-live":"polite" });
+    inspector.append(box);
+    const find = button("Find the best moments", () => check("POST"));
+    box.append(find);
+
+    function result({ start_ms, end_ms, why, text }) {
+      const first = text.trim().split(/\s+/).slice(0, 10).join(" ");
+      const index = state.clips.findIndex(clip => clip.asset_id === c.asset_id &&
+        clip.in_ms <= start_ms && start_ms < clip.out_ms);
+      const jump = button("Play", () => {
+        if (index < 0) return;
+        seek(offset(index) + (start_ms - state.clips[index].in_ms) / 1000, true);
+      });
+      jump.disabled = index < 0;
+      if (jump.disabled) jump.title = "This start is outside the timeline.";
+      const keep = button("Keep only this", () => {
+        remember();
+        state.clips = [{ ...c, in_ms:start_ms, out_ms:end_ms }];
+        state.selected = state.time = 0;
+        renderCut();
+      });
+      const status = hint("");
+      const key = [c.asset_id, start_ms, end_ms].join(":");
+      const make = madeProjects.has(key) ? link("Open project", "workspace/" + madeProjects.get(key)) : button("Make a new project", async () => {
+        const focusedAtClick = document.activeElement === make;
+        make.disabled = true;
+        status.textContent = "Creating project…";
+        try {
+          const doc = await api(basePath + "/tools/extract", { json:{ asset_id:c.asset_id,
+            in_ms:start_ms, out_ms:end_ms, ratio:"9:16", name:(first || "Moment").slice(0, limits.max_name || 80) } });
+          madeProjects.set(key, doc.id);
+          const open = link("Open project", "workspace/" + doc.id);
+          const focused = focusedAtClick && document.activeElement === document.body && make.isConnected;
+          make.replaceWith(open);
+          status.remove();
+          if (focused) open.focus();
+        } catch (error) {
+          make.disabled = false;
+          status.textContent = error.message;
+        }
+      });
+      return el("div", {}, el("strong", { text:duration((end_ms - start_ms) / 1000) + " long, at " + duration(start_ms / 1000) }),
+        why && hint(why), hint(first), row(jump, keep), make, status);
+    }
+    async function check(method = "GET") {
+      find.disabled = true;
+      try {
+        const data = await api(path, { method, signal:life.signal });
+        if (!box.isConnected) return;
+        if (["queued","running"].includes(data.state)) {
+          box.replaceChildren(hint(data.state === "queued" ? "Queued…" : "Finding moments…"),
+            el("progress", { max:1, value:data.share, "aria-label":"Finding moments" }));
+          setTimeout(() => { if (box.isConnected) check(); }, 1500);
+          return;
+        }
+        box.replaceChildren(find);
+        if (data.state === "error") box.append(hint(data.error || "Could not find moments."));
+        if (data.state === "ready") {
+          if (!data.moments.length) box.append(hint("No separate moments were found."));
+          else box.append(...data.moments.map(result));
+        }
+      } catch (error) {
+        box.replaceChildren(find, hint(error.message));
+      } finally { find.disabled = false; }
+    }
+    check();
+  }
   function showWords(c) {
     const path = basePath + "/assets/" + c.asset_id + "/words";
     const box = el("div", { class:"ws-words" }, hint("Loading…"));
@@ -1118,6 +1255,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     words();
   }
   function showInspector() {
+    behind = false;
     const c = selected(), item = c && asset(c);
     for (const b of paneBar.children) b.setAttribute("aria-pressed", String(pane === b.textContent));
     inspector.replaceChildren();
@@ -1126,7 +1264,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
     inspector.append(el("h3", { text:item.name }));
     const timed = ["audio","video"].includes(item.kind);
     if (pane === "Words") {
-      if (timed && limits.words && item.status !== "missing") showWords(c);
+      if (timed && item.status !== "missing") {
+        if (limits.moments && item.duration_ms > 120000) showMoments(c);
+        if (limits.words) showWords(c);
+      }
       else if (!timed) inspector.append(hint("Select a video or sound file."));
       if (limits.pauses) inspector.append(button("Cut pauses and ums", () => {
         pane = "AI"; showInspector(); assistant.pauses();
@@ -1191,8 +1332,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     life.abort();
     for (const strip of strips.values()) strip.then(url => { if (url) URL.revokeObjectURL(url); });
     media.onerror = null;
-    media.removeAttribute("src");
-    media.load();
+    release(media);
   };
   if (previewOnly) {
 
@@ -1201,6 +1341,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     paint();
     return root;
   }
+  const resized = new ResizeObserver(() => { if (!dragging) showTracks(); });  // the first drawing is made off the page
+  resized.observe(scroll);
+  life.signal.addEventListener("abort", () => resized.disconnect());
   const assistant = (limits.proposals || limits.pauses) && timelineAssistant();
   listRenders();
   renderCut();
