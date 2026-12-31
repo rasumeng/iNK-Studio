@@ -28,7 +28,8 @@ NUMBERS = {  # prop: (default, lowest, highest)
     "volume": (100, 0, 100), "brightness": (100, 0, 200), "contrast": (100, 0, 200), "saturation": (100, 0, 200),
     "scale": (100, 100, 220), "size": (8, 2, 18), "y": (50, 10, 90), "fade_ms": (600, 100, 3000),
 }
-CHOICES = {"fit": ("contain", "cover"), "motion": ("None", "Fade", "Rise")}  # the first is the default
+CHOICES = {"fit": ("contain", "cover"), "motion": ("None", "Fade", "Rise"),
+           "captions": ("Off", "On")}  # the first is the default; "On" shows the words heard in the recording
 COLORS = {"color": "#ffffff", "background": "#202844"}
 DEFAULT_PROPS = {**{k: v[0] for k, v in NUMBERS.items()}, **{k: v[0] for k, v in CHOICES.items()}, **COLORS, "text": ""}
 ID = re.compile(r"[tc]_[A-Za-z0-9_-]{8,40}")

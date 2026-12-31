@@ -59,6 +59,7 @@ Round the source time itself, never a sum of lengths, and give both halves of a 
 As in `workspace.js`: `volume` 0–100, `brightness`, `contrast`, `saturation` 0–200 (percent), `scale` 100–220
 (percent), `size` 2–18 (percent of canvas width, `cqw`), `y` 10–90 (title centre, percent of canvas height),
 `fade_ms` 100–3000 (the UI's `fade` seconds × 1000), `fit` `contain`/`cover`, `motion` `None`/`Fade`/`Rise`,
+`captions` `Off`/`On` (subtitles from the words heard in the clip's file; drawn by Preview and Export),
 colours `#rrggbb`. `text` and `name` are stored exactly as sent. A textarea already turns `\r\n` into `\n`.
 
 ### IDs
@@ -217,8 +218,10 @@ second halves made by earlier splits. Each result is checked like a save.
 - Apply answers 409 if the project was saved since `base_revision`. Ask again from the new revision.
 - Undo an applied proposal by restoring `base_revision`.
 - **What leaves the laptop** is listed in `sent.what`: the request; the timeline, including the text on clips; each
-  file's kind and length; and for a studio recording, the words heard in it. No pictures, sound, video, file names or
-  project name. So an AI here cannot judge what a picture looks like. Imported files have no transcript.
+  file's kind and length; the words heard in the videos and sounds on the timeline; and up to 8 still frames from its
+  videos. No video or sound files, file names or project name.
+- Words are heard on the laptop by the speech model the first time a request or a captioned render needs them, and
+  kept in `<project>/words/<asset id>.json`. A ten-minute video takes a few minutes. They cannot be corrected yet.
 - It uses the author's own Claude Code or Codex sign-in, without tools, and one refused answer is asked for again.
 
 ## Not built yet
@@ -228,7 +231,7 @@ second halves made by earlier splits. Each result is checked like a save.
 - Referencing a vault item, or the finished video of a non-recording job.
 - Making a light copy of a format the browser cannot play (some HEVC `.mov` or `.mkv` files import or reference fine
   and then fail to preview, though they render).
-- Captions, transitions between clips, more tracks, transcripts for imported files.
+- Correcting a heard word, subtitles in the live editor preview, transitions between clips, more tracks.
 
 ## Follow-up sizes (rough guesses, not measured)
 

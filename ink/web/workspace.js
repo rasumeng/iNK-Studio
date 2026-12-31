@@ -649,7 +649,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const progress = el("p", { role: "status" });
     const cards = el("div", { class: "ws-ai" });
     const disclosure = "Your request, timeline (order, times, settings and clip text), each file’s kind and length, " +
-      "and studio recording transcripts with word timings. No media, file names or project name.";
+      "the words heard in your videos and sounds with their timings, and up to 8 still frames from the videos. The video and sound files, file names and project name stay on the laptop.";
     const panel = el("div", { class: "ws-ai ws-proposals" },
       el("h3", { text: "Change this timeline" }), hint("Review each proposal before applying it to the timeline on screen."),
       row(who, model), el("label", {}, "What should change?", request), hint(disclosure), progress, send, message, cards);
@@ -870,7 +870,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (["Video","Clipping"].includes(state.mode)) {
       inspector.append(still ? number("End · seconds","out_ms",(c.in_ms + 50)/1000,limits.longest_still_ms/1000) :
         row(number("In · s","in_ms",0,(c.out_ms - 50)/1000), number("Out · s","out_ms",(c.in_ms + 50)/1000,item.duration_ms/1000)));
-      if (state.mode === "Video") inspector.append(field("Framing","fit",["contain","cover"]),range("Scale %","scale",100,220));
+      if (state.mode === "Video") inspector.append(field("Framing","fit",["contain","cover"]),range("Scale %","scale",100,220),
+        field("Subtitles","captions",["Off","On"]),hint("Subtitles show in Preview and Export, not while editing."));
       else inspector.append(hint("Position the playhead and split to isolate a passage."), link("Find transcript highlights →","videos"));
     }
     if (state.mode === "Photo") {
