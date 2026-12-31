@@ -8,6 +8,7 @@ model already needs. Nobody is recognised: only where a face is gets saved.
 import subprocess
 from pathlib import Path
 
+from ink import voice
 from ink.reel import find_ffmpeg
 
 MODEL = Path(__file__).parent / "data" / "yunet.onnx"
@@ -18,6 +19,7 @@ STEADY = 0.6  # the share of looks with one clear speaker that makes filling the
 AWAY = 0.18  # how far, in widths of the view, the speaker may drift before the view follows
 EASE = 0.7  # seconds a move takes; to a new place far away, such as another camera, it jumps
 MOST_MOVES = 60
+JUMP = 0.35  # a move this far, in widths of the picture, is a jump
 
 
 def installed():
@@ -60,23 +62,27 @@ def inset(size):
     return (1080 - width) / 2160, (280 + (700 - min(height, 700)) / 2) / 1920, width / 1080, height / 1920
 
 
-def track(base, seconds, size, tell=lambda share: None):
+def track(base, seconds, size, tell=lambda share: None, laid_out=True):
     """{"size", "looks": [[time, x or None, whether somebody else is as large]]}, with x from 0 (left) to 1 (right).
 
-    It looks at the vertical copy of the recording, which is quicker to read than a 4K original."""
+    It looks at the vertical copy of the recording, which is quicker to read than a 4K original. With laid_out
+    False, base is the recording itself."""
     import numpy as np
     model, looks, before = _load(), [], None
     high = max(2, round(SIDE * min(1, size[1] / size[0])))
     wide = round(high * size[0] / size[1])
     x, y, w, h = inset(size)
-    command = [find_ffmpeg(), "-v", "error", "-nostdin", "-i", str(base), "-an", "-vf",
-               f"fps={1 / EVERY},crop=iw*{w:.4f}:ih*{h:.4f}:iw*{x:.4f}:ih*{y:.4f},scale={wide}:{high},pad={SIDE}:{SIDE}:0:0", "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
+    cut = f"crop=iw*{w:.4f}:ih*{h:.4f}:iw*{x:.4f}:ih*{y:.4f}," if laid_out else ""
+    command = [find_ffmpeg(), "-v", "error", "-nostdin", "-format_whitelist", voice.FORMATS, "-protocol_whitelist",
+               "file", "-i", str(base), "-an", "-vf", f"fps={1 / EVERY},{cut}scale={wide}:{high},pad={SIDE}:{SIDE}:0:0",
+               "-pix_fmt", "bgr24", "-f", "rawvideo", "-"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as going:
         while len(raw := going.stdout.read(SIDE * SIDE * 3)) == SIDE * SIDE * 3:
             seen = faces(model, np.frombuffer(raw, "uint8").reshape(SIDE, SIDE, 3))
             at = len(looks) * EVERY
             large = sorted(seen, key=lambda f: -f[2])
             if not large:
+                tell(min(1, at / seconds))  # also where a cancel is noticed
                 looks.append([at, None, False])
                 continue
             # The same person as before, unless somebody is much closer to the camera.
@@ -95,10 +101,12 @@ def suggested(track):
     return bool(looks) and sum(x is not None and not other for _, x, other in looks) >= STEADY * len(looks)
 
 
-def camera(track):
-    """[(time, x)]: where the middle of the view is from each time on. It starts moving there at that time."""
+def camera(track, shape=(9, 16)):
+    """[(time, x)]: where the middle of the view is from each time on. It starts moving there at that time.
+
+    shape is the (width, height) ratio of the view."""
     size, looks = track["size"], [(at, x) for at, x, _ in track["looks"] if x is not None]
-    view = min(1, size[1] * 9 / 16 / size[0])
+    view = min(1, size[1] * shape[0] / shape[1] / size[0])
     if not looks:
         return [(0.0, 0.5)]
 
@@ -130,9 +138,16 @@ def within(moves, start, end):
     return [(start, (before or moves)[-1 if before else 0][1])] + [m for m in moves if start < m[0] < end]
 
 
+def from_here(moves, start, end):
+    """The moves of one stretch with times from its start. Unlike within, a move still under way keeps going."""
+    settled = [m for m in moves if m[0] <= start - EASE]
+    first = settled[-1] if settled else moves[0]
+    return [(0.0, first[1])] + [(at - start, x) for at, x in moves[1:] if first[0] < at < end]
+
+
 def crop(moves):
     """The left edge of the view for ffmpeg's crop, by the time t. The page draws the same path (clips.js)."""
-    steps = [f"{x - y:.4f}*{_eased(at)}" if abs(x - y) < 0.35 else f"{x - y:.4f}*gte(t,{at:.3f})"
+    steps = [f"{x - y:.4f}*{_eased(at)}" if abs(x - y) < JUMP else f"{x - y:.4f}*gte(t,{at:.3f})"
              for (_, y), (at, x) in zip(moves, moves[1:])]
     while len(steps) > 1:  # ffmpeg refuses a very long sum in a row
         steps = [f"({'+'.join(steps[i:i + 2])})" for i in range(0, len(steps), 2)]

@@ -33,8 +33,9 @@ NUMBERS = {  # prop: (default, lowest, highest)
     "volume": (100, 0, 100), "brightness": (100, 0, 200), "contrast": (100, 0, 200), "saturation": (100, 0, 200),
     "scale": (100, 100, 220), "size": (8, 2, 18), "y": (50, 10, 90), "fade_ms": (600, 100, 3000),
 }
-CHOICES = {"fit": ("contain", "cover"), "motion": ("None", "Fade", "Rise"),
-           "captions": ("Off", "On")}  # the first is the default; "On" shows the words heard in the recording
+CHOICES = {"fit": ("contain", "cover", "follow"), "motion": ("None", "Fade", "Rise"),  # follow keeps the speaker in view
+           "captions": ("Off", "On"),  # "On" shows the words heard in the recording
+           "caption_style": ("Clean", "Punchy", "Highlight"), "caption_place": ("Low", "High")}  # the first is the default
 COLORS = {"color": "#ffffff", "background": "#202844"}
 DEFAULT_PROPS = {**{k: v[0] for k, v in NUMBERS.items()}, **{k: v[0] for k, v in CHOICES.items()}, **COLORS, "text": ""}
 ID = re.compile(r"[tc]_[A-Za-z0-9_-]{8,40}")
@@ -69,7 +70,7 @@ def capabilities():
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
-            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True, "moments": True,
+            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True,
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -213,6 +214,12 @@ def load(root, config, project_id):
     return _view(root, config, project_id, _latest(folder), _assets(folder))
 
 
+def wider(path, ratio):
+    """True when the picture of this video is wider than a canvas of this ratio, such as "9:16"."""
+    size, (across, down) = recording.shape(path), map(int, ratio.split(":"))
+    return bool(size) and size[0] * down > size[1] * across
+
+
 def extract(root, config, project_id, payload):
     """A new project with one captioned clip of one stretch of a video or sound. This project is only read."""
     _keys(payload, ("asset_id", "in_ms", "out_ms", "ratio", "name"), "an extract")
@@ -228,6 +235,8 @@ def extract(root, config, project_id, payload):
     path = _media(root, config, source, asset)
     if not path:
         raise Conflict("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
+    if asset["kind"] == "video" and wider(path, doc["ratio"]):
+        doc["tracks"][0]["clips"][0]["props"]["fit"] = "follow"
     # built under a name that is no project, then renamed: it is there whole or not at all
     made = Path(tempfile.mkdtemp(dir=source.parent, prefix=".tmp-"))
     try:

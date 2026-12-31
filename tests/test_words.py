@@ -7,7 +7,7 @@ from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F4
 from test_sequence import _wait
 from test_server import client  # noqa: F401
 
-from ink import llm, moments, projects, proposals, recording, sequence
+from ink import llm, moments, projects, proposals, recording, sequence, words
 
 HEARD = {"words": [["pelican", 0.2], ["um", 0.5], ["harbor", 1.6]], "quiet": [[0.8, 1.6]]}
 
@@ -93,7 +93,7 @@ def test_a_render_is_cancelled_waiting_or_running(client, root, files, monkeypat
     _, _, url = _setup(client, files, monkeypatch)
     running, gate = threading.Event(), threading.Event()
 
-    def slow(tmp, doc, sources, record, tell, heard):
+    def slow(tmp, doc, sources, record, tell, heard, looks):
         running.set()
         gate.wait(30)
         tell(0.5)
@@ -151,7 +151,7 @@ def test_moments_are_found_with_no_model_and_extracted(client, root, files, monk
     before = client.get(url).json()
     made = client.post(f"{url}/tools/extract", json=body).json()
     clip = made["tracks"][0]["clips"][0]
-    assert (clip["in_ms"], clip["out_ms"], clip["props"]["captions"], clip["props"]["fit"]) == (100, 1900, "On", "cover")
+    assert (clip["in_ms"], clip["out_ms"], clip["props"]["captions"], clip["props"]["fit"]) == (100, 1900, "On", "follow")
     assert made["id"] != project["id"] and made["ratio"] == "9:16" and made["assets"][0]["status"] == "ok"
     assert client.get(url).json() == before
     new = f"/api/projects/{made['id']}/assets/{video['id']}"
@@ -182,3 +182,18 @@ def test_a_long_one_is_searched_by_pauses_when_no_model_answers(client, files, m
     found = client.get(at).json()
     assert found["state"] == "ready" and found["moments"], found
     assert all(0 <= m["start_ms"] < m["end_ms"] <= 300_000 and m["why"] == "" and m["text"] for m in found["moments"])
+
+
+def test_punchy_and_highlight_have_shorter_lines_with_word_times():
+    said = [[f"word{i}{'.' if i == 11 else ''}", i * 200] for i in range(14)]
+    sizes = {style: [len(line["words"]) for line in words.lines(said, 0, 4000, style)]
+             for style in ("Clean", "Punchy", "Highlight")}
+    assert sizes == {"Clean": [6, 6, 2], "Punchy": [3, 3, 3, 3, 2], "Highlight": [4, 4, 4, 2]}
+    second = words.lines(said, 1000, 3000, "Punchy")[1]
+    assert second["words"][0] == {"text": "word7", "start_ms": second["start_ms"]} and second["start_ms"] == 400
+
+
+def test_the_caption_style_is_checked(client, files, monkeypatch):
+    _, video, url = _setup(client, files, monkeypatch)
+    at = f"{url}/assets/{video['id']}/captions"
+    assert client.get(at, params={"in_ms": 0, "out_ms": 2000, "style": "Loud"}).status_code == 400

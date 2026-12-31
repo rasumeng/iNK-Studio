@@ -161,6 +161,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     .map(text => button(text, () => { pane = text; showInspector(); })));
   const caption = el("div", { class:"ws-caption", hidden:true });
   const captions = new Map();
+  const frames = new Map();
+  const frameNote = el("small", { role:"status" });
+  let shownLine, spoken;
   const frame = 1 / 30;
   const step = direction => seek(state.time + direction * frame);
   const previous = button("‹", () => step(-1));
@@ -383,6 +386,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   }
   function load(doc) {
     captions.clear();
+    frames.clear();
     pause(); readProject(doc); name.value = state.name; loaded = null;
     baseline = JSON.stringify(content()); remoteRevision = 0;
     notice.textContent = "";
@@ -447,6 +451,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     } catch (error) { if (!life.signal.aborted) handleError(error); }
   }
   root.refreshProjects = () => {
+    for (const [url, data] of frames) {
+      if (["queued","running"].includes(data.state)) requestFrame(url);
+    }
     assistant?.list();
     listRenders();
     clearTimeout(timer);
@@ -677,6 +684,38 @@ function workspaceScreen(project, limits, previewOnly = false) {
     state.time = time; updateClock(); raf = requestAnimationFrame(tick);
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); }, { signal: life.signal });
+  const frameUrl = c => basePath + "/assets/" + c.asset_id + "/framing?ratio=" + state.ratio;
+  async function requestFrame(url) {
+    const pending = { state:"loading", share:frames.get(url)?.share };
+    frames.set(url, pending);
+    const signal = life.signal;
+    try {
+      let data = await api(url, { signal });
+      if (signal.aborted || frames.get(url) !== pending) return;
+      if (data.state === "none") data = await api(url, { method:"POST", signal });
+      if (frames.get(url) !== pending) return;
+      frames.set(url, data);
+      if (["queued","running"].includes(data.state)) setTimeout(() => {
+        if (!signal.aborted && frames.get(url) === data) requestFrame(url);
+      }, 1500);
+    } catch (error) {
+      if (signal.aborted || frames.get(url) !== pending) return;
+      frames.set(url, { state:"error", error:error.message });
+    }
+    if (selected() && frameUrl(selected()) === url) stylePreview();
+  }
+  function speakerX(data, time) {
+    if (!data?.moves?.length || data.found === false) return .5;
+    let x = data.moves[0][1];
+    for (let i = 1; i < data.moves.length; i++) {
+      const [at, target] = data.moves[i];
+      if (time < at) break;
+      const delta = target - data.moves[i-1][1];
+      const s = Math.abs(delta) < data.jump && data.ease_ms ? Math.min(1, (time-at)/data.ease_ms) : 1;
+      x += delta * s * s * (3 - 2*s);
+    }
+    return x;
+  }
   function updateClock() {
     const c = selected(), t = state.time - offset(state.selected);
     readout.textContent = clock(state.time) + " / " + clock(total());
@@ -685,12 +724,28 @@ function workspaceScreen(project, limits, previewOnly = false) {
     removeClip.disabled = !c;
     const ms = c ? Math.min(c.out_ms - c.in_ms - 1, Math.round(t * 1000)) : 0;
     split.disabled = !c || state.clips.length >= limits.max_clips || ms < 50 || c.out_ms - c.in_ms - ms < 50;
-    caption.hidden = true;
-    if (!c) return;
+    if (!c) { caption.hidden = true; return; }
+    if (c.props.fit === "follow" && loaded?.kind === "video") {
+      const x = speakerX(frames.get(frameUrl(c)), c.in_ms + ms);
+      media.style.setProperty("--speaker", x * 100 + "%");
+    }
     const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= ms && ms < l.end_ms);
-    if (line) {
-      caption.textContent = line.text;
-      caption.hidden = false;
+    if (line !== shownLine) {
+      shownLine = line;
+      spoken = null;
+      caption.hidden = !line;
+      if (line && c.props.caption_style === "Highlight") {
+        caption.replaceChildren(...line.words.flatMap(w => [el("span", { text:w.text }), " "]));
+      } else caption.textContent = line?.text || "";
+    }
+    if (line && c.props.caption_style === "Highlight") {
+      const index = line.words.findLastIndex(w => w.start_ms <= ms);
+      const word = caption.children[index];
+      if (spoken !== word) {
+        spoken?.classList.remove("now");
+        word?.classList.add("now");
+        spoken = word;
+      }
     }
     if (playing && !previewOnly) {
       const x = state.time / total() * tracks.clientWidth;
@@ -706,8 +761,25 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const picture = loaded.kind === "image" ? image : media;
     media.volume = c.props.volume / 100;
     media.muted = c.props.volume === 0;
-    picture.style.objectFit = c.props.fit;
-    picture.style.transform = "scale(" + c.props.scale / 100 + ")";
+    const follow = c.props.fit === "follow" && loaded.kind === "video" && limits.framing;
+    picture.classList.toggle("ws-follow", !!follow);
+    picture.style.objectFit = c.props.fit === "follow" ? "cover" : c.props.fit;
+    picture.style.transform = follow ? "" : "scale(" + c.props.scale / 100 + ")";
+    frameNote.hidden = !follow;
+    if (follow) {
+      const url = frameUrl(c);
+      if (!frames.has(url)) requestFrame(url);
+      const data = frames.get(url);
+      frameNote.textContent = data.state === "ready" ? (data.found === false ? "No face was found, so the middle is shown." : "") :
+        data.state === "error" ? data.error || "Framing unavailable." :
+        "Finding the speaker…" + (data.share == null ? "" : " " + Math.round(data.share * 100) + "%");
+      frameNote.hidden = !frameNote.textContent;
+      picture.style.setProperty("--aspect", loaded.width / loaded.height);
+      picture.style.setProperty("--magnify", c.props.scale / 100);
+    }
+    caption.dataset.style = c.props.caption_style || "Clean";
+    caption.dataset.place = c.props.caption_place || "Low";
+    if (previewOnly && limits.words && c.props.captions === "On") fetchLines(c);
     picture.style.filter = "brightness(" + c.props.brightness + "%) contrast(" + c.props.contrast + "%) saturate(" + c.props.saturation + "%)";
     canvas.style.backgroundColor = c.props.background;
     title.textContent = c.props.text;
@@ -770,14 +842,15 @@ function workspaceScreen(project, limits, previewOnly = false) {
     state.selected = Math.max(0, Math.min(state.selected, state.clips.length - 1));
     state.time = offset(state.selected); renderCut();
   }
-  const captionKey = c => [c.asset_id,c.in_ms,c.out_ms].join(":");
+  const captionKey = c => [c.asset_id,c.in_ms,c.out_ms,c.props.caption_style || "Clean"].join(":");
   async function fetchLines(c) {
     const key = captionKey(c);
     if (captions.has(key) || dragging) return;
     captions.set(key, []);
     try {
       const file = basePath + "/assets/" + c.asset_id;
-      const data = await api(file + "/captions?in_ms=" + c.in_ms + "&out_ms=" + c.out_ms, { signal:life.signal });
+      const style = limits.props.caption_style ? "&style=" + encodeURIComponent(c.props.caption_style || "Clean") : "";
+      const data = await api(file + "/captions?in_ms=" + c.in_ms + "&out_ms=" + c.out_ms + style, { signal:life.signal });
       if (data.state === "none") data.state = (await api(file + "/words", { method:"POST", signal:life.signal })).state;
       if (data.state === "ready") captions.set(key, data.lines);
       else {
@@ -942,8 +1015,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (key === "fit") {
       control.options[0].value = "contain";
       control.options[1].value = "cover";
+      if (limits.framing && limits.props.fit?.choices?.includes("follow") && asset(c).kind === "video")
+        control.add(new Option("Follow the speaker", "follow"));
     }
-    control.value = value;
+    control.value = value ?? limits.props[key]?.default;
     const output = el("span", { text: control.type === "range" ? value : "" });
     let saved = false;
     control.oninput = () => {
@@ -952,6 +1027,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
       saved = true;
       props[key] = key === "fade_ms" ? Math.round(+control.value * 1000) :
         control.type === "range" ? +control.value : control.value;
+      if (key === "captions") captionOptions.hidden = props.captions !== "On";
+      if (key === "fit" && props.fit === "follow" && frames.get(frameUrl(c))?.state === "error")
+        frames.delete(frameUrl(c));
       changedCut();
       if (control.type === "range") output.textContent = control.value;
       undo.disabled = false; redo.disabled = true; stylePreview(); showTracks();
@@ -1254,6 +1332,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     words();
   }
+  const captionOptions = el("div", { class:"ws-caption-options" });
   function showInspector() {
     behind = false;
     const c = selected(), item = c && asset(c);
@@ -1280,9 +1359,24 @@ function workspaceScreen(project, limits, previewOnly = false) {
     inspector.append(el("h3", { text:"Trim" }), row(number("In · s","in_ms",0,(c.out_ms-50)/1000),
       number("Out · s","out_ms",(c.in_ms+50)/1000,(item.duration_ms ?? limits.longest_still_ms)/1000)));
     if (["video","image"].includes(item.kind)) inspector.append(el("h3",{ text:"Frame" }),
-      field("Fit","fit",["Fit whole picture","Fill the frame"]),range("Zoom","scale",100,220),
+      field("Fit","fit",["Fit whole picture","Fill the frame"]),frameNote,range("Zoom","scale",100,220),
       group("Colour",range("Brightness","brightness",0,200),range("Contrast","contrast",0,200),range("Saturation","saturation",0,200)));
-    if (timed && limits.props.captions) inspector.append(field("Captions","captions",["Off","On"]));
+    if (timed && limits.props.captions) {
+      inspector.append(field("Captions","captions",["Off","On"]));
+      const keys = ["caption_style","caption_place"].filter(key => limits.props[key]?.choices);
+      captionOptions.replaceChildren();
+      captionOptions.hidden = c.props.captions !== "On";
+      for (const key of keys) captionOptions.append(field(key === "caption_style" ? "Style" : "Place", key, limits.props[key].choices));
+      if (keys.length && state.clips.length > 1) captionOptions.append(button("Use for all clips", () => {
+        remember();
+        for (const clip of state.clips) {
+          if (!["video","audio"].includes(asset(clip).kind)) continue;
+          for (const key of ["captions", ...keys]) clip.props[key] = c.props[key] ?? limits.props[key].default;
+        }
+        renderCut();
+      }));
+      if (keys.length) inspector.append(captionOptions);
+    }
     inspector.append(group("Title",field("Title","text"),range("Size","size",2,18),range("Position","y",10,90),
       row(field("Text","color",{type:"color"}),field("Canvas","background",{type:"color"})),
       group("Animation",field("Motion","motion",["None","Fade","Rise"]),range("Transition · seconds","fade_ms",.1,3,.1))));
