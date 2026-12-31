@@ -8,7 +8,7 @@ from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
 from test_projects import _clip, _clips, _import, _media, _new, _save, files  # noqa: F401
 from test_server import client  # noqa: F401
 
-from ink import projects, sequence, vault
+from ink import projects, recording, sequence, vault
 from ink.reel import find_ffmpeg
 
 
@@ -109,6 +109,26 @@ def test_an_export_is_silent_until_the_author_says_a_sound_is_theirs(client, fil
     assert owned["silenced"] == [] and _loudness(_video(client, owned, tmp_path)) > 1000
     assert client.get(f"/api/projects/{project['id']}/renders/{quiet['id']}/video").status_code == 404  # replaced
     assert len(client.get(f"/api/projects/{project['id']}/renders").json()) == 2  # one of each kind
+
+
+def test_captions_show_the_heard_words_while_they_are_said(client, files, tmp_path, monkeypatch):
+    monkeypatch.setattr(recording, "hear", lambda path, info: {"words": [["pelican", 0.5]], "quiet": []})
+    project = _new(client)
+    sound = _import(client, project, files["audio"]).json()  # over a plain dark card
+
+    saved = _save(client, project, tracks=_clips(project, _clip(sound, 0, 2000, captions="On"))).json()
+    view = _render(client, saved, "preview")
+    assert view["state"] == "done", view["error"]
+    out = _video(client, view, tmp_path)
+
+    def whitest(at):
+        """The brightest green along the strip where the caption goes."""
+        strip = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", str(at), "-i", str(out), "-frames:v", "1", "-vf",
+                                "crop=iw*0.6:ih*0.06:iw*0.2:ih*0.83,format=rgb24", "-f", "rawvideo", "-"],
+                               capture_output=True, check=True).stdout
+        return max(strip[1::3])
+
+    assert whitest(1.0) > whitest(0.2) + 60
 
 
 def test_what_cannot_be_drawn_is_refused(client, root, files, monkeypatch):

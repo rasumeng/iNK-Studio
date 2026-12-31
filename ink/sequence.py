@@ -13,14 +13,14 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from ink import clip, jobs, projects, recording, voice
+from ink import clip, jobs, projects, recording, voice, words
 
 TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
 FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
 KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "medium", 18)}  # (size, x264 preset, quality)
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 1  # part of a render's id: a new number draws everything again
+DRAWN = 2  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
@@ -127,8 +127,16 @@ def render(root, config, project_id, record, tell=lambda share: None):
     try:
         doc = projects.revision(root, project_id, record["revision"])
         sources = _sources(root, config, project_id, doc)
+        heard = {}
+        for c in _clips(doc):
+            asset = sources[c["asset_id"]][0] if c["asset_id"] else None
+            if asset and c["props"].get("captions") == "On" and asset["kind"] != "image":
+                try:
+                    heard[asset["id"]] = words.listen(root, config, project_id, asset)
+                except ValueError as e:
+                    raise projects.Conflict(f"captions could not be made: {e}") from None
         with tempfile.TemporaryDirectory(dir=folder / "renders", prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
-            made = _draw(Path(tmp), doc, sources, record, tell)
+            made = _draw(Path(tmp), doc, sources, record, tell, heard)
             jobs.replace(made, out)
     except Exception as e:
         # ffmpeg and Chromium name files on the laptop, which no answer may do; serve.log gets the whole of it.
@@ -144,7 +152,31 @@ def render(root, config, project_id, record, tell=lambda share: None):
                 pass
 
 
-def _draw(tmp, doc, sources, record, tell):
+def _captions(page, tmp, n, lines, seconds):
+    """A list ffmpeg reads as one track: each caption for as long as it shows, and a clear picture between."""
+    clear = tmp / f"clear{n}.png"
+    page.evaluate("t => drawCaption(t)", "")
+    page.screenshot(path=clear, omit_background=True)
+    shown, at = [], 0.0
+    for i, line in enumerate(lines):
+        start, end = max(at, line["start_ms"] / 1000), min(seconds, line["end_ms"] / 1000)
+        if end <= start:
+            continue
+        picture = tmp / f"caption{n}-{i}.png"
+        page.evaluate("t => drawCaption(t)", line["text"])
+        page.screenshot(path=picture, omit_background=True)
+        if start > at:
+            shown.append((clear, start - at))
+        shown.append((picture, end - start))
+        at = end
+    shown.append((clear, max(seconds - at, 0) + 1))
+    listed = tmp / f"captions{n}.txt"
+    listed.write_text("".join(f"file '{p.name}'\nduration {d:.3f}\n" for p, d in shown)
+                      + f"file '{clear.name}'\n", "utf-8")
+    return listed
+
+
+def _draw(tmp, doc, sources, record, tell, heard):
     _, preset, quality = KINDS[record["kind"]]
     width, height = record["width"], record["height"]
     clips, frames = _clips(doc), _frames(_clips(doc))
@@ -172,11 +204,15 @@ def _draw(tmp, doc, sources, record, tell):
                     url = path.resolve().as_uri() if asset["kind"] == "image" else None
                     page.evaluate("([p, url]) => drawStill(p, url)", [props, url])
                     page.screenshot(path=still)
+                spoken = None
+                if props["captions"] == "On" and asset["id"] in heard:
+                    lines = words.lines(heard[asset["id"]], c["in_ms"], c["out_ms"])
+                    spoken = lines and _captions(page, tmp, n, lines, count / FPS)
                 sound = path if asset["kind"] == "video" or (
                     asset["kind"] == "audio" and asset["id"] not in record["silenced"]) else None
                 segment = tmp / f"{n:04}.mkv"
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
-                         lambda share, done=done, count=count: tell((done + share * count) / total * 0.95))
+                         lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken)
                 segments.append(segment)
                 done += count
         finally:
@@ -220,7 +256,7 @@ def _colours(p):
     return out
 
 
-def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell):
+def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None):
     seconds, start = count / FPS, c["in_ms"] / 1000
     safe = ["-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file"]
     inputs, graph, source = [], [], None
@@ -260,6 +296,11 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
         graph.append(f"[{layer}:v]format=rgba{fade}[words]")
         graph.append(f"[base][words]overlay=0:{y}:format=rgb[named]")
         last = "named"
+    if spoken:
+        layer = add("-f", "concat", "-safe", 0, "-i", spoken)
+        graph.append(f"[{layer}:v]fps={FPS},format=rgba[spoken]")
+        graph.append(f"[{last}][spoken]overlay=0:0:format=rgb:eof_action=repeat[heard]")
+        last = "heard"
     graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]")
     samples = count * RATE // FPS
     if sound:

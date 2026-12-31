@@ -1,13 +1,20 @@
 import json
 
+import pytest
+
 from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
 from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F401
 from test_sequence import _wait
 from test_server import client  # noqa: F401
 
-from ink import helper, proposals
+from ink import helper, proposals, recording
 
 WORDS = "A made-up line.\nKept exactly.  "
+
+
+@pytest.fixture(autouse=True)
+def no_speech_model(monkeypatch):
+    monkeypatch.setattr(recording, "hear", lambda path, info: {"words": [], "quiet": []})
 
 
 def _project(client, files):
@@ -81,7 +88,7 @@ def test_a_model_proposes_but_never_writes_the_authors_words(client, files, monk
     assert any("only the author writes text" in line for line in made["activity"])
     assert made["result"]["tracks"][0]["clips"][0]["props"]["text"] == WORDS
     prompt, pictures = sent[0]
-    assert pictures == [] and "Make the words bigger" in prompt and "A made-up line." in prompt
+    assert len(pictures) == proposals.STILLS and "Make the words bigger" in prompt and "A made-up line." in prompt
     assert "someone.mp4" not in prompt and "Private made-up name" not in prompt
     assert client.get(f"/api/projects/{project['id']}").json()["revision"] == 2
 
@@ -113,6 +120,25 @@ def test_an_answer_with_no_operations_says_nothing_was_changed(client, files, mo
     after = client.get(_url(project, f"/{made['id']}")).json()
     assert after["state"] == "failed" and after["error"] == "Nothing was changed. I cannot hear it."
     assert client.post(_url(project, f"/{made['id']}/apply")).status_code == 409
+
+
+def test_the_model_gets_what_was_heard_and_still_frames(client, files, monkeypatch):
+    project, _ = _project(client, files)
+    sent = {}
+
+    def ask(who, prompt, pictures, config, model=""):
+        sent.update(prompt=prompt, pictures=pictures)
+        return json.dumps({"summary": "Captions on", "ops": [{"op": "props", "clip": shot, "props": {"captions": "On"}}]}), {}
+
+    monkeypatch.setattr(helper, "installed", lambda config=None: [{"id": "codex"}])
+    monkeypatch.setattr(helper, "ask", ask)
+    monkeypatch.setattr(recording, "hear", lambda path, info: {"words": [["pelican", 0.5]], "quiet": []})
+    shot = client.get(f"/api/projects/{project['id']}").json()["tracks"][0]["clips"][0]["id"]
+    made = client.post(_url(project), json={"base_revision": 2, "who": "codex", "request": "Add subtitles"}).json()
+    _wait(client)
+    assert client.get(_url(project, f"/{made['id']}")).json()["state"] == "ready"
+    assert '["pelican", 500]' in sent["prompt"] and "clip.mp4" not in sent["prompt"]
+    assert sent["pictures"] and all(p[:2] == b"\xff\xd8" for p in sent["pictures"])
 
 
 def test_only_a_studio_recording_sends_its_words(client, root, files):
