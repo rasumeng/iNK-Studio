@@ -58,6 +58,28 @@ def _clip(asset=None, start=0, end=1000, **props):
     return {"asset_id": asset and asset["id"], "in_ms": start, "out_ms": end, "props": props}
 
 
+def test_a_clip_saved_before_a_setting_existed_has_its_default(client, root):
+    project = _new(client)
+    saved = _save(client, project, tracks=_clips(project, _clip(None, text="A made-up line."))).json()
+    path = root / ".projects" / project["id"] / "revisions" / "000002.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    del old["tracks"][0]["clips"][0]["props"]["captions"]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert client.get(f"/api/projects/{project['id']}").json()["tracks"] == saved["tracks"]
+
+
+def test_the_timeline_gets_small_pictures_of_a_video(client, root, files):
+    project = _new(client)
+    video = _import(client, project, files["video"]).json()
+    sound = _import(client, project, files["audio"]).json()
+    url = f"/api/projects/{project['id']}/assets/{video['id']}/thumb"
+    for at in (0, 1500, 10**9):
+        r = client.get(url, params={"at_ms": at})
+        assert r.status_code == 200 and r.content[:2] == b"\xff\xd8"
+    assert len(list((root / ".projects" / project["id"] / "thumbs").iterdir())) == 2  # one for each second
+    assert client.get(url.replace(video["id"], sound["id"])).status_code == 404
+
+
 def test_save_split_reorder_and_reopen_after_a_restart(client, root, files):
     project = _new(client, name="Made-up cut", ratio="9:16")
     video = _import(client, project, files["video"]).json()

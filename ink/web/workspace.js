@@ -585,11 +585,18 @@ function workspaceScreen(project, limits, previewOnly = false) {
         const item = asset(c);
         const label = track === "Title" ? c.props.text : track === "Sound" ?
           (["audio","video"].includes(item.kind) ? c.props.volume + "%" : "") : item.name;
-        const segment = button(label || "—", () => {
+        const film = track === "Picture" && ["video","image"].includes(item.kind);
+        const segment = button(film ? "" : label || "—", () => {
           seek(offset(i)); state.mode = track === "Title" ? "Design" : track === "Sound" ? "Audio" : "Video";
           pane = "Inspect"; switchTab("tools"); showInspector();
         });
         segment.style.flex = length(c) + " 1 0px";
+        if (film) {
+          const frames = Math.max(1, Math.round(24 * length(c) / total()));
+          segment.classList.add("ws-film");
+          for (let n = 0; n < frames; n++) segment.append(el("img", { alt: "", draggable: "false", src: item.kind === "image" ?
+            item.url : item.url.replace(/media$/, "thumb?at_ms=" + Math.round(c.in_ms + (c.out_ms - c.in_ms) * (n + .5) / frames)) }));
+        }
         segment.title = track + " " + (i + 1) + " · " + (label || "Empty") + " · " + clock(length(c));
         segment.setAttribute("aria-label", segment.title);
         segment.setAttribute("aria-pressed", String(i === state.selected));

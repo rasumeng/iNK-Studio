@@ -133,6 +133,8 @@ It is outside the repo, inside the folder `INK_JOBS_DIR` and `jobs_dir` already 
 jobs, the queue, the vault and notifications never see it. There is nothing to migrate: no job or vault item is read
 differently or written to.
 
+`GET /api/projects/{id}/assets/{asset_id}/thumb?at_ms=` is a small JPEG of a video at that second, for the timeline.
+
 ## Render, preview and export (milestone 2)
 
 `capabilities` now has `render: true` and `renders: ["preview", "export"]`. The schema is still 1.

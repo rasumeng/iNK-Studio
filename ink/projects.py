@@ -90,7 +90,11 @@ def _numbers(folder):
 
 
 def _read(folder, number):
-    return json.loads((folder / "revisions" / f"{number:06}.json").read_text(encoding="utf-8"))
+    doc = json.loads((folder / "revisions" / f"{number:06}.json").read_text(encoding="utf-8"))
+    for track in doc["tracks"]:  # a revision saved before a setting existed has its default
+        for c in track["clips"]:
+            c["props"] = {**DEFAULT_PROPS, **c["props"]}
+    return doc
 
 
 def _latest(folder):
@@ -397,3 +401,28 @@ def media(root, config, project_id, asset_id):
     if not path:
         raise LookupError("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
     return path, asset["mime"]
+
+
+def thumb(root, config, project_id, asset_id, at_ms):
+    """A small JPEG of a video at this second, for the timeline. Made once, then kept in <project>/thumbs."""
+    folder = _folder(root, project_id)
+    asset = next((a for a in _assets(folder) if a["id"] == asset_id), None)
+    path = asset and asset["kind"] == "video" and _media(root, config, folder, asset)
+    if not path:
+        raise LookupError("there is no picture of that")
+    second = max(0, min(at_ms, asset["duration_ms"] - 100)) // 1000
+    out = folder / "thumbs" / f"{asset['id']}-{second}.jpg"
+    if not out.is_file():
+        picture = clip._ffmpeg("-ss", second, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
+                               "-map", "0:v:0", "-frames:v", 1, "-vf", "scale=-2:96", "-f", "image2pipe", "-c:v",
+                               "mjpeg", "-q:v", 5, "-pix_fmt", "yuvj420p", "-")
+        out.parent.mkdir(exist_ok=True)
+        jobs.replace(_temporary(out, picture), out)
+    return out
+
+
+def _temporary(out, data):
+    """The bytes in a file of their own beside out: two requests for one picture must not share it."""
+    made = out.with_name(f".tmp-{secrets.token_hex(4)}")
+    made.write_bytes(data)
+    return made
