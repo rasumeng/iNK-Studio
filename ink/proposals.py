@@ -75,10 +75,10 @@ def _content(doc):
     return copy.deepcopy({k: doc[k] for k in ("name", "ratio", "tracks")})
 
 
-def apply_ops(doc, ops, assets, from_model):
+def apply_ops(doc, ops, assets, from_model, most=MAX_OPS):
     """The content after the operations, checked like a save. ValueError names the first one that is wrong."""
-    if not isinstance(ops, list) or len(ops) > MAX_OPS:
-        raise ValueError(f"ops is a list of up to {MAX_OPS} operations")
+    if not isinstance(ops, list) or len(ops) > most:
+        raise ValueError(f"ops is a list of up to {most} operations")
     out, halves = _content(doc), {}
     clips = out["tracks"][0]["clips"]
 
@@ -206,6 +206,91 @@ def prepare(root, project_id, payload):
     return record
 
 
+def prepare_pauses(root, project_id, payload):
+    """Record that the author asked the studio to cut the pauses. pauses does it."""
+    projects._keys(payload, ("base_revision",), "a request")
+    record, doc = _start(root, project_id, _base(payload), who="studio")
+    if not doc["tracks"][0]["clips"]:
+        raise ValueError("there is nothing to edit: add a clip and save")
+    _write(root, project_id, record)
+    return record
+
+
+def _kept(c, cuts):
+    """[(in_ms, out_ms)] of a clip that stay after these cuts of its file, or None to leave it as it is."""
+    start, end = c["in_ms"] / 1000, c["out_ms"] / 1000
+    inside = [{"start": max(x["start"], start) - start, "end": min(x["end"], end) - start}
+              for x in cuts if x["start"] < end and x["end"] > start]
+    if not inside:
+        return None
+    try:
+        parts = clip.kept_parts(inside, end - start)
+    except ValueError:  # nothing of it would stay
+        return None
+    total = round((end - start) * clip.FPS)
+    out = [(c["in_ms"] + round(a * 1000 / clip.FPS),
+            c["out_ms"] if b >= total else c["in_ms"] + round(b * 1000 / clip.FPS)) for a, b in parts]
+    return None if out == [(c["in_ms"], c["out_ms"])] else out
+
+
+def _pause_ops(clips, spoken):
+    """The split, trim and remove operations. spoken is {asset id: (heard, cuts)}."""
+    ops, new, extra = [], 0, 0
+    for c in clips:
+        heard, cuts = spoken.get(c["asset_id"], (None, []))
+        if not heard or not any(c["in_ms"] <= at < c["out_ms"] for _, at in heard["words"]):
+            continue
+        parts = _kept(c, cuts)
+        if not parts:
+            continue
+        extra += len(parts) - 1
+        current, (a, b) = c["id"], parts[0]
+        for start, end in parts[1:]:
+            ops.append({"op": "split", "clip": current, "at_ms": start})
+            ops.append({"op": "trim", "clip": current, "in_ms": a, "out_ms": b})
+            new += 1
+            current, a, b = f"new{new}", start, end
+        ops.append({"op": "trim", "clip": current, "in_ms": a, "out_ms": b})
+    if len(clips) + extra > projects.MAX_CLIPS:
+        raise ValueError(f"cutting every pause would make more than {projects.MAX_CLIPS} clips")
+    return ops
+
+
+def pauses(root, config, project_id, record):
+    """Cut long pauses, ums and restarts out of every spoken video clip, as a proposal. No model is asked."""
+    record = copy.deepcopy(record)
+    try:
+        doc = projects.revision(root, project_id, record["base_revision"])
+        assets = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
+        spoken = {}
+        for a in _used(root, project_id, doc):
+            if a["kind"] != "video":
+                continue
+            record["activity"].append("Listening to a video on this laptop")
+            _write(root, project_id, record)
+            said = words.heard(root, config, project_id, a, quiet=True)
+            seconds = a["duration_ms"] / 1000
+            long = seconds > clip.LONG
+            cuts = clip.find_cuts({"words": [[w, at / 1000] for w, at in said["words"]], "quiet": said["quiet"]},
+                                  seconds, "clean" if long else "punchy", calm=long)
+            spoken[a["id"]] = (said, cuts)
+        ops = _pause_ops(doc["tracks"][0]["clips"], spoken)
+        if not ops:
+            raise ValueError("there are no long pauses, ums or restarts to cut in any spoken video clip")
+        result = apply_ops(doc, ops, assets, from_model=False, most=3 * projects.MAX_CLIPS)
+        saved = sum(c["out_ms"] - c["in_ms"] for c in doc["tracks"][0]["clips"]) - sum(
+            c["out_ms"] - c["in_ms"] for c in result["tracks"][0]["clips"])
+        record["summary"] = f"Cut pauses, ums and restarts: {saved / 1000:.1f} seconds shorter."
+        _ready(record, doc, result, ops)
+    except ValueError as e:
+        record.update(state="failed", error=f"Nothing was changed: {e}")
+    except Exception:
+        record.update(state="failed", error="Nothing was changed: the laptop could not do this: see serve.log")
+        raise
+    finally:
+        _write(root, project_id, record)
+
+
 def _used(root, project_id, doc):
     """The assets on the timeline."""
     used = {c["asset_id"] for c in doc["tracks"][0]["clips"]}
@@ -266,6 +351,8 @@ def material(root, project_id, doc, request, shown=()):
     files = []
     for a in projects._assets(projects._folder(root, project_id)):
         heard = words.cached(root, project_id, a) if a["id"] in used else None
+        if heard:
+            heard = [w for w in words.corrected(heard, words.fixes(root, project_id, a)) if w[0]]
         files.append({"asset_id": a["id"], "kind": a["kind"], "duration_ms": a["duration_ms"],
                       **({"words": heard[:MAX_WORDS]} if heard else {})})
     ranges = {**{k: [low, high] for k, (_, low, high) in projects.NUMBERS.items()},

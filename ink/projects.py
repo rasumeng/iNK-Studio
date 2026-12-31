@@ -9,7 +9,9 @@ import math
 import re
 import secrets
 import subprocess
+import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,6 +26,7 @@ MAX_CLIPS = 500
 SHORTEST = 50  # ms a clip must last
 LONGEST_STILL = 3_600_000  # ms a picture or title card may last
 MAX_IMPORT = 2_000_000_000
+STRIP = 40  # frames in the timeline's strip of a video
 NUMBERS = {  # prop: (default, lowest, highest)
     "volume": (100, 0, 100), "brightness": (100, 0, 200), "contrast": (100, 0, 200), "saturation": (100, 0, 200),
     "scale": (100, 100, 220), "size": (8, 2, 18), "y": (50, 10, 90), "fade_ms": (600, 100, 3000),
@@ -64,6 +67,7 @@ def capabilities():
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
+            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True,
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -403,21 +407,61 @@ def media(root, config, project_id, asset_id):
     return path, asset["mime"]
 
 
-def thumb(root, config, project_id, asset_id, at_ms):
-    """A small JPEG of a video at this second, for the timeline. Made once, then kept in <project>/thumbs."""
+def _video(root, config, project_id, asset_id):
+    """(project folder, asset, path) of a video there is a picture of."""
     folder = _folder(root, project_id)
     asset = next((a for a in _assets(folder) if a["id"] == asset_id), None)
     path = asset and asset["kind"] == "video" and _media(root, config, folder, asset)
     if not path:
         raise LookupError("there is no picture of that")
+    return folder, asset, path
+
+
+def _small(path, seconds):
+    """The frame at this time as a small JPEG."""
+    return clip._ffmpeg("-ss", seconds, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
+                        "-map", "0:v:0", "-frames:v", 1, "-vf", "scale=-2:96", "-f", "image2pipe", "-c:v", "mjpeg",
+                        "-q:v", 5, "-pix_fmt", "yuvj420p", "-")
+
+
+def thumb(root, config, project_id, asset_id, at_ms):
+    """A small JPEG of a video at this second, for the timeline. Made once, then kept in <project>/thumbs."""
+    folder, asset, path = _video(root, config, project_id, asset_id)
     second = max(0, min(at_ms, asset["duration_ms"] - 100)) // 1000
     out = folder / "thumbs" / f"{asset['id']}-{second}.jpg"
     if not out.is_file():
-        picture = clip._ffmpeg("-ss", second, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
-                               "-map", "0:v:0", "-frames:v", 1, "-vf", "scale=-2:96", "-f", "image2pipe", "-c:v",
-                               "mjpeg", "-q:v", 5, "-pix_fmt", "yuvj420p", "-")
+        picture = _small(path, second)
         out.parent.mkdir(exist_ok=True)
         jobs.replace(_temporary(out, picture), out)
+    return out
+
+
+def strip(root, config, project_id, asset_id):
+    """One JPEG of STRIP equal tiles in a row: tile i is the video at duration * (i + 0.5) / STRIP. Made once."""
+    folder, asset, path = _video(root, config, project_id, asset_id)
+    out = folder / "thumbs" / f"{asset['id']}-strip.jpg"
+    if out.is_file():
+        return out
+
+    def frame(i):
+        try:
+            return _small(path, asset["duration_ms"] * (2 * i + 1) / (2 * STRIP) / 1000)
+        except RuntimeError:
+            return b""
+
+    with ThreadPoolExecutor(4) as pool:
+        frames = list(pool.map(frame, range(STRIP)))
+    previous = next((f for f in frames if f), None)
+    if not previous:
+        raise LookupError("there is no picture of that")
+    out.parent.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
+        for i, data in enumerate(frames):  # one that fails, near the end, repeats the one before
+            previous = data or previous
+            (Path(tmp) / f"{i:02}.jpg").write_bytes(previous)
+        made = Path(tmp) / "strip.jpg"
+        clip._ffmpeg("-i", Path(tmp) / "%02d.jpg", "-vf", f"tile={STRIP}x1", "-frames:v", 1, "-q:v", 5, made)
+        jobs.replace(made, out)
     return out
 
 

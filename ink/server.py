@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice
+from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -124,8 +124,9 @@ class Worker:
         self.batch_of = {}  # slug -> name
         self.queue = queue.Queue()
         self.progress = {}  # slug -> {"state", "stage", "label", "error", "updated"}
+        self.stops = {}  # task name -> set to cancel it
         self.version = 0
-        self.changed = threading.Condition()
+        self.changed = threading.Condition()  # its lock can be taken again by the same thread
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
 
@@ -183,20 +184,37 @@ class Worker:
             if self.progress.get(name, {}).get("state") in ("queued", "running"):
                 return
             self._set(name, state="queued", error=None, share=None)
-        self.queue.put((name, run))
+            stop = self.stops[name] = threading.Event()
+        self.queue.put((name, run, stop))
 
-    def _do(self, name, run):
+    def cancel(self, name):
+        """A waiting task is not run; a running one stops the next time it says how far it is."""
+        with self.changed:
+            if name in self.stops:
+                self.stops.pop(name).set()
+            self.forget(name)
+
+    def _do(self, name, run, stop):
+        def update(**fields):
+            with self.changed:  # a cancelled task says nothing: its name may be queued again
+                if not stop.is_set():
+                    self._set(name, **fields)
+
         def tell(share):
+            if stop.is_set():
+                raise sequence.Cancelled()
             share = round(share, 2)
-            if self.progress[name].get("share") != share:
-                self._set(name, share=share)
+            if self.progress.get(name, {}).get("share") != share:
+                update(share=share)
 
+        if stop.is_set():
+            return
         try:
-            self._set(name, state="running")
+            update(state="running")
             run(tell)
-            self._set(name, state="done")
+            update(state="done")
         except Exception as e:
-            self._set(name, state="error", error=str(e))
+            update(state="error", error=str(e))
 
     def touch(self):
         """Something else changed (a saved project): tell the open pages."""
@@ -1311,6 +1329,56 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def project_thumb(project_id: str, asset_id: str, at_ms: int = 0):
         found = _project(projects.thumb, root, config, project_id, asset_id, at_ms)
         return FileResponse(found, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/strip")
+    def project_strip(project_id: str, asset_id: str):
+        found = _project(projects.strip, root, config, project_id, asset_id)
+        return FileResponse(found, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+    def _words_of(project_id, asset_id):
+        asset = _project(words.asset, root, project_id, asset_id)
+        return asset, f"words:{project_id}:{asset_id}"
+
+    def _words_view(project_id, asset, name):
+        return words.view(root, project_id, asset, dict(worker.progress.get(name, {})))
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/words")
+    def project_words(project_id: str, asset_id: str):
+        return _words_view(project_id, *_words_of(project_id, asset_id))
+
+    @app.post("/api/projects/{project_id}/assets/{asset_id}/words")
+    def project_listen(project_id: str, asset_id: str):
+        asset, name = _words_of(project_id, asset_id)
+        if words.cached(root, project_id, asset) is None:
+            worker.task(name, lambda tell: words.start(root, config, project_id, asset))
+        return _words_view(project_id, asset, name)
+
+    @app.put("/api/projects/{project_id}/assets/{asset_id}/words")
+    def project_fix_word(project_id: str, asset_id: str, payload: dict = Body(...)):
+        asset, name = _words_of(project_id, asset_id)
+        out = _project(words.fix, root, project_id, asset, payload, changed=True)
+        return out if isinstance(out, Response) else _words_view(project_id, asset, name)
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/captions")
+    def project_captions(project_id: str, asset_id: str, in_ms: int, out_ms: int):
+        asset, name = _words_of(project_id, asset_id)
+        return _project(words.stretch, root, project_id, asset, dict(worker.progress.get(name, {})), in_ms, out_ms)
+
+    @app.post("/api/projects/{project_id}/tools/pauses")
+    def project_pauses(project_id: str, payload: dict = Body(...)):
+        record = _project(proposals.prepare_pauses, root, project_id, payload, changed=True)
+        if isinstance(record, Response):
+            return record
+        worker.task(f"proposal:{project_id}:{record['id']}",
+                    lambda tell: proposals.pauses(root, config, project_id, record))
+        return _proposal_view(project_id, record)
+
+    @app.delete("/api/projects/{project_id}/renders/{render_id}")
+    def project_render_remove(project_id: str, render_id: str):
+        _project(sequence.read, root, project_id, render_id)  # only a render there is can be cancelled
+        worker.cancel(f"render:{project_id}:{render_id}")
+        out = _project(sequence.remove, root, project_id, render_id, changed=True)
+        return out if isinstance(out, Response) else Response(status_code=204)
 
     def _render_view(project_id, record):
         progress = dict(worker.progress.get(f"render:{project_id}:{record['id']}", {}))
