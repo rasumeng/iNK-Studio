@@ -132,13 +132,15 @@ def view(root, project_id, asset, progress):
                       for i, ((text, at), (was, _)) in enumerate(zip(shown, words))]}
 
 
-def stretch(root, project_id, asset, progress, in_ms, out_ms):
+def stretch(root, project_id, asset, progress, in_ms, out_ms, style="Clean"):
     """The caption lines an export draws for this stretch of the file."""
     if not 0 <= in_ms < out_ms <= asset["duration_ms"]:
         raise ValueError("in_ms and out_ms are times in the file, in order")
+    if style not in projects.CHOICES["caption_style"]:
+        raise ValueError(f"style must be one of: {', '.join(projects.CHOICES['caption_style'])}")
     state = view(root, project_id, asset, progress)["state"]
     words = cached(root, project_id, asset) or []
-    return {"state": state, "lines": lines(corrected(words, fixes(root, project_id, asset)), in_ms, out_ms)}
+    return {"state": state, "lines": lines(corrected(words, fixes(root, project_id, asset)), in_ms, out_ms, style)}
 
 
 def find_moments(root, config, project_id, asset, tell):
@@ -181,9 +183,35 @@ def start(root, config, project_id, asset, work=listen):
         raise ValueError("the laptop could not hear this: see serve.log") from None
 
 
-def lines(words, in_ms, out_ms):
-    """Caption lines for one stretch of a file: [{"text", "start_ms", "end_ms"}], counted from the stretch's start."""
+def lines(words, in_ms, out_ms, style="Clean"):
+    """Caption lines for one stretch of a file, counted from its start:
+    [{"text", "start_ms", "end_ms", "words": [{"text", "start_ms"}]}]."""
     part = (round(in_ms * clip.FPS / 1000), round(out_ms * clip.FPS / 1000))
     made = clip.captions([[w, at / 1000] for w, at in words], [part], "clean")
+    if style != "Clean":
+        made = _shorter(made, {"Punchy": 3, "Highlight": 5}[style], (part[1] - part[0]) / clip.FPS)
     return [{"text": " ".join(line["words"]), "start_ms": round(line["times"][0] * 1000),
-             "end_ms": round(line["end"] * 1000)} for line in made]
+             "end_ms": round(line["end"] * 1000),
+             "words": [{"text": w, "start_ms": round(at * 1000)} for w, at in zip(line["words"], line["times"])]}
+            for line in made]
+
+
+def _shorter(made, most, seconds):
+    """clip.captions' lines split again with fewer words: its phrases are joined, then divided evenly as it does."""
+    phrases = []
+    for line in made:
+        said = list(zip(line["words"], line["times"]))
+        if phrases and phrases[-1][-1][0][-1:] not in ".!?" and said[0][1] - phrases[-1][-1][1] <= 1.2:
+            phrases[-1] += said
+        else:
+            phrases.append(said)
+    out = []
+    for phrase in phrases:
+        count = -(-len(phrase) // most)
+        edges = [round(len(phrase) * k / count) for k in range(count + 1)]
+        out += [{"words": [w for w, _ in phrase[a:b]], "times": [at for _, at in phrase[a:b]]}
+                for a, b in zip(edges, edges[1:])]
+    for line, after in zip(out, [*out[1:], None]):
+        end = min(line["times"][-1] + 1.2, seconds)
+        line["end"] = round(min(end, after["times"][0]) if after else end, 3)
+    return out

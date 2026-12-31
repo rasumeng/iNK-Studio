@@ -58,7 +58,9 @@ Round the source time itself, never a sum of lengths, and give both halves of a 
 
 As in `workspace.js`: `volume` 0–100, `brightness`, `contrast`, `saturation` 0–200 (percent), `scale` 100–220
 (percent), `size` 2–18 (percent of canvas width, `cqw`), `y` 10–90 (title centre, percent of canvas height),
-`fade_ms` 100–3000 (the UI's `fade` seconds × 1000), `fit` `contain`/`cover`, `motion` `None`/`Fade`/`Rise`,
+`fade_ms` 100–3000 (the UI's `fade` seconds × 1000), `fit` `contain`/`cover`/`follow` (fill
+the frame and keep the speaker in view; video only, else as `cover`), `caption_style` `Clean`/`Punchy`/`Highlight`,
+`caption_place` `Low`/`High`, `motion` `None`/`Fade`/`Rise`,
 `captions` `Off`/`On` (subtitles from the words heard in the clip's file; drawn by Preview and Export),
 colours `#rrggbb`. `text` and `name` are stored exactly as sent. A textarea already turns `\r\n` into `\n`.
 
@@ -236,7 +238,7 @@ second halves made by earlier splits. Each result is checked like a save.
 | `GET /assets/{aid}/words` | | `{state, error, words}` |
 | `POST /assets/{aid}/words` | | starts listening; the same object |
 | `PUT /assets/{aid}/words` | `{i, text}` | the same object. `text: null` undoes the correction |
-| `GET /assets/{aid}/captions?in_ms=0&out_ms=5000` | | `{state, lines: [{text, start_ms, end_ms}]}`, counted from `in_ms` |
+| `GET /assets/{aid}/captions?in_ms=0&out_ms=5000&style=Clean` | | `{state, lines: [{text, start_ms, end_ms, words: [{text, start_ms}]}]}`, counted from `in_ms` |
 | `POST /tools/pauses` | `{base_revision}` | a proposal, `who: "studio"` |
 | `DELETE /renders/{renderId}` | | 204: cancels a queued or running render, or removes a finished one |
 
@@ -248,6 +250,26 @@ second halves made by earlier splits. Each result is checked like a save.
 - Pause cutting uses what was heard. It cuts long pauses, "um"s and restarts inside each spoken video clip (gentler for a
   file over 2 minutes) with `split`, `trim` and `remove` operations, never text. It is `working` while the words are
   heard, then `ready`, or `failed` with an `error` that starts "Nothing was changed:".
+
+## Caption styles and following the speaker
+
+`capabilities` has `framing: true`. `ink/templates/sequence.html` is the reference for how captions look. `Clean` is up
+to 8 words a line; `Punchy` up to 3, larger and shown in capitals by CSS; `Highlight` up to 5, with the word being said
+marked from its `start_ms` to the next word's (the last until the line ends). `High` puts them at top 16% on 4:5 and
+9:16, top 8% otherwise.
+
+| Call | Body | Answer |
+| --- | --- | --- |
+| `GET /assets/{aid}/framing?ratio=9:16` | | `{state, share, error, found, ease_ms, jump, moves}` |
+| `POST /assets/{aid}/framing?ratio=9:16` | | looks for the speaker on the laptop; the same object |
+
+- `moves` are `[ms in the file, x]`, empty unless `ready`: the middle of the view as a share of the picture's width,
+  from that time on. `found` is false when no face was seen; `moves` is then the middle.
+- The view at file time t is `x0 + sum((x_i - x_(i-1)) * step_i(t))`. When `|x_i - x_(i-1)| < jump`, `step_i` is
+  `s*s*(3-2s)` with `s = clamp((t - t_i) / ease_ms, 0, 1)`; otherwise 1 from `t_i`, else 0. The picture covers the
+  canvas (times zoom); with W its width and w the canvas's, its left edge is `max(0, min(W - w, W*x - w/2))`.
+- A render with `follow` looks first when that was not done; if it cannot, or sees no face, it draws the middle.
+- Kept in `<project>/words/<asset id>.framing.json`.
 
 ## Moments and extract
 
@@ -264,7 +286,7 @@ second halves made by earlier splits. Each result is checked like a save.
   "tells a story", or `""`. `text` is the words said in it, with the author's corrections. A file under 2 minutes, or
   with little speech, is `ready` with `[]`.
 - The model in `config.json` picks them; with none, longer pauses do. Kept in `<project>/words/<asset id>.moments.json`.
-- Extract makes a project with one clip of that stretch, captions `On`, fit `cover`; `ratio` and `name` as in a new
+- Extract makes a project with one clip of that stretch, captions `On`, fit `follow` for a video wider than the ratio, else `cover`; `ratio` and `name` as in a new
   project. The asset keeps its id and what was heard. An imported file is hard-linked (copied if that fails). The
   project it came from is not changed. 400 bad value, 404 no such project, 409 missing media.
 

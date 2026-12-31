@@ -13,17 +13,29 @@
   #caption { position: absolute; left: 8%; right: 8%; bottom: 10%; text-align: center; color: #fff;
     font: 600 5.2vmin/1.25 system-ui, "Segoe UI", sans-serif; text-shadow: 0 0 .3em #000, 0 .06em .12em #000; }
   @media (orientation: portrait) { #caption { bottom: 26%; } }
+  #caption.Punchy { font-size: 9.1vmin; font-weight: 800; text-transform: uppercase; }
+  #caption.Highlight { font-size: 6.76vmin; font-weight: 800; }
+  #caption .now { color: #131315; background: #FFD84D; border-radius: .18em; padding: 0 .14em; text-shadow: none; }
+  #caption.High { bottom: auto; top: 8%; }
+  @media (max-aspect-ratio: 4/5) { #caption.High { top: 16%; } }
 </style>
 <div id="canvas"><img id="picture" alt=""><div id="title"></div><div id="caption" hidden></div></div>
 <script>
   const canvas = document.getElementById("canvas"), picture = document.getElementById("picture"),
     title = document.getElementById("title"), caption = document.getElementById("caption");
 
-  function drawCaption(text) {
+  function drawCaption(words, style, place, now) {
     title.hidden = picture.hidden = true;
     canvas.style.backgroundColor = "";
     caption.hidden = false;
-    caption.textContent = text;
+    caption.className = [style, place].join(" ");
+    if (style !== "Highlight") return void (caption.textContent = words.join(" "));
+    caption.replaceChildren(...words.flatMap((word, i) => {
+      const span = document.createElement("span");
+      span.textContent = word;
+      if (i === now) span.className = "now";
+      return i ? [" ", span] : [span];
+    }));
   }
 
   async function drawStill(p, url) {
@@ -33,7 +45,7 @@
     if (!url) return;
     picture.src = url;
     await picture.decode();
-    picture.style.objectFit = p.fit;
+    picture.style.objectFit = p.fit === "follow" ? "cover" : p.fit;  // only a video is followed
     picture.style.transform = "scale(" + p.scale / 100 + ")";
     picture.style.filter = "brightness(" + p.brightness + "%) contrast(" + p.contrast + "%) saturate(" + p.saturation + "%)";
   }

@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
+from ink import buffer, clip, editor, frame, framing, helper, jobs, live, llm, moments, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -1396,10 +1396,31 @@ def create_app(config=None, run=None, token=None, pairing=None):
         out = _project(words.fix, root, project_id, asset, payload, changed=True)
         return out if isinstance(out, Response) else _words_view(project_id, asset, name)
 
+    def _framing_view(project_id, asset, ratio, progress=None):
+        name = f"framing:{project_id}:{asset['id']}"
+        return _project(framing.view, root, project_id, asset,
+                        progress or dict(worker.progress.get(name, {})), ratio)
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/framing")
+    def project_framing(project_id: str, asset_id: str, ratio: str = "9:16"):
+        return _framing_view(project_id, _words_of(project_id, asset_id)[0], ratio)
+
+    @app.post("/api/projects/{project_id}/assets/{asset_id}/framing")
+    def project_find_speaker(project_id: str, asset_id: str, ratio: str = "9:16"):
+        asset = _words_of(project_id, asset_id)[0]
+        before = _framing_view(project_id, asset, ratio)  # refuses a sound or a ratio there is not
+        if isinstance(before, Response) or before["state"] == "ready":
+            return before
+        if not frame.installed():
+            return _framing_view(project_id, asset, ratio, {"state": "error", "error": framing.MISSING})
+        worker.task(f"framing:{project_id}:{asset_id}",
+                    lambda tell: framing.start(root, config, project_id, asset, tell))
+        return _framing_view(project_id, asset, ratio)
+
     @app.get("/api/projects/{project_id}/assets/{asset_id}/captions")
-    def project_captions(project_id: str, asset_id: str, in_ms: int, out_ms: int):
+    def project_captions(project_id: str, asset_id: str, in_ms: int, out_ms: int, style: str = "Clean"):
         asset, name = _words_of(project_id, asset_id)
-        return _project(words.stretch, root, project_id, asset, dict(worker.progress.get(name, {})), in_ms, out_ms)
+        return _project(words.stretch, root, project_id, asset, dict(worker.progress.get(name, {})), in_ms, out_ms, style)
 
     def _moments_view(project_id, asset):
         name = f"moments:{project_id}:{asset['id']}"
