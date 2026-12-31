@@ -332,3 +332,16 @@ def test_preview_and_arrange(client, monkeypatch):
     assert job["look"] == {"0": {"text": {"y": 30}}} and job["state"] == "ready"
     page = client.get("/template/slide.html")
     assert "function drawSlide" in page.text and "function setSlide" in page.text
+
+
+def test_a_job_is_worked_out_again_only_when_something_changed(client, monkeypatch):
+    finished(client, text="One line.\nTwo lines.\n", title="Quiet")
+    assert client.get("/api/jobs").json()[0]["account"] == ""
+    real, looked = server.jobs._stale, []
+    monkeypatch.setattr(server.jobs, "_stale", lambda *a: looked.append(1) or real(*a))
+    first = client.get("/api/jobs").json()
+    assert client.get("/api/jobs").json() == first and not looked  # kept
+    add(client, "Page one")  # outside the job folder
+    client.get("/api/jobs")
+    (server.jobs.jobs_dir(cfg()) / "quiet" / "caption.txt").write_text("Changed by hand", encoding="utf-8")
+    assert client.get("/api/jobs").json()[0]["caption"] == "Changed by hand" and len(looked) == 2

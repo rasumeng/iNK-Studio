@@ -18,6 +18,7 @@ from ink import clip, jobs, recording
 
 FILE = ".live.json"  # in the jobs folder: when the recording began and its marks, so a restart loses none
 WAIT = 4  # seconds for an answer from OBS
+CONNECT = 0.3  # it is on this laptop; Windows takes 2 seconds to say that nothing listens
 WAITS = (0, 1, 2, 4, 8)  # seconds before each look at a recording that was just stopped
 AGAIN = 2  # seconds; a second press within these is the same one
 HELP = {
@@ -61,8 +62,9 @@ def ask(request):
         raise Problem("missing") from None
     port, password = _settings()
     try:
-        line = websocket.create_connection(f"ws://127.0.0.1:{port}", timeout=WAIT, suppress_origin=True,
+        line = websocket.create_connection(f"ws://127.0.0.1:{port}", timeout=CONNECT, suppress_origin=True,
                                            http_no_proxy=["127.0.0.1"])
+        line.settimeout(WAIT)
     except (OSError, websocket.WebSocketException):
         raise Problem("off") from None
     try:
