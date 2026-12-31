@@ -41,7 +41,7 @@ async function openWorkspace(id) {
       if (file) {
         status.textContent = "Importing…";
         const item = await api(PROJECTS + "/" + doc.id + "/assets?name=" + enc(file.name), { method:"POST", body:file });
-        doc.tracks[0].clips.push({ asset_id:item.id, in_ms:0, out_ms:item.duration_ms ?? 5000, props:{} });
+        doc.tracks.find(t => t.kind === "sequence").clips.push({ asset_id:item.id, in_ms:0, out_ms:item.duration_ms ?? 5000, props:{} });
         await api(PROJECTS + "/" + doc.id, { method:"PUT", json:{ base_revision:doc.revision, name:doc.name,
           ratio:nearestRatio(item, limits, doc.ratio), tracks:doc.tracks } });
       }
@@ -106,9 +106,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const state = { project_id: project.id };
   const basePath = PROJECTS + "/" + state.project_id;
   function readProject(doc) {
-    const track = doc.tracks[0];
+    const track = doc.tracks.find(t => t.kind === "sequence");
     Object.assign(state, { revision: doc.revision, track_id: track.id, name: doc.name, ratio: doc.ratio,
-      layers:doc.tracks[1] ?? null, layerId:null, assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
+      music:doc.tracks.find(t => t.kind === "music") ?? null, musicSelected:false,
+      layers:doc.tracks.find(t => t.kind === "layers") ?? null, layerId:null, assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
   }
   readProject(project);
 
@@ -195,7 +196,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     showTracks();
     scroll.scrollLeft = tracks.clientWidth * state.time / (total() || 1) - scroll.clientWidth / 2;
   }
-  const removeClip = button("Remove", () => activeLayer() ? removeLayer(activeLayer()) : selected() && reorder(state.selected, null));
+  const removeClip = button("Remove", () => state.musicSelected ? removeMusic() : activeLayer() ? removeLayer(activeLayer()) : selected() && reorder(state.selected, null));
   const zoomOut = button("−", () => magnify(zoom / 2));
   const zoomIn = button("+", () => magnify(zoom * 2));
   const fit = button("Fit", () => magnify(1));
@@ -256,9 +257,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
     choices.replaceChildren();
     results.querySelector("video")?.pause();
   };
-  function review({ revision, clips, assets }) {
+  function review({ revision, clips, assets, music, tracks }) {
     openOutput("Export · v" + revision);
     const used = new Set(clips.map(c => c.asset_id));
+    const songId = (tracks?.find(t => t.kind === "music") ?? music)?.clips[0]?.asset_id;
+    if (limits.music && songId) used.add(songId);
     const sounds = assets.filter(a => a.kind === "audio" && used.has(a.id));
     const warning = hint("");
     const checks = sounds.map(sound => {
@@ -307,7 +310,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
 
     try {
       const doc = await api(basePath + "/revisions/" + r.revision, { signal: life.signal });
-      if (dialog.open) review({ ...doc, assets:state.assets, clips: doc.tracks[0].clips });
+      if (dialog.open) review({ ...doc, assets:state.assets, clips: doc.tracks.find(t => t.kind === "sequence").clips });
     } catch (error) { errors.textContent = error.message; }
   }
   function display(records, full = true) {
@@ -378,6 +381,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function content() {
     const tracks = [{ id: state.track_id, kind: "sequence", clips: state.clips }];
     if (state.layers) tracks.push(state.layers);
+    if (state.music) tracks.push(state.music);
     return { name: state.name, ratio: state.ratio, tracks };
   }
   let baseline = JSON.stringify(content());
@@ -510,7 +514,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   };
   function snapshot() {
     const { name, clips, selected, time, ratio } = state;
-    return { name, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
+    return { name, music:structuredClone(state.music), musicSelected:state.musicSelected, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
   }
   function remember() {
     pause(); state.undo.push(snapshot());
@@ -580,7 +584,30 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     return best;
   }
+  function song() {
+    return limits.music && state.music?.clips[0];
+  }
+  function songLength() {
+    return Math.min(total(), (asset(song()).duration_ms - song().in_ms) / 1000);
+  }
+  function selectMusic() {
+    state.layerId = null;
+    state.musicSelected = true;
+    pane = "Clip";
+    switchTab("tools");
+    showInspector();
+    showTracks();
+    tracks.querySelector(".ws-song")?.focus({ preventScroll:true });
+  }
+  function removeMusic() {
+    remember();
+    state.music = null;
+    state.musicSelected = false;
+    renderCut();
+    tracks.focus();
+  }
   function selectLayer(l) {
+    state.musicSelected = false;
     state.layerId = l.id;
     pane = "Clip";
     switchTab("tools");
@@ -608,6 +635,19 @@ function workspaceScreen(project, limits, previewOnly = false) {
         else if (!add.disabled) appendClip(item);
       });
       choose.title = choose.textContent;
+      if (limits.music && item.kind === "audio") {
+        const music = button("Music", () => {
+          remember();
+          state.music ??= { id:"t_" + crypto.randomUUID().replaceAll("-", ""), kind:"music", clips:[] };
+          state.music.clips = [{ id:newClipId(), asset_id:item.id, in_ms:0, volume:limits.music.volume.default }];
+          renderCut();
+          selectMusic();
+        });
+        music.title = "Play under the whole video";
+        music.setAttribute("aria-label", "Music: " + item.name);
+        music.disabled = add.disabled || item.duration_ms < 1000;
+        return row(choose, add, music);
+      }
       if (!limits.places || !["video","image"].includes(item.kind)) return row(choose, add);
       const put = button("Over", () => {
         remember();
@@ -671,6 +711,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     else showInspector();
   }
   function pause() {
+    soundtrack?.pause();
     for (const node of players.values()) node.pause?.();
     clearSpare();
     playing = false; cancelAnimationFrame(raf); media.pause(); play.textContent = "Play";
@@ -825,13 +866,47 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (!playing || node.hidden) node.pause();
     }
   }
+  let soundtrack;
+  function syncMusic() {
+    const clip = song();
+    if (!clip || asset(clip).status === "missing") {
+      if (soundtrack) release(soundtrack);
+      soundtrack = null;
+      return;
+    }
+    soundtrack ??= new Audio();
+    if (soundtrack.dataset.id !== clip.asset_id) {
+      soundtrack.dataset.id = clip.asset_id;
+      soundtrack.src = asset(clip).url;
+    }
+    const remaining = songLength() - state.time;
+    if (remaining <= 0) { soundtrack.pause(); return; }
+    const target = state.time + clip.in_ms / 1000;
+    if (Math.abs(soundtrack.currentTime - target) > (playing ? .2 : .001)) soundtrack.currentTime = target;
+    soundtrack.volume = clip.volume / 100 * Math.min(1, remaining * 1000 / limits.music.fade_ms);
+    if (playing && soundtrack.paused && !soundtrack.error) soundtrack.play().catch(error => {
+      if (error.name !== "AbortError") notice.textContent = "Could not play the music.";
+    });
+    if (!playing) soundtrack.pause();
+  }
+  function topAt(time) {
+    return limits.split && schedule.some(({start,l}) => l.place === "Top" && start <= time && time < start + length(l));
+  }
   function updateClock() {
+    if (limits.music) syncMusic();
+    if (limits.split) {
+      const shift = topAt(state.time) ? limits.split * 100 + "cqh" : "0px";
+      if (canvas.dataset.shift !== shift) {
+        canvas.dataset.shift = shift;
+        canvas.style.setProperty("--split", shift);
+      }
+    }
     if (schedule.length || players.size) syncLayers(state.time);
     const c = selected(), t = state.time - offset(state.selected);
     readout.textContent = clock(state.time) + " / " + clock(total());
     if (previewOnly) ruler.value = state.time;
     tracks.style.setProperty("--head-number", total() ? state.time / total() : 0);
-    removeClip.disabled = !c;
+    removeClip.disabled = !c && !state.musicSelected;
     const ms = c ? Math.min(c.out_ms - c.in_ms - 1, Math.round(t * 1000)) : 0;
     split.disabled = !c || state.clips.length >= limits.max_clips || ms < 50 || c.out_ms - c.in_ms - ms < 50;
     if (!c) { caption.hidden = true; return; }
@@ -840,6 +915,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       media.style.setProperty("--speaker", x * 100 + "%");
     }
     const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= ms && ms < l.end_ms);
+    const seam = !!(line && topAt(state.time));
+    if (caption.classList.contains("ws-seam") !== seam) caption.classList.toggle("ws-seam", seam);
     if (line !== shownLine) {
       shownLine = line;
       spoken = null;
@@ -1031,6 +1108,17 @@ function workspaceScreen(project, limits, previewOnly = false) {
       overlays.append(block);
     }
     if (layers().length) lane.before(overlays);
+    if (song()) {
+      const name = asset(song()).name;
+      const bar = button(name, selectMusic, "ws-song");
+      bar.dataset.music = song().id;
+      bar.title = name;
+      bar.setAttribute("aria-label", "Music: " + name);
+      bar.setAttribute("aria-pressed", String(state.musicSelected));
+      bar.style.width = (total() ? songLength() / total() * 100 : 100) + "%";
+      lane.after(bar);
+      if (focused?.music) bar.focus({ preventScroll:true });
+    }
     if (!selected()) return;
     const seconds = total();
     const pixels = (scroll.clientWidth || 390) * zoom;
@@ -1045,12 +1133,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
     for (const [index,c] of state.clips.entries()) {
       const item = asset(c);
       const width = length(c) / seconds * 100 + "%";
-      const segment = button("", e => { if (!e.detail) { state.layerId = null; seek(offset(index)); showInspector(); showTracks(); } }, "ws-segment");
+      const segment = button("", e => { if (!e.detail) { state.musicSelected = false; state.layerId = null; seek(offset(index)); showInspector(); showTracks(); } }, "ws-segment");
       segment.dataset.index = index;
       segment.style.width = width;
       segment.title = item.name + " · " + clock(length(c));
       segment.setAttribute("aria-label", segment.title);
-      segment.setAttribute("aria-pressed", String(!activeLayer() && index === state.selected));
+      segment.setAttribute("aria-pressed", String(!state.musicSelected && !activeLayer() && index === state.selected));
       const frames = limits.strip?.frames;
       if (item.kind === "video" && frames && item.status !== "missing") {
         const film = el("span", { class:"ws-film" });
@@ -1063,7 +1151,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       } else if (item.kind === "image") segment.style.backgroundImage = 'url("' + item.url + '")';
       const marks = (c.props.text ? "T · " : "") + (c.props.volume === 0 ? "Muted · " : "");
       if (pixels * length(c) / seconds > 60) segment.append(el("span", { class:"ws-label", text:marks + item.name }));
-      if (index === state.selected && !activeLayer()) handles(segment);
+      if (index === state.selected && !state.musicSelected && !activeLayer()) handles(segment);
       lane.append(segment);
       const on = limits.words && c.props.captions === "On";
       const slot = el("span", { "data-caption":captionKey(c) });
@@ -1081,7 +1169,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     updateClock();
   }
   tracks.onpointerdown = event => {
-    if (event.button || !selected() || !event.isPrimary) return;
+    if (event.target.closest(".ws-song") || event.button || !selected() || !event.isPrimary) return;
     const segment = event.target.closest("[data-index]");
     const index = segment ? +segment.dataset.index : -1;
     const edge = event.target.dataset.edge;
@@ -1103,6 +1191,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
           dragging = editing = true;
           clearTimeout(debounce);
           remember();
+          state.musicSelected = false;
           state.layerId = layer.id;
         }
         const delta = Math.round(dx * scale * 1000);
@@ -1124,7 +1213,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       };
       return;
     }
-    if (activeLayer()) { state.layerId = null; showInspector(); showTracks(); }
+    if (activeLayer() || state.musicSelected) { state.musicSelected = false; state.layerId = null; showInspector(); showTracks(); }
     const original = clip?.[edge];
     let moved = false, target = index;
     pause();
@@ -1511,6 +1600,24 @@ function workspaceScreen(project, limits, previewOnly = false) {
     for (const b of paneBar.children) b.setAttribute("aria-pressed", String(pane === b.textContent));
     inspector.replaceChildren();
     const layer = activeLayer();
+    if (state.musicSelected && song() && pane === "Clip") {
+      const clip = song(), sound = asset(clip);
+      function control(label, key, min, max, factor) {
+        const input = el("input", { type:"number", min, max, step:1/factor, value:clip[key]/factor });
+        input.onchange = () => {
+          if (!input.value || !input.checkValidity()) { input.value = clip[key]/factor; return; }
+          remember();
+          clip[key] = Math.round(input.value * factor);
+          renderCut();
+        };
+        inspector.append(el("label", {}, label, input));
+      }
+      inspector.append(el("h3", { text:sound.name }));
+      control("Volume", "volume", limits.music.volume.min, limits.music.volume.max, 1);
+      control("Starts at (seconds)", "in_ms", 0, (sound.duration_ms-1000)/1000, 1000);
+      inspector.append(button("Remove", removeMusic), hint("Songs stay out of the exported video unless you mark them there."));
+      return;
+    }
     if (layer && pane === "Clip") {
       const place = el("select", { "aria-label":"Place" });
       for (const value of Object.keys(limits.places))
@@ -1609,6 +1716,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (command && key === "z") (e.shiftKey ? redo : undo).click();
     else if (command && key === "y") redo.click();
     else if (command) return;
+    else if (state.musicSelected && ["delete","backspace"].includes(key)) removeMusic();
     else if (activeLayer() && ["delete","backspace"].includes(key)) removeLayer(activeLayer());
     else if (activeLayer() && ["arrowleft","arrowright"].includes(key)) {
       const l = activeLayer(), start = layerStart(state.clips, l);
@@ -1630,6 +1738,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     clearTimeout(timer);
     clearTimeout(debounce);
     pause();
+    if (soundtrack) release(soundtrack);
     schedule = []; syncLayers(0);
     life.abort();
     for (const strip of strips.values()) strip.then(url => { if (url) URL.revokeObjectURL(url); });
