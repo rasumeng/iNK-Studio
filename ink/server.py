@@ -8,6 +8,7 @@ A pairing link carries a short code, not the token: each code works once and exp
 
 import hashlib
 import json
+import os
 import queue
 import secrets
 import sys
@@ -263,8 +264,44 @@ def _rev(folder, names):
     return hashlib.sha256("|".join(stamps).encode()).hexdigest()[:16] if stamps else ""
 
 
-def job_view(job, config, worker):
+_views = {}  # (folder, listing) -> (what it was made from, view)
+
+
+def _stamps(folder):
+    """Every file in a folder with its time and size, without reading any."""
+    found = []
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.is_dir():
+                    found += _stamps(entry.path)
+                else:
+                    about = entry.stat()
+                    found.append((entry.path, about.st_mtime_ns, about.st_size))
+    except OSError:
+        pass  # deleted meanwhile
+    return sorted(found)
+
+
+def job_view(job, config, worker, listing=False):
+    """What the page shows of a job. Kept until something it was made from changes: working it out for a
+    recording takes long enough to make every tab slow. listing leaves out the words of an edited video."""
     job = Path(job)
+    try:
+        data = jobs.read_job(job)
+        outside = [job.parent / profile.FILE, jobs._signature_image(config),
+                   job.parent / data["from"] / "job.json" if data.get("from") else None]
+    except (OSError, ValueError):
+        return _view(job, config, worker, listing)
+    made_from = (_stamps(job), [p and p.is_file() and (p.stat().st_mtime_ns, p.stat().st_size) for p in outside],
+                 dict(worker.progress.get(job.name, {})), dict(config))
+    kept = _views.get((job, listing))
+    if not kept or kept[0] != made_from:
+        kept = _views[job, listing] = made_from, _view(job, config, worker, listing)
+    return dict(kept[1])
+
+
+def _view(job, config, worker, listing):
     data = jobs.read_job(job)
     progress = dict(worker.progress.get(job.name, {}))
     analysis = {}
@@ -275,20 +312,24 @@ def job_view(job, config, worker):
             analysis = {}
     slides = sorted(p.name for p in (job / "slides").glob("*.png")) if (job / "slides").is_dir() else []
     video = "reel.mp4" if (job / "slides" / "reel.mp4").is_file() else ""
-    if video and jobs.has_plan(data) and jobs.is_planned(job, config):
+    try:
+        stale = jobs._stale(job, data, config)  # once: it plans a whole edit for a video
+    except (OSError, ValueError):
+        if listing:
+            raise  # a broken job is left out of lists
+        stale = None
+    current = stale == []
+    planned = jobs.has_plan(data) and stale == ["slides"]
+    if video and planned:
         video = ""  # it was drawn from an earlier plan
     busy = progress.get("state") in ("queued", "running")
-    try:
-        current = jobs.is_current(job, config)
-    except (OSError, ValueError):
-        current = False
     unsure = [u for u in analysis.get("unsure", []) if u["word"].lower() not in data["fixes"]]
     if busy:
         state = progress["state"]
     elif progress.get("state") == "error":
         state = "error"
     elif not current:
-        state = "planned" if jobs.is_planned(job, config) else "needs run"
+        state = "planned" if planned else "needs run"
     elif data.get("approved"):
         state = "approved"
     elif unsure:
@@ -311,7 +352,7 @@ def job_view(job, config, worker):
         "fixed": analysis.get("fixed", []),
         "unsure": unsure,
         **({"scene": _scene_view(job, data, config)} if data.get("content_type") == jobs.SCENE and not busy else {}),
-        **({"clip": _clip_view(job, data, config)} if data.get("content_type") == jobs.CLIP and not busy else {}),
+        **({"clip": _clip_view(job, data, config)} if data.get("content_type") == jobs.CLIP and not busy and not listing else {}),
         "slides": slides if not busy else [],
         "slide_rev": _rev(job / "slides", slides + [video] * bool(video)) if not busy else "",
         "video": video if not busy else "",
@@ -642,16 +683,12 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.get("/api/jobs")
     def list_jobs():
         rows = []
-        for row in jobs.status(root, config):
-            if row["state"] == "broken":
-                continue
+        for job in jobs._job_dirs(root):
             try:
-                view = job_view(root / row["slug"], config, worker)
-                view.pop("clip", None)  # every word of every video: only its own screen needs them
-                rows.append(view)
+                rows.append(job_view(job, config, worker, listing=True))
             except (OSError, ValueError):
                 continue
-        return rows
+        return sorted(rows, key=lambda r: (r["number"] is None, r["number"] or 0, r["slug"]))
 
     def _title(title, text):
         """The author's title, or the first line of the text."""
