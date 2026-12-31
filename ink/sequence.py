@@ -1,0 +1,273 @@
+"""Draw a saved project revision as a video: a preview to watch, or an export to download.
+
+Chromium draws titles, pictures and title cards from templates/sequence.html, so they are laid out as in the editor.
+ffmpeg draws recordings, with the same arithmetic as the CSS filters. Each clip is one segment file and the segments
+are joined. A render is kept in <project>/renders; it is not a job and never reaches the vault or a send."""
+
+import hashlib
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+from ink import clip, jobs, projects, recording, voice
+
+TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
+FPS, RATE = 30, 48000
+SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
+KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "medium", 18)}  # (size, x264 preset, quality)
+MAX_MS = recording.WHOLE * 1000
+DRAWN = 1  # part of a render's id: a new number draws everything again
+RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
+
+
+def _record(folder, render_id):
+    return folder / "renders" / f"{render_id}.json"
+
+
+def read(root, project_id, render_id):
+    folder = projects._folder(root, project_id)
+    for found in (folder / "renders").glob("*.json"):  # never a path made from what was asked
+        if found.stem == render_id:
+            return json.loads(found.read_text(encoding="utf-8"))
+    raise LookupError("there is no such render")
+
+
+def records(root, project_id):
+    folder = projects._folder(root, project_id)
+    found = (folder / "renders").glob("*.json")
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)]
+
+
+def video_path(root, project_id, render_id):
+    read(root, project_id, render_id)
+    path = projects._folder(root, project_id) / "renders" / f"{render_id}.mp4"
+    if not path.is_file():
+        raise LookupError("that video is not made yet, or a newer one replaced it")
+    return path
+
+
+def view(project_id, record, progress, made):
+    """What the editor sees. progress is the worker's entry for it, made is whether the video file is there."""
+    state = progress.get("state")
+    if state not in ("queued", "running"):
+        state = "done" if made else "error" if record.get("error") else "interrupted"
+    url = f"/api/projects/{project_id}/renders/{record['id']}/video"
+    return {**record, "state": state, "share": progress.get("share") if state == "running" else None,
+            "error": record.get("error") if state == "error" else None, "url": url if state == "done" else None}
+
+
+def _clips(doc):
+    return doc["tracks"][0]["clips"]
+
+
+def _frames(clips):
+    """Frames of each clip. Boundaries are rounded from the start of the video, so they never drift."""
+    at, out = 0, []
+    for c in clips:
+        end = at + c["out_ms"] - c["in_ms"]
+        out.append((end * FPS + 500) // 1000 - (at * FPS + 500) // 1000)
+        at = end
+    return out
+
+
+def _sources(root, config, project_id, doc):
+    """{asset id: (asset, path)} for every asset the revision shows, or Conflict naming the missing ones."""
+    folder = projects._folder(root, project_id)
+    known = {a["id"]: a for a in projects._assets(folder)}
+    used = {c["asset_id"] for c in _clips(doc) if c["asset_id"]}
+    found = {i: (known[i], projects._media(root, config, folder, known[i])) for i in used}
+    missing = sorted(known[i]["name"] for i, (_, path) in found.items() if not path)
+    if missing:
+        raise projects.Conflict(f"missing media: {', '.join(missing)}")
+    return found
+
+
+def prepare(root, config, project_id, number, kind, own_audio=()):
+    """Check a render can be made and record it. Returns the record.
+
+    Sound files are silent in an export unless named in own_audio: the author says each is their own reading."""
+    if kind not in KINDS:
+        raise ValueError("kind is preview or export")
+    if type(number) is not int:
+        raise ValueError("revision is needed: the saved revision to draw")
+    doc = projects.revision(root, project_id, number)
+    clips = _clips(doc)
+    if not clips:
+        raise ValueError("there is nothing to draw: add a clip and save")
+    length = sum(c["out_ms"] - c["in_ms"] for c in clips)
+    if length > MAX_MS:
+        raise ValueError(f"a finished video can last up to {recording.WHOLE // 60} minutes")
+    sources = _sources(root, config, project_id, doc)
+    sounds = {i for i, (a, _) in sources.items() if a["kind"] == "audio"}
+    if not isinstance(own_audio, list | tuple) or not all(isinstance(i, str) and i in sounds for i in own_audio):
+        raise ValueError("own_audio lists ids of sound assets that this revision uses")
+    own = sorted(set(own_audio)) if kind == "export" else []
+    silenced = sorted(sounds - set(own)) if kind == "export" else []
+    render_id = f"{kind}-" + hashlib.sha256(json.dumps([DRAWN, number, own]).encode()).hexdigest()[:16]
+    size = KINDS[kind][0]
+    width, height = (int(n * size) for n in SIZES[doc["ratio"]])
+    record = {"id": render_id, "kind": kind, "revision": number, "own_audio": own, "silenced": silenced,
+              "width": width, "height": height, "duration_ms": round(sum(_frames(clips)) * 1000 / FPS), "error": None}
+    path = _record(projects._folder(root, project_id), render_id)
+    path.parent.mkdir(exist_ok=True)
+    jobs._write(path, jobs._dump(record))
+    return record
+
+
+def render(root, config, project_id, record, tell=lambda share: None):
+    """Draw it. Raises when it cannot, and leaves a reason in the record."""
+    folder = projects._folder(root, project_id)
+    out = folder / "renders" / f"{record['id']}.mp4"
+    for left in out.parent.glob(".tmp-*"):  # from a render the studio was closed during; only one is drawn at a time
+        shutil.rmtree(left, ignore_errors=True)
+    try:
+        doc = projects.revision(root, project_id, record["revision"])
+        sources = _sources(root, config, project_id, doc)
+        with tempfile.TemporaryDirectory(dir=folder / "renders", prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
+            made = _draw(Path(tmp), doc, sources, record, tell)
+            jobs.replace(made, out)
+    except Exception as e:
+        # ffmpeg and Chromium name files on the laptop, which no answer may do; serve.log gets the whole of it.
+        print(f"A project video was not drawn: {e}", file=sys.stderr)
+        reason = str(e) if isinstance(e, projects.Conflict) else "the laptop could not draw this video: see serve.log"
+        jobs._write(_record(folder, record["id"]), jobs._dump({**record, "error": reason}))
+        raise
+    for old in out.parent.glob(f"{record['kind']}-*"):  # one video of each kind is enough to keep
+        if old.stem != record["id"]:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:  # being watched right now: the next render takes it
+                pass
+
+
+def _draw(tmp, doc, sources, record, tell):
+    _, preset, quality = KINDS[record["kind"]]
+    width, height = record["width"], record["height"]
+    clips, frames = _clips(doc), _frames(_clips(doc))
+    total, done, segments = sum(frames), 0, []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            full = SIZES[doc["ratio"]]
+            page = browser.new_page(viewport={"width": full[0] // 2, "height": full[1] // 2},
+                                    device_scale_factor=2 * KINDS[record["kind"]][0])
+            page.goto(TEMPLATE.resolve().as_uri())
+            for n, (c, count) in enumerate(zip(clips, frames)):
+                if not count:
+                    continue
+                asset, path = sources[c["asset_id"]] if c["asset_id"] else ({"kind": "card", "id": None}, None)
+                props = {**projects.DEFAULT_PROPS, **c["props"]}
+                title, rise = None, 0
+                if props["text"]:
+                    title = tmp / f"title{n}.png"
+                    rise = 0.45 * page.evaluate("p => drawTitle(p)", props) * height / (full[1] // 2)
+                    page.screenshot(path=title, omit_background=True)
+                still = None
+                if asset["kind"] != "video":
+                    still = tmp / f"still{n}.png"
+                    url = path.resolve().as_uri() if asset["kind"] == "image" else None
+                    page.evaluate("([p, url]) => drawStill(p, url)", [props, url])
+                    page.screenshot(path=still)
+                sound = path if asset["kind"] == "video" or (
+                    asset["kind"] == "audio" and asset["id"] not in record["silenced"]) else None
+                segment = tmp / f"{n:04}.mkv"
+                _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
+                         lambda share, done=done, count=count: tell((done + share * count) / total * 0.95))
+                segments.append(segment)
+                done += count
+        finally:
+            browser.close()
+    listed = tmp / "segments.txt"
+    listed.write_text("".join(f"file '{s.name}'\n" for s in segments), "utf-8")
+    video = tmp / "video.mp4"
+    clip._ffmpeg("-f", "concat", "-i", listed, "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-c:a", "aac",
+                 "-b:a", "192k", *clip.CLEAN, video)
+    return video
+
+
+def _look(path):
+    """(width, height, has sound, colour fix filters, YUV matrix to assume) of a recording."""
+    streams = projects._ffprobe(path, "-format_whitelist", voice.FORMATS)["streams"]
+    video = next((s for s in streams if s["codec_type"] == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
+    sound = any(s["codec_type"] == "audio" for s in streams)
+    if not video:
+        return 0, 0, sound, "", None
+    width, height = recording.shape(path)
+    if video.get("color_transfer") in ("arib-std-b67", "smpte2084"):  # HDR, as clip.make_base does it
+        return width, height, sound, ("zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius,"
+                                      "zscale=t=bt709:m=bt709:r=tv,format=yuv420p,"), None
+    # A browser takes an untagged HD picture as bt709; ffmpeg would take it as bt601.
+    untagged = video.get("color_space") in (None, "unknown")
+    return width, height, sound, "", "bt709" if untagged and height >= 720 else None
+
+
+def _colours(p):
+    """The CSS filters brightness, contrast and saturate, in that order, on RGB."""
+    b, c, s = p["brightness"] / 100, p["contrast"] / 100, p["saturation"] / 100
+    out = ""
+    if b != 1 or c != 1:
+        value = f"clip((clip(val*{b},0,255)-127.5)*{c}+127.5,0,255)"
+        out += f",lutrgb=r='{value}':g='{value}':b='{value}'"
+    if s != 1:
+        r, g, blue = 0.213 * (1 - s), 0.715 * (1 - s), 0.072 * (1 - s)
+        out += (f",colorchannelmixer=rr={r + s}:rg={g}:rb={blue}:gr={r}:gg={g + s}:gb={blue}"
+                f":br={r}:bg={g}:bb={blue + s}")
+    return out
+
+
+def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell):
+    seconds, start = count / FPS, c["in_ms"] / 1000
+    safe = ["-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file"]
+    inputs, graph, source = [], [], None
+
+    def add(*args):
+        inputs.append(args)
+        return len(inputs) - 1
+
+    if path and (not still or sound):
+        source = add("-ss", start, *safe, "-i", path)
+        wide, high, has_sound, fix, matrix = _look(path)
+        if not has_sound:
+            sound = None
+    if still:
+        base = add("-loop", 1, "-framerate", FPS, "-i", still)
+        graph.append(f"[{base}:v]format=rgb24[base]")
+    else:
+        fit = (min if props["fit"] == "contain" else max)(width / wide, height / high) * props["scale"] / 100
+        w, h = max(1, round(wide * fit)), max(1, round(high * fit))
+        convert = f":in_color_matrix={matrix}" if matrix else ""
+        graph.append(f"color=c=0x{props['background'][1:]}:s={width}x{height}:r={FPS},format=rgb24[back]")
+        graph.append(f"[{source}:v:0]fps={FPS},{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},"
+                     f"crop={min(w, width)}:{min(h, height)}[pic]")
+        graph.append("[back][pic]overlay=(W-w)/2:(H-h)/2:format=rgb[base]")
+    last = "base"
+    if title:
+        layer = add("-loop", 1, "-framerate", FPS, "-i", title)
+        fade, y = "", "0"
+        if props["motion"] != "None":
+            f = props["fade_ms"] / 1000
+            # A clip shorter than two fades never reaches full strength, as min(t, length - t) / fade says.
+            d, peak = min(f, seconds / 2), min(1, seconds / (2 * f))
+            fade = (f",colorchannelmixer=aa={peak},fade=t=in:st=0:d={d}:alpha=1,"
+                    f"fade=t=out:st={seconds - d}:d={d}:alpha=1")
+            if props["motion"] == "Rise":
+                y = f"'{rise}*(1-max(0,min(1,min(t/{f},({seconds}-t)/{f}))))'"
+        graph.append(f"[{layer}:v]format=rgba{fade}[words]")
+        graph.append(f"[base][words]overlay=0:{y}:format=rgb[named]")
+        last = "named"
+    graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]")
+    samples = count * RATE // FPS
+    if sound:
+        graph.append(f"[{source}:a:0]aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+                     f"volume={props['volume'] / 100},apad,atrim=end_sample={samples}[a]")
+    else:
+        graph.append(f"anullsrc=r={RATE}:cl=stereo,atrim=end_sample={samples}[a]")
+    recording._run([*(a for one in inputs for a in one), "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",
+                    "-frames:v", count, "-c:v", "libx264", "-preset", preset, "-crf", quality, "-r", FPS,
+                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-c:a", "pcm_s16le", out], seconds, tell)

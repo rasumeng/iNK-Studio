@@ -1,0 +1,151 @@
+import json
+import subprocess
+
+import pytest
+
+from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
+from test_projects import _clip, _clips, _import, _media, _new, _save, files  # noqa: F401
+from test_server import client, settle  # noqa: F401
+
+from ink import projects, sequence, vault
+from ink.reel import find_ffmpeg
+
+
+def _wait(client):
+    for _ in range(100):
+        if client.worker.idle():
+            return
+        settle(client)
+
+
+def _render(client, project, kind, **more):
+    r = client.post(f"/api/projects/{project['id']}/renders",
+                    json={"revision": project["revision"], "kind": kind, **more})
+    assert r.status_code == 200, r.text
+    _wait(client)
+    return client.get(f"/api/projects/{project['id']}/renders/{r.json()['id']}").json()
+
+
+def _video(client, view, tmp_path):
+    out = tmp_path / f"{view['id']}.mp4"
+    out.write_bytes(client.get(view["url"]).content)
+    return out
+
+
+def _pixel(video, at, x=10, y=10):
+    raw = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", str(at), "-i", str(video), "-frames:v", "1",
+                          "-vf", "scale=in_color_matrix=bt709,format=rgb24", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    width = projects.inspect(video)["width"]
+    i = (y * width + x) * 3
+    return tuple(raw[i:i + 3])
+
+
+def _frames(video):
+    return int(projects._ffprobe(video)["streams"][0]["nb_frames"])
+
+
+def _heard(video):
+    return subprocess.run([find_ffmpeg(), "-v", "error", "-i", str(video), "-map", "0:a", "-ac", "1", "-f", "s16le", "-"],
+                          capture_output=True, check=True).stdout
+
+
+def _samples(video):
+    return len(_heard(video)) // 2
+
+
+def _loudness(video):
+    raw = _heard(video)
+    return max(abs(int.from_bytes(raw[i:i + 2], "little", signed=True)) for i in range(0, len(raw), 2))
+
+
+def _close(got, want, by=8):
+    assert all(abs(a - b) <= by for a, b in zip(got, want)), (got, want)
+
+
+def test_render_lasts_as_long_as_the_cut_and_looks_like_it(client, root, files, tmp_path):
+    project = _new(client, ratio="1:1")
+    video = _import(client, project, files["video"]).json()
+    picture = _import(client, project, files["image"]).json()
+    saved = _save(client, project, tracks=_clips(
+        project,
+        _clip(None, 0, 1010, background="#336699", text="One made-up line\nand another", motion="Rise"),
+        _clip(picture, 0, 505, fit="cover"),
+        _clip(video, 200, 1190, background="#804020", brightness=50, scale=110))).json()
+
+    view = _render(client, saved, "preview")
+    assert view["state"] == "done" and view["error"] is None and view["silenced"] == []
+    assert (view["width"], view["height"]) == (540, 540)
+    made = _video(client, view, tmp_path)
+    about = projects.inspect(made)
+    assert (about["width"], about["height"]) == (540, 540)
+    assert view["duration_ms"] == 2500 and abs(about["duration_ms"] - 2500) <= 60  # 75 frames at 30
+    assert _frames(made) == 75 and abs(_samples(made) - 120_000) <= 2048  # sound as long as the picture
+    _close(_pixel(made, 0.5), (0x33, 0x66, 0x99))  # the card's colour
+    _close(_pixel(made, 1.8), (0x80, 0x40, 0x20))  # letterbox: brightness never touches the canvas
+    again = client.post(f"/api/projects/{project['id']}/renders", json={"revision": 2, "kind": "preview"}).json()
+    assert again["state"] == "done" and again["id"] == view["id"]
+    assert vault.list_items(vault.vault_dir(cfg())) == [] and [p for p in root.iterdir() if (p / "job.json").exists()] == []
+
+    r = client.get(view["url"], params={"download": "true"})
+    assert 'filename="sequence-v2.mp4"' not in r.headers["content-disposition"]
+    assert "sequence-v2-preview.mp4" in r.headers["content-disposition"]
+    assert client.get(view["url"], headers={"Range": "bytes=0-9"}).status_code == 206
+
+
+def test_an_export_is_silent_until_the_author_says_a_sound_is_theirs(client, files, tmp_path):
+    project = _new(client)
+    sound = _import(client, project, files["audio"]).json()
+    saved = _save(client, project, tracks=_clips(project, _clip(sound, 0, 1000))).json()
+
+    quiet = _render(client, saved, "export")
+    assert quiet["silenced"] == [sound["id"]] and (quiet["width"], quiet["height"]) == (1920, 1080)
+    assert _loudness(_video(client, quiet, tmp_path)) == 0
+    assert _loudness(_video(client, _render(client, saved, "preview"), tmp_path)) > 1000  # as the editor plays it
+    owned = _render(client, saved, "export", own_audio=[sound["id"]])
+    assert owned["silenced"] == [] and _loudness(_video(client, owned, tmp_path)) > 1000
+    assert client.get(f"/api/projects/{project['id']}/renders/{quiet['id']}/video").status_code == 404  # replaced
+    assert len(client.get(f"/api/projects/{project['id']}/renders").json()) == 2  # one of each kind
+
+
+def test_what_cannot_be_drawn_is_refused(client, root, files, monkeypatch):
+    project = _new(client)
+    url = f"/api/projects/{project['id']}/renders"
+    assert client.post(url, json={"revision": 1, "kind": "export"}).status_code == 400  # nothing in it
+    video = _import(client, project, files["video"]).json()
+    saved = _save(client, project, tracks=_clips(project, _clip(video))).json()
+    for bad in ({"kind": "export"}, {"revision": 2, "kind": "gif"}, {"revision": 2, "kind": "export", "own_audio": [video["id"]]},
+                {"revision": 2, "kind": "export", "path": "x"}):
+        assert client.post(url, json=bad).status_code == 400, bad
+    assert client.post(url, json={"revision": 9, "kind": "export"}).status_code == 404
+    assert client.get(f"{url}/export-0000000000000000").status_code == 404
+    assert client.get(f"{url}/..%2F..%2Fassets").status_code == 404
+
+    def broken(*args):
+        raise RuntimeError("made-up failure")
+
+    monkeypatch.setattr(sequence, "_draw", broken)
+    view = _render(client, saved, "preview")
+    assert view["state"] == "error" and view["error"].endswith("see serve.log") and view["url"] is None
+    monkeypatch.undo()
+    assert _render(client, saved, "preview")["state"] == "done"  # asking again tries again
+
+    next((root / ".projects" / project["id"] / "media").iterdir()).unlink()
+    r = client.post(url, json={"revision": 2, "kind": "export"})
+    assert r.status_code == 409 and video["name"] in r.json()["detail"]
+
+
+@pytest.mark.parametrize("size", ["1280x720", "360x640"])
+def test_recordings_of_other_shapes_and_without_sound(client, tmp_path, size):
+    source = _media(tmp_path, "silent.mp4", "-f", "lavfi", "-i", f"color=c=0x40A060:size={size}:rate=25:duration=1",
+                    "-vf", "scale=out_color_matrix=bt709,format=yuv420p", "-bsf:v",
+                    "h264_metadata=colour_primaries=2:transfer_characteristics=2:matrix_coefficients=2")
+    project = _new(client, ratio="9:16")
+    video = _import(client, project, source).json()
+    saved = _save(client, project, tracks=_clips(project, _clip(video, 0, 800, fit="cover"))).json()
+    view = _render(client, saved, "preview")
+    assert view["state"] == "done"
+    made = _video(client, view, tmp_path)
+    assert _frames(made) == 24 and _loudness(made) == 0
+    if size == "1280x720":  # untagged HD is read as a browser reads it
+        _close(_pixel(made, 0.3, 200, 400), _pixel(source, 0.3, 600, 300), by=3)  # _pixel reads as bt709

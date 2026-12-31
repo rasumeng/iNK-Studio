@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- One frame of a saved project, laid out as the editor's preview does it (web/workspace.css and stylePreview).
+     The page is half the size of an export, and the screenshot doubles it. -->
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("../fonts/EBGaramond.ttf"); font-display: block; }
+  html, body { margin: 0; background: transparent; }
+  #canvas { position: relative; overflow: hidden; width: 100vw; height: 100vh; container-type: inline-size; }
+  #picture { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #title { position: absolute; left: 6%; right: 6%; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere;
+    font: 500 1em/1.08 "EB Garamond", Georgia, serif; text-shadow: 0 1px 10px #0005; transform: translateY(-50%); }
+</style>
+<div id="canvas"><img id="picture" alt=""><div id="title"></div></div>
+<script>
+  const canvas = document.getElementById("canvas"), picture = document.getElementById("picture"),
+    title = document.getElementById("title");
+
+  async function drawStill(p, url) {
+    title.hidden = true;
+    canvas.style.backgroundColor = p.background;
+    picture.hidden = !url;
+    if (!url) return;
+    picture.src = url;
+    await picture.decode();
+    picture.style.objectFit = p.fit;
+    picture.style.transform = "scale(" + p.scale / 100 + ")";
+    picture.style.filter = "brightness(" + p.brightness + "%) contrast(" + p.contrast + "%) saturate(" + p.saturation + "%)";
+  }
+
+  async function drawTitle(p) {
+    picture.hidden = true;
+    canvas.style.backgroundColor = "";
+    title.hidden = false;
+    title.textContent = p.text;
+    title.style.color = p.color;
+    title.style.fontSize = p.size + "cqw";
+    title.style.top = p.y + "%";
+    await document.fonts.ready;
+    return title.offsetHeight;
+  }
+</script>

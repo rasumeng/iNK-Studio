@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, recording, reel, scene, shelf, speak, stock, usual, vault, voice
+from ink import buffer, clip, editor, helper, jobs, live, llm, moments, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -175,6 +175,35 @@ class Worker:
             self.changed.wait_for(lambda: self.version != version, timeout=timeout)
             return self.version
 
+    def task(self, name, run):
+        """Queue work that is not a job, in the same line. run takes a function it tells how far it is.
+
+        name has a ':' so that no job can have it. No notification, and nothing to resume after a restart."""
+        with self.changed:
+            if self.progress.get(name, {}).get("state") in ("queued", "running"):
+                return
+            self._set(name, state="queued", error=None, share=None)
+        self.queue.put((name, run))
+
+    def _do(self, name, run):
+        def tell(share):
+            share = round(share, 2)
+            if self.progress[name].get("share") != share:
+                self._set(name, share=share)
+
+        try:
+            self._set(name, state="running")
+            run(tell)
+            self._set(name, state="done")
+        except Exception as e:
+            self._set(name, state="error", error=str(e))
+
+    def touch(self):
+        """Something else changed (a saved project): tell the open pages."""
+        with self.changed:
+            self.version += 1
+            self.changed.notify_all()
+
     def forget(self, slug):
         """A deleted job, so that a new one with its name starts clean."""
         with self.changed:
@@ -188,6 +217,10 @@ class Worker:
     def _loop(self):
         while True:
             job = self.queue.get()
+            if isinstance(job, tuple):
+                self._do(*job)
+                self.queue.task_done()
+                continue
             slug = job.name
             try:
                 self._set(slug, state="running", label="Starting")
@@ -1194,6 +1227,166 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.get("/api/vault/{item_id}/video")
     def vault_video(item_id: str):
         return _mp4(_item(item_id))
+
+    def _project(step, *args, changed=False):
+        try:
+            out = step(*args)
+        except projects.Conflict as e:
+            body = {"detail": str(e), **({"current_revision": e.current} if e.current else {})}
+            return JSONResponse(body, status_code=409)
+        except projects.Unsupported as e:
+            raise HTTPException(415, str(e)) from None
+        except LookupError as e:
+            raise HTTPException(404, str(e)) from None
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        except OSError:
+            raise HTTPException(500, "the laptop could not read or write the project") from None
+        if changed:
+            worker.touch()
+        return out
+
+    @app.get("/api/projects/capabilities")
+    def project_capabilities():
+        return projects.capabilities()
+
+    @app.get("/api/projects")
+    def project_list():
+        return _project(projects.listing, root)
+
+    @app.post("/api/projects")
+    def project_create(payload: dict = Body(default={})):
+        if set(payload) - {"name", "ratio"}:
+            raise HTTPException(400, "a new project takes a name and a ratio")
+        return _project(lambda: projects.create(root, **payload), changed=True)
+
+    @app.get("/api/projects/{project_id}")
+    def project_load(project_id: str):
+        return _project(projects.load, root, config, project_id)
+
+    @app.put("/api/projects/{project_id}")
+    def project_save(project_id: str, payload: dict = Body(...)):
+        return _project(projects.save, root, config, project_id, payload, changed=True)
+
+    @app.get("/api/projects/{project_id}/revisions")
+    def project_revisions(project_id: str):
+        return _project(projects.revisions, root, project_id)
+
+    @app.get("/api/projects/{project_id}/revisions/{number}")
+    def project_revision(project_id: str, number: int):
+        return _project(projects.revision, root, project_id, number)
+
+    @app.post("/api/projects/{project_id}/revisions/{number}/restore")
+    def project_restore(project_id: str, number: int, payload: dict = Body(...)):
+        return _project(projects.restore, root, config, project_id, number, payload.get("base_revision"), changed=True)
+
+    @app.post("/api/projects/{project_id}/assets")
+    async def project_import(project_id: str, request: Request, name: str = ""):
+        """A file the author chose, sent as the plain body."""
+        await run_in_threadpool(_project, projects.revisions, root, project_id)  # an unknown project takes no upload
+        with tempfile.TemporaryDirectory(dir=root, prefix=".upload-", ignore_cleanup_errors=True) as tmp:
+            path, size = Path(tmp) / "asset", 0
+            with path.open("wb") as f:
+                try:
+                    async for part in request.stream():
+                        size += len(part)
+                        if size > projects.MAX_IMPORT:
+                            raise HTTPException(413, "that file is too large: add it to a videos folder instead")
+                        await run_in_threadpool(f.write, part)
+                except ClientDisconnect:
+                    return Response(status_code=499)
+            return await run_in_threadpool(
+                lambda: _project(projects.import_asset, root, config, project_id, path, name, changed=True))
+
+    @app.post("/api/projects/{project_id}/assets/reference")
+    def project_reference(project_id: str, payload: dict = Body(...)):
+        return _project(projects.reference, root, config, project_id, payload, changed=True)
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/media")
+    def project_media(project_id: str, asset_id: str):
+        found = _project(projects.media, root, config, project_id, asset_id)
+        return FileResponse(found[0], media_type=found[1], headers={"Cache-Control": "private, no-cache"})
+
+    def _render_view(project_id, record):
+        progress = dict(worker.progress.get(f"render:{project_id}:{record['id']}", {}))
+        try:
+            sequence.video_path(root, project_id, record["id"])
+            made = True
+        except LookupError:
+            made = False
+        return sequence.view(project_id, record, progress, made)
+
+    @app.post("/api/projects/{project_id}/renders")
+    def project_render(project_id: str, payload: dict = Body(...)):
+        """Draw a saved revision: a preview, or an export to download. Nothing is approved or sent."""
+        if set(payload) - {"revision", "kind", "own_audio"}:
+            raise HTTPException(400, "a render takes a revision, a kind and own_audio")
+        record = _project(sequence.prepare, root, config, project_id, payload.get("revision"), payload.get("kind"),
+                          payload.get("own_audio", []))
+        if isinstance(record, Response):
+            return record
+        view = _render_view(project_id, record)
+        if view["state"] not in ("done", "queued", "running"):
+            worker.task(f"render:{project_id}:{record['id']}",
+                        lambda tell: sequence.render(root, config, project_id, record, tell))
+            view = _render_view(project_id, record)
+        return view
+
+    @app.get("/api/projects/{project_id}/renders")
+    def project_renders(project_id: str):
+        return [_render_view(project_id, r) for r in _project(sequence.records, root, project_id)]
+
+    @app.get("/api/projects/{project_id}/renders/{render_id}")
+    def project_render_state(project_id: str, render_id: str):
+        return _render_view(project_id, _project(sequence.read, root, project_id, render_id))
+
+    @app.get("/api/projects/{project_id}/renders/{render_id}/video")
+    def project_render_video(project_id: str, render_id: str, download: bool = False):
+        path = _project(sequence.video_path, root, project_id, render_id)
+        record = sequence.read(root, project_id, render_id)
+        # The file name says nothing about the author or the text.
+        name = f"sequence-v{record['revision']}{'-preview' if record['kind'] == 'preview' else ''}.mp4"
+        return FileResponse(path, media_type="video/mp4", filename=name if download else None,
+                            headers={"Cache-Control": "private, no-cache"})
+
+    def _proposal_view(project_id, record):
+        return proposals.view(record, dict(worker.progress.get(f"proposal:{project_id}:{record['id']}", {})))
+
+    @app.post("/api/projects/{project_id}/proposals")
+    def proposal_new(project_id: str, payload: dict = Body(...)):
+        """Changes to look over: from Claude or Codex when the author asks, or from operations the page sends."""
+        asking = "who" in payload
+        if asking:
+            who, model = payload.get("who"), payload.get("model", "")
+            if who not in [e["id"] for e in helper.installed()]:
+                raise HTTPException(400, "that editor is not installed on the laptop")
+            if model and model not in [m["id"] for m in helper.models(who, config)[0]]:
+                raise HTTPException(400, "that model is not one to choose from")
+        record = _project(proposals.prepare if asking else proposals.propose, root, project_id, payload, changed=True)
+        if isinstance(record, Response):
+            return record
+        if asking:
+            name = f"proposal:{project_id}:{record['id']}"
+            worker.task(name, lambda tell: proposals.run(root, config, project_id, record))
+        return _proposal_view(project_id, record)
+
+    @app.get("/api/projects/{project_id}/proposals")
+    def proposal_list(project_id: str):
+        return [_proposal_view(project_id, r) for r in _project(proposals.records, root, project_id)]
+
+    @app.get("/api/projects/{project_id}/proposals/{proposal_id}")
+    def proposal_one(project_id: str, proposal_id: str):
+        return _proposal_view(project_id, _project(proposals.read, root, project_id, proposal_id))
+
+    @app.post("/api/projects/{project_id}/proposals/{proposal_id}/apply")
+    def proposal_apply(project_id: str, proposal_id: str):
+        out = _project(proposals.decide, root, config, project_id, proposal_id, True, changed=True)
+        return out if isinstance(out, Response) else {"proposal": out[0], "project": out[1]}
+
+    @app.post("/api/projects/{project_id}/proposals/{proposal_id}/reject")
+    def proposal_reject(project_id: str, proposal_id: str):
+        out = _project(proposals.decide, root, config, project_id, proposal_id, False, changed=True)
+        return out if isinstance(out, Response) else {"proposal": out[0], "project": None}
 
     @app.get("/api/events")
     def events():
