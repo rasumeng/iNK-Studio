@@ -18,7 +18,7 @@ from ink import clip, frame, framing, jobs, projects, recording, voice, words
 TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
 FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
-KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "medium", 18)}  # (size, x264 preset, quality)
+KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "veryfast", 18)}  # (size, x264 preset, quality)
 MAX_MS = recording.WHOLE * 1000
 DRAWN = 2  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
