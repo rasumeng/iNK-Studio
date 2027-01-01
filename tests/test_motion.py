@@ -211,3 +211,18 @@ def test_the_saved_style_holds_the_plan_and_its_graphics(root):
                             "#add{left:0}.b{fill:url(#fade)}", ours)
     found = style.strays(".a{color:#f00;font:700 90px Anton;animation:x 1s cubic-bezier(0,0,1,1)}", ours)
     assert len(found) == 3
+
+
+def test_a_project_keeps_the_style_it_chose(client, files):
+    project, _, url = _setup(client, files)
+    body = {k: project[k] for k in ("name", "ratio", "tracks")}
+
+    def save(revision, **more):
+        return client.put(url, json={**body, "base_revision": revision, **more})
+
+    assert "style" not in project and save(2).json()["revision"] == 2 == save(2, style="calm").json()["revision"]
+    chosen = save(2, style="page").json()
+    assert (chosen["style"], chosen["revision"]) == ("page", 3)
+    assert save(3).json()["style"] == "page"  # a page that does not know of styles keeps it
+    assert save(3, style="loud").status_code == 400
+    assert [s["id"] for s in projects.capabilities()["styles"]] == list(style.STYLES)

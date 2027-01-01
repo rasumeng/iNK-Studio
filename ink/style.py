@@ -30,7 +30,43 @@ NAMED_COLOUR = re.compile(r"""(?<!url\()(?<!href=["'])(?<!Selector\(["'])#(?:[0-
                           r"""(?![0-9a-zA-Z_-])(?![^;{}()<'"]*\{)""")
 
 
-def load(root):
+def _preset(name, about, colors, headline="Instrument Serif", ready=False, needs=(), **more):
+    return {**CALM, "name": name, "about": about, "colors": dict(zip(("back", "ink", "accent", "second"), colors)),
+            "fonts": {**CALM["fonts"], "headline": headline}, "captions": {"color": "#ffffff", "mark": colors[2].lower()},
+            "ready": ready, "needs": list(needs), **more}
+
+
+# The styles the author can choose for a project. "ready" is whether its own look can be made yet.
+STYLES = {
+    "calm": {**CALM, "about": "Your own: serif titles, warm amber, quiet movement.", "ready": True, "needs": []},
+    "behind": _preset("Word behind you", "One huge word behind your head for each idea.",
+                      ("#101014", "#F4F1EA", "#FFB83D", "#6FA8FF"), "Anton", needs=["cutout"]),
+    "collage": _preset("Paper collage", "Torn paper, cut-out pictures and hand-drawn marks.",
+                       ("#17171A", "#F4EFE3", "#F2C14E", "#E4572E"), "Bricolage Grotesque", needs=["cutout", "stock"]),
+    "page": _preset("Highlighted page", "A printed page slides in and a highlighter crosses the key line.",
+                    ("#14130F", "#F6F1E7", "#FFD84D", "#6FA8FF")),
+    "documentary": _preset("Documentary", "Footage over the whole screen with a short glowing line.",
+                           ("#05080D", "#EAF2F8", "#5FD3E8", "#FFB83D"), "Bricolage Grotesque", needs=["stock"]),
+    "slowed": _preset("Slowed sermon", "One big word at a time on a faded, grainy picture.",
+                      ("#0B0B0C", "#F2F0EB", "#E9E4D8", "#A8A29A"), "Anton"),
+    "verse": _preset("Verse card", "The words fill the screen, one or two of them in gold.",
+                     ("#0F1830", "#F6F1E7", "#E8B64C", "#8FA8D8"), "EB Garamond"),
+    "camcorder": _preset("Old camcorder", "Soft, faded picture with small yellow captions.",
+                         ("#16140F", "#F3EBD8", "#FFE94D", "#E4572E"), "Bricolage Grotesque"),
+    "notebook": _preset("Notebook card", "Your video in a card on a cream page, with words beside it.",
+                        ("#F3EEE2", "#1B1A17", "#D9642C", "#2E6FD8")),
+}
+
+
+def listed():
+    """What the page needs to offer the styles."""
+    return [{"id": i, **{k: s[k] for k in ("name", "about", "needs", "ready")}} for i, s in STYLES.items()]
+
+
+def load(root, chosen="calm"):
+    """The style a project chose. <jobs>/style.json changes the calm one only: it is the author's own."""
+    if chosen != "calm" and chosen in STYLES:
+        return dict(STYLES[chosen])
     try:
         return _clean(json.loads((Path(root) / FILE).read_text(encoding="utf-8")))
     except FileNotFoundError:
