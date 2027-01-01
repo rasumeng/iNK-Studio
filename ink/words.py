@@ -183,24 +183,55 @@ def start(root, config, project_id, asset, work=listen):
         raise ValueError("the laptop could not hear this: see serve.log") from None
 
 
-QUICK = 0.4  # seconds: a caption on screen for less is only a flash
+QUICK = 0.4  # seconds: a caption on screen for less is only a flash, and so is a gap between two
+MOST = {"Clean": 8, "Punchy": 3, "Highlight": 5}  # words a caption shows at once
+# A line that ends on one of these leaves the reader waiting for the next.
+HANGING = {"a", "an", "the", "to", "of", "in", "on", "at", "for", "with", "from", "and", "but", "or", "if", "that", "it", "is",
+           "was", "are", "my", "your", "his", "her", "our", "their", "its", "he", "she", "we", "they", "i", "you", "this",
+           "not", "so", "because", "as", "be", "can", "like", "thats", "were",
+           "didnt", "dont", "doesnt", "cant", "wont", "isnt", "wasnt"}
+
+
+def run(clips, n):
+    """(in_ms, out_ms) of the unbroken stretch of the recording around clip n: a split alone does not end a caption."""
+    def joined(a, b):
+        return (a["asset_id"] == b["asset_id"] and a["out_ms"] == b["in_ms"]
+                and all(a["props"].get(k) == b["props"].get(k) for k in ("captions", "caption_style", "caption_place")))
+
+    first = last = n
+    while first and joined(clips[first - 1], clips[first]):
+        first -= 1
+    while last + 1 < len(clips) and joined(clips[last], clips[last + 1]):
+        last += 1
+    return clips[first]["in_ms"], clips[last]["out_ms"]
 
 
 def lines(words, in_ms, out_ms, style="Clean"):
     """Caption lines for one stretch of a file, counted from its start:
     [{"text", "start_ms", "end_ms", "words": [{"text", "start_ms"}]}]."""
     part = (round(in_ms * clip.FPS / 1000), round(out_ms * clip.FPS / 1000))
-    made = clip.captions([[w, at / 1000] for w, at in words], [part], "clean")
-    if style != "Clean":
-        made = _shorter(made, {"Punchy": 3, "Highlight": 5}[style], (part[1] - part[0]) / clip.FPS)
+    made = _divided(clip.captions([[w, at / 1000] for w, at in words], [part], "clean"), MOST[style],
+                    (part[1] - part[0]) / clip.FPS)
     return [{"text": " ".join(line["words"]), "start_ms": round(line["times"][0] * 1000),
              "end_ms": round(line["end"] * 1000),
              "words": [{"text": w, "start_ms": round(at * 1000)} for w, at in zip(line["words"], line["times"])]}
             for line in made]
 
 
-def _shorter(made, most, seconds):
-    """clip.captions' lines split again with fewer words: its phrases are joined, then divided evenly as it does."""
+def _breaks(said, most):
+    """Where a phrase is divided: lines about as long as each other, that end where the sentence takes a breath."""
+    count = -(-len(said) // most)
+    even = len(said) / count
+    best = [(0, [0])]  # for the first n words: (how bad, the edges)
+    for n in range(1, len(said) + 1):
+        word = said[n - 1][0]
+        ends = 0 if n == len(said) or word[-1:] in ",;:" else 6 if clip._plain(word) in HANGING else 3
+        best.append(min((best[a][0] + (n - a - even) ** 2 / 2 + ends, [*best[a][1], n]) for a in range(max(0, n - most), n)))
+    return best[-1][1]
+
+
+def _divided(made, most, seconds):
+    """clip.captions' lines divided again: its phrases are joined, then broken by _breaks."""
     phrases = []
     for line in made:
         said = list(zip(line["words"], line["times"]))
@@ -210,15 +241,16 @@ def _shorter(made, most, seconds):
             phrases.append(said)
     out = []
     for phrase in phrases:
-        count = -(-len(phrase) // most)
-        edges = [round(len(phrase) * k / count) for k in range(count + 1)]
+        edges = _breaks(phrase, most)
         out += [{"words": [w for w, _ in phrase[a:b]], "times": [at for _, at in phrase[a:b]]}
                 for a, b in zip(edges, edges[1:])]
     for i in range(len(out) - 2, -1, -1):  # words said too quickly to read alone are shown with the next ones
         if out[i + 1]["times"][0] - out[i]["times"][0] < QUICK:
             after = out.pop(i + 1)
             out[i] = {key: out[i][key] + after[key] for key in ("words", "times")}
+    if out and out[0]["times"][0] < QUICK:  # at a cut the next words take over at once, so that captions do not blink
+        out[0]["times"][0] = 0
     for line, after in zip(out, [*out[1:], None]):
-        end = min(line["times"][-1] + 1.2, seconds)
-        line["end"] = round(min(end, after["times"][0]) if after else end, 3)
+        end, then = line["times"][-1] + 1.2, after["times"][0] if after else seconds
+        line["end"] = round(then if then - end < QUICK else end, 3)
     return out

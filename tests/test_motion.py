@@ -123,3 +123,16 @@ def test_words_keep_their_numbers_through_cuts_and_zooms():
     one, two = motion._timed(plan, said, now, 4)
     assert (one["start"], one["end"]) == (pytest.approx(0.867, abs=0.01), pytest.approx(1.867, abs=0.02))
     assert list(one["words"]) == ["1"] and two["start"] == one["end"]
+
+
+def test_a_word_that_was_probably_misheard_is_asked_about(client, root, files, editor):
+    _, video, url = _setup(client, files)
+    editor[1][:] = [{**PLAN, "misheard": [[1, "marry"], [2, "carried"], [5, "laugh."]]}]
+    made = _ask(client, url, 2)
+    assert made["state"] == "ready", made["error"]
+    ask = [{"asset_id": video["id"], "i": 1, "heard": "carry", "maybe": "marry"}]
+    assert made["misheard"] == ask  # not the word that was cut, nor one that was heard as it is
+    at = f"{url}/assets/{video['id']}/words"
+    assert client.get(at).json()["words"][1]["text"] == "carry"  # only the author changes it
+    assert client.put(at, json={"i": 1, "text": "marry"}).status_code == 200
+    assert client.get(f"{url}/proposals/{made['id']}").json()["misheard"] == []

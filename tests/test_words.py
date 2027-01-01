@@ -215,3 +215,17 @@ def test_a_cut_leaves_only_a_short_breath():
     end = {"kind": "end", "start": 5.5, "end": 6.0}
     made = proposals._tight([um, pause, end], quiet)
     assert [(round(c["start"], 2), round(c["end"], 2)) for c in made] == [(1.1, 2.0), (5.1, 5.9), (5.5, 6.0)]
+
+
+def test_a_caption_breaks_where_the_sentence_does():
+    said = [[w, i * 300] for i, w in enumerate("He did not know that was a bad thing, but we know it is a bad thing.".split())]
+    assert [line["text"] for line in words.lines(said, 0, 6000)][-2:] == ["that was a bad thing,", "but we know it is a bad thing."]
+    assert words.lines([["Hello", 120], ["there.", 500]], 0, 3000)[0]["start_ms"] == 0  # no blink after a cut
+
+
+def test_a_split_does_not_end_a_caption_but_a_cut_does():
+    def part(a, b, **props):
+        return {"asset_id": "a_1", "in_ms": a, "out_ms": b, "props": {"captions": "On", **props}}
+
+    clips = [part(0, 1000), part(1000, 1060, scale=115), part(1060, 2000), part(2400, 3000), part(3000, 4000, caption_place="High")]
+    assert [words.run(clips, n) for n in range(5)] == [(0, 2000)] * 3 + [(2400, 3000), (3000, 4000)]

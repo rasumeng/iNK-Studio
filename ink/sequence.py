@@ -8,7 +8,9 @@ A render is kept in <project>/renders; it is not a job and never reaches the vau
 
 import hashlib
 import json
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,14 +18,16 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 from ink import clip, frame, framing, jobs, projects, recording, voice, words
+from ink.reel import find_ffmpeg
 
 TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
 FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
 KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "veryfast", 18)}  # (size, x264 preset, quality)
+LOUD, MOST_GAIN = -16, 20  # LUFS of a finished video, and the most dB a quiet one is raised
 SOFT = 0.012  # seconds the sound takes to come and go at a cut, which would click otherwise
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 4  # part of a render's id: a new number draws everything again
+DRAWN = 5  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
@@ -240,7 +244,7 @@ def render(root, config, project_id, record, tell=lambda share: None):
 def _captions(page, tmp, n, lines, seconds, style="Clean", place="Low", splits=()):
     """A list ffmpeg reads as one track: each caption for as long as it shows, and a clear picture between.
 
-    splits are the (start, end) ms of "Top" layers: captions sit on the seam of the two pictures exactly then."""
+    splits are the (start, end) ms of "Top" layers: captions sit just above the seam of the two pictures exactly then."""
     clear = tmp / f"clear{n}.png"
     page.evaluate("() => drawCaption([])")
     page.screenshot(path=clear, omit_background=True)
@@ -338,7 +342,11 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                     page.screenshot(path=still)
                 spoken = None
                 if props["captions"] == "On" and asset["id"] in heard:
-                    lines = words.lines(heard[asset["id"]], c["in_ms"], c["out_ms"], props["caption_style"])
+                    began, ended = words.run(clips, n)
+                    early = c["in_ms"] - began  # _captions leaves out what is before and after this clip
+                    lines = [{**line, "start_ms": line["start_ms"] - early, "end_ms": line["end_ms"] - early,
+                              "words": [{**w, "start_ms": w["start_ms"] - early} for w in line["words"]]}
+                             for line in words.lines(heard[asset["id"]], began, ended, props["caption_style"])]
                     splits = [((one["first"] - done) * 1000 / FPS, (one["last"] - done) * 1000 / FPS)
                               for one in layers if one["place"] == "Top"]
                     spoken = lines and _captions(page, tmp, n, lines, count / FPS,
@@ -382,9 +390,27 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                f"volume={song['volume'] / 100},atrim=end={stop},afade=t=out:st={stop - fade}:d={fade},apad,"
                f"atrim=end_sample={total * RATE // FPS}[song];"
                "[0:a][song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "[a]"]  # the speech stays as loud
+    if "size" not in record:  # stills have no sound to even out
+        mix = _evened(["-f", "concat", "-i", listed, *music], mix)
     clip._ffmpeg("-f", "concat", "-i", listed, *music, "-map", "0:v", *mix, "-c:v", "copy", "-c:a", "aac",
                  "-b:a", "192k", *clip.CLEAN, video)
     return video
+
+
+def _evened(inputs, mix):
+    """mix with one steady change of volume that makes the whole as loud as posts usually are (LOUD).
+
+    What the author set between clips and music stays. Near silence is left alone: there is only noise to raise."""
+    graph, out = (mix[1] + ";", "[a]") if mix[0] == "-filter_complex" else ("", "[0:a]")
+    said = subprocess.run([find_ffmpeg(), "-hide_banner", "-nostats", *map(str, inputs), "-filter_complex",
+                           f"{graph}{out}ebur128[heard]", "-map", "[heard]", "-f", "null", "-"],
+                          capture_output=True).stderr.decode(errors="replace")
+    found = re.findall(r"I:\s+(-?[\d.]+) LUFS", said)
+    if not found or float(found[-1]) < -50:
+        return mix
+    gain = min(MOST_GAIN, LOUD - float(found[-1]))
+    return ["-filter_complex", f"{graph}{out}volume={gain:.1f}dB,alimiter=limit=0.8:level=disabled,"
+            f"aresample={RATE}[even]", "-map", "[even]"]
 
 
 def _look(path):

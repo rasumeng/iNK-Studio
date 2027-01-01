@@ -976,7 +976,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       const x = speakerX(frames.get(frameUrl(c)), c.in_ms + ms);
       media.style.setProperty("--speaker", x * 100 + "%");
     }
-    const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= ms && ms < l.end_ms);
+    const run = captionRun(c), said = c.in_ms + ms - run.in_ms;
+    const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= said && said < l.end_ms);
     const seam = !!(line && topAt(state.time));
     if (caption.classList.contains("ws-seam") !== seam) caption.classList.toggle("ws-seam", seam);
     const suppressed = limits.graphics && schedule.some(({start,l}) =>
@@ -991,7 +992,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       } else caption.textContent = line?.text || "";
     }
     if (line && c.props.caption_style === "Highlight") {
-      const index = line.words.findLastIndex(w => w.start_ms <= ms);
+      const index = line.words.findLastIndex(w => w.start_ms <= said);
       const word = caption.children[index];
       if (spoken !== word) {
         spoken?.classList.remove("now");
@@ -1095,15 +1096,32 @@ function workspaceScreen(project, limits, previewOnly = false) {
     state.selected = Math.max(0, Math.min(state.selected, state.clips.length - 1));
     state.time = offset(state.selected); renderCut();
   }
-  const captionKey = c => [c.asset_id,c.in_ms,c.out_ms,c.props.caption_style || "Clean"].join(":");
+  // The unbroken stretch of the recording around a clip, as words.run: a split alone does not end a caption.
+  function captionRun(c) {
+    const joined = (a, b) => a && b && a.asset_id === b.asset_id && a.out_ms === b.in_ms &&
+      captionKeys().every(key => a.props[key] === b.props[key]);
+    let first = state.clips.indexOf(c), last = first;
+    if (first < 0) return c;
+    while (joined(state.clips[first - 1], state.clips[first])) first--;
+    while (joined(state.clips[last], state.clips[last + 1])) last++;
+    return { in_ms:state.clips[first].in_ms, out_ms:state.clips[last].out_ms };
+  }
+  function captionKey(c) {
+    const run = captionRun(c);
+    return [c.asset_id,run.in_ms,run.out_ms,c.props.caption_style || "Clean"].join(":");
+  }
+  function captionText(c, lines) {
+    const from = c.in_ms - captionRun(c).in_ms, to = from + c.out_ms - c.in_ms;
+    return lines.flatMap(l => l.words).filter(w => from <= w.start_ms && w.start_ms < to).map(w => w.text).join(" ");
+  }
   async function fetchLines(c) {
-    const key = captionKey(c);
+    const key = captionKey(c), run = captionRun(c);
     if (captions.has(key) || dragging) return;
     captions.set(key, []);
     try {
       const file = basePath + "/assets/" + c.asset_id;
       const style = limits.props.caption_style ? "&style=" + encodeURIComponent(c.props.caption_style || "Clean") : "";
-      const data = await api(file + "/captions?in_ms=" + c.in_ms + "&out_ms=" + c.out_ms + style, { signal:life.signal });
+      const data = await api(file + "/captions?in_ms=" + run.in_ms + "&out_ms=" + run.out_ms + style, { signal:life.signal });
       if (data.state === "none") data.state = (await api(file + "/words", { method:"POST", signal:life.signal })).state;
       if (data.state === "ready") captions.set(key, data.lines);
       else {
@@ -1115,7 +1133,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }
       updateClock();
       for (const slot of tracks.querySelectorAll("[data-caption]")) {
-        if (slot.dataset.caption === key) slot.textContent = data.lines.map(l => l.text).join(" ") ||
+        if (slot.dataset.caption !== key) continue;
+        const clip = state.clips.find(one => one.id === slot.dataset.clip);
+        slot.textContent = clip && captionText(clip, data.lines) ||
           (data.state === "ready" ? "No speech" : data.state === "error" ? "Captions unavailable" : "Listening…");
       }
     } catch (error) {
@@ -1220,10 +1240,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (index === state.selected && !state.musicSelected && !activeLayer()) handles(segment);
       lane.append(segment);
       const on = limits.words && c.props.captions === "On";
-      const slot = el("span", { "data-caption":captionKey(c) });
+      const slot = el("span", { "data-caption":captionKey(c), "data-clip":c.id });
       slot.style.width = width;
       if (on) {
-        slot.textContent = captions.get(captionKey(c))?.map(l => l.text).join(" ") || "Captions";
+        slot.textContent = captionText(c, captions.get(captionKey(c)) || []) || "Captions";
         if (limits.words && item.status !== "missing") fetchLines(c);
       }
       subs.append(slot);
@@ -1552,12 +1572,28 @@ function workspaceScreen(project, limits, previewOnly = false) {
           row(apply, button("Reject", () => decide(p, "reject"))));
         if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => p.who === "studio" ? pauses() : retry(p)));
       }
+      if (["ready","applied"].includes(p.state) && p.misheard?.length) {
+        card.append(el("strong", { text:"Did you say this?" }), ...p.misheard.map(word => {
+          const answer = text => correct(word, text);
+          return el("div", {}, hint("The captions say “" + word.heard + "”"),
+            row(button("Change to “" + word.maybe + "”", () => answer(word.maybe)), button("Keep it", () => answer(word.heard))));
+        }));
+      }
       if (p.state === "applied" && state.revision === p.base_revision + 1) {
         const back = button("Undo · restore v" + p.base_revision, () => restoreVersion(p.base_revision));
         back.dataset.revision = state.revision;
         card.append(back);
       }
       return card;
+    }
+    async function correct(word, text) {
+      try {
+        await api(basePath + "/assets/" + word.asset_id + "/words", { method:"PUT", signal, json:{ i:word.i, text } });
+        captions.clear();
+        showTracks();
+        updateClock();
+        list();
+      } catch (error) { if (!signal.aborted) message.replaceChildren(error.message); }
     }
     function display(items) {
       shownRevision = state.revision;

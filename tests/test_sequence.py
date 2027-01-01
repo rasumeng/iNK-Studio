@@ -186,3 +186,21 @@ def test_no_cut_starts_with_an_empty_frame(client, files, tmp_path):
     frames = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
     assert len(frames) == 3 * len(starts)
     assert not [n for n, (r, g, b) in enumerate(frames) if r > 200 and g < 60 and b > 200]
+
+
+def test_a_quiet_video_is_made_as_loud_as_posts_are(client, tmp_path):
+    project = _new(client, ratio="1:1")
+    for name, filters in (("quiet", "volume=0.3"), ("silent", "volume=0")):
+        path = tmp_path / f"{name}.mp4"
+        subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:size=320x320:rate=30",
+                        "-f", "lavfi", "-i", "sine=frequency=440", "-af", filters, "-t", "3", "-pix_fmt", "yuv420p", path], check=True)
+        video = _import(client, project, path).json()
+        saved = _save(client, project, tracks=_clips(project, _clip(video, 0, 3000))).json()
+        view = _render(client, saved, "preview")
+        assert view["state"] == "done", view["error"]
+        out = _video(client, view, tmp_path)
+        said = subprocess.run([find_ffmpeg(), "-hide_banner", "-i", out, "-af", "ebur128", "-f", "null", "-"],
+                              capture_output=True, text=True).stderr
+        level = float(said.rpartition("I:")[2].split()[0])
+        assert -18 < level < -14 if name == "quiet" else level <= -70
+        project = saved
