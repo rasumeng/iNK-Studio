@@ -19,6 +19,7 @@ MAX_WORDS = 4000  # of one recording, sent with a request
 STILLS = 16  # frames of the videos, sent with a request, eight to a picture
 LOOKED_AT = 48  # frames they are picked from
 TRIES = 2
+BREATH = 0.1  # seconds of silence left on each side of a cut
 OPS = {  # op: (fields it needs, fields it may have)
     "set_name": (("name",), ()), "set_ratio": (("ratio",), ()), "remove": (("clip",), ()), "move": (("clip", "after"), ()),
     "trim": (("clip", "in_ms", "out_ms"), ()), "split": (("clip", "at_ms"), ()), "props": (("clip", "props"), ()),
@@ -216,6 +217,20 @@ def prepare_pauses(root, project_id, payload):
     return record
 
 
+def _tight(cuts, quiet):
+    """The cuts, reaching over the silence they touch: what stays of it is a short breath, also beside an "um"."""
+    out = []
+    for cut in cuts:
+        start, end = cut["start"], cut["end"]
+        for a, b in quiet if cut["kind"] not in ("start", "end") else []:
+            if a < start <= b + 0.05:
+                start = min(start, a + BREATH)
+            if a - 0.05 <= end < b:
+                end = max(end, b - BREATH)
+        out.append({**cut, "start": start, "end": end})
+    return out
+
+
 def _kept(c, cuts):
     """[(in_ms, out_ms)] of a clip that stay after these cuts of its file, or None to leave it as it is."""
     start, end = c["in_ms"] / 1000, c["out_ms"] / 1000
@@ -262,7 +277,8 @@ def pauses(root, config, project_id, record):
     try:
         doc = projects.revision(root, project_id, record["base_revision"])
         assets = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
-        spoken = {}
+        spoken, clips = {}, doc["tracks"][0]["clips"]
+        long = sum(c["out_ms"] - c["in_ms"] for c in clips) / 1000 > clip.LONG  # a short part of a long talk is a short video
         for a in _used(root, project_id, doc):
             if a["kind"] != "video":
                 continue
@@ -270,10 +286,9 @@ def pauses(root, config, project_id, record):
             _write(root, project_id, record)
             said = words.heard(root, config, project_id, a, quiet=True)
             seconds = a["duration_ms"] / 1000
-            long = seconds > clip.LONG
             cuts = clip.find_cuts({"words": [[w, at / 1000] for w, at in said["words"]], "quiet": said["quiet"]},
                                   seconds, "clean" if long else "punchy", calm=long)
-            spoken[a["id"]] = (said, cuts)
+            spoken[a["id"]] = (said, _tight(cuts, said["quiet"]))
         ops = _pause_ops(doc["tracks"][0]["clips"], spoken)
         if not ops:
             raise ValueError("there are no long pauses, ums or restarts to cut in any spoken video clip")

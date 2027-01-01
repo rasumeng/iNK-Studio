@@ -172,3 +172,17 @@ def test_recordings_of_other_shapes_and_without_sound(client, tmp_path, size):
     assert _frames(made) == 24 and _loudness(made) == 0
     if size == "1280x720":  # untagged HD is read as a browser reads it
         _close(_pixel(made, 0.3, 200, 400), _pixel(source, 0.3, 600, 300), by=3)  # _pixel reads as bt709
+
+
+def test_no_cut_starts_with_an_empty_frame(client, files, tmp_path):
+    project = _new(client, ratio="16:9")
+    video = _import(client, project, files["video"]).json()
+    starts = range(203, 1400, 37)  # between the frames of the recording
+    saved = _save(client, project, tracks=_clips(
+        project, *(_clip(video, at, at + 100, fit="cover", background="#ff00ff") for at in starts))).json()
+    made = _video(client, _render(client, saved, "preview"), tmp_path)
+    raw = subprocess.run([find_ffmpeg(), "-v", "error", "-i", str(made), "-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"],
+                         capture_output=True, check=True).stdout
+    frames = [tuple(raw[i:i + 3]) for i in range(0, len(raw), 3)]
+    assert len(frames) == 3 * len(starts)
+    assert not [n for n, (r, g, b) in enumerate(frames) if r > 200 and g < 60 and b > 200]

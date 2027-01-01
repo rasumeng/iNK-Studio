@@ -206,3 +206,12 @@ def test_a_caption_never_only_flashes():
         starts = [line["start_ms"] for line in made]
         assert all(b - a >= 400 for a, b in zip(starts, starts[1:]))
         assert " ".join(line["text"] for line in made) == "No. So here. We go out now."
+
+
+def test_a_cut_leaves_only_a_short_breath():
+    quiet = [[1.0, 1.4], [1.7, 2.1], [5.0, 6.0]]
+    um = {"kind": "filler", "start": 1.42, "end": 1.9}
+    pause = {"kind": "pause", "start": 5.225, "end": 5.775}
+    end = {"kind": "end", "start": 5.5, "end": 6.0}
+    made = proposals._tight([um, pause, end], quiet)
+    assert [(round(c["start"], 2), round(c["end"], 2)) for c in made] == [(1.1, 2.0), (5.1, 5.9), (5.5, 6.0)]

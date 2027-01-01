@@ -257,3 +257,5 @@
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;background:var(--accent-bg);color:var(--accent)}
 .ws-song[aria-pressed=true] {box-shadow:inset 0 0 0 2px var(--accent)}
 .ws-song:focus-visible {outline-offset:-4px}
+.ws-tools label.ws-only {display:flex;align-items:center;gap:8px;cursor:pointer}
+.workspace .ws-only input {width:20px;min-height:20px;accent-color:var(--accent)}
