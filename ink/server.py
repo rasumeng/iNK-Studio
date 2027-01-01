@@ -29,7 +29,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 25  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 26  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1500,7 +1500,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
                             headers={"Cache-Control": "private, no-cache"})
 
     def _proposal_view(project_id, record):
-        return proposals.view(record, dict(worker.progress.get(f"proposal:{project_id}:{record['id']}", {})))
+        return proposals.view(root, project_id, record, dict(worker.progress.get(f"proposal:{project_id}:{record['id']}", {})))
 
     @app.post("/api/projects/{project_id}/proposals")
     def proposal_new(project_id: str, payload: dict = Body(...)):

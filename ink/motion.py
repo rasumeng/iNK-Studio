@@ -96,6 +96,13 @@ def clean(plan, count, before=None):
         if first > last:
             raise ValueError(f"drop: {first} comes after {last}")
         out["drop"].append([first, last])
+    out["misheard"] = {}
+    for row in plan.get("misheard", list(map(list, before.get("misheard", {}).items()))) or []:
+        if not isinstance(row, list) or len(row) != 2:
+            raise ValueError("misheard must be a list of [word number, what was probably said]")
+        maybe = " ".join(str(row[1]).split())[:words.MAX_WORD]
+        if maybe:
+            out["misheard"][word(row[0], "misheard")] = maybe
     if sum(last - first + 1 for first, last in out["drop"]) > count / 2:
         raise ValueError("drop takes out more than half of what is said")
     shots, old = plan.get("shots", before.get("shots", [])), before.get("shots", [])
@@ -349,7 +356,7 @@ def _room(canvas, props):
     """(the area to keep to, top and bottom of the captions), in pixels, as sequence.html lays captions out."""
     width, height = canvas
     small, upright = min(canvas), height > width
-    size = {"Clean": 5.2, "Punchy": 9.1, "Highlight": 6.76}[props["caption_style"]] * small / 100
+    size = {"Clean": 6.4, "Punchy": 9.1, "Highlight": 7.4}[props["caption_style"]] * small / 100
     tall = round(2.5 * size)  # two lines
     if props["caption_place"] == "High":
         top = round(height * (0.16 if height / width >= 1.25 else 0.08))
@@ -383,8 +390,10 @@ def _caption(root, project_id, doc, seconds):
         return "", ""
     asset = next(a for a in projects._assets(projects._folder(root, project_id)) if a["id"] == c["asset_id"])
     heard = words.corrected(words.cached(root, project_id, asset) or [], words.fixes(root, project_id, asset))
-    for line in words.lines(heard, c["in_ms"], c["out_ms"], c["props"]["caption_style"]):
-        if line["start_ms"] <= at - c["in_ms"] < line["end_ms"]:
+    clips = doc["tracks"][0]["clips"]
+    began, ended = words.run(clips, clips.index(c))
+    for line in words.lines(heard, began, ended, c["props"]["caption_style"]):
+        if line["start_ms"] <= at - began < line["end_ms"]:
             return line["text"], f"{c['props']['caption_style']} {c['props']['caption_place']}"
     return "", ""
 
@@ -603,6 +612,9 @@ def _run(root, config, project_id, record, note, tell, made):
     record["graphics"] = [{"start_ms": round(s["start"] * 1000), "end_ms": round(s["end"] * 1000), "idea": s["idea"]}
                           for s in shots if s["html"]]
     record["made"], record["unsaid"] = made, unsaid
+    left = {tuple(w["key"]) for w in spoken(root, project_id, result)}
+    record["misheard"] = [{"asset_id": said[n]["key"][0], "i": said[n]["key"][1], "heard": said[n]["word"], "maybe": maybe}
+                          for n, maybe in plan["misheard"].items() if tuple(said[n]["key"]) in left and maybe != said[n]["word"]]
     shorter = round(_seconds(was) - _seconds(result), 1)
     record["summary"] = plan["say"]
     record["activity"].append(f"Made {len(layers)} graphic(s)" + (f", {shorter} seconds shorter" if shorter > 0 else ""))
@@ -624,7 +636,7 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics):
     own = f"\nThe author put pictures of their own over the video at {', '.join(taken)}: leave those moments to them." if taken else ""
     guide = GUIDE
     for name, value in (("[W]", width), ("[H]", height), ("[HALF]", height // 2), ("[LOW]", safe["bottom"]), ("[HIGH]", safe["top"]),
-                        ("[RIGHT]", safe["right"]), ("[SEAM]", height // 2 - (band[1] - band[0]) // 2 - 20)):
+                        ("[RIGHT]", safe["right"]), ("[SEAM]", round(height * 0.485) - (band[1] - band[0]) - 20)):
         guide = guide.replace(name, str(value))
     return (f"{guide}\n\n# This video\n{where} Captions take y = {band[0]} to {band[1]}. An \"over\" graphic stays clear of both. When "
             f"there is no room for it, use \"top\".{own}\n\n# What the author asked for\n"
@@ -682,12 +694,16 @@ Go through the talk sentence by sentence, and read each one as it will sound aft
   reason people watch. When you are not sure, leave it in.
 - Never cut inside a sentence so that it says something else, and do not leave scraps shorter than a second between two
   cuts. The studio already cuts pauses and ums.
+- The ending closes the thought. When the last words only announce something that the video does not show ("and the verse
+  is ..."), cut them, and end on the last strong line. Nothing that has to be read arrives in the last second and a half.
 
 # Rules
 - Never change, add to or sum up what the speaker claims. Words in graphics come from what is said, or from what the author
   asked for. A short label a drawing needs, such as a unit, is fine; a fact, number, name or quote that was not said is not.
 - Nothing of yours ever covers the speaker's face, and everything that matters, shapes as well as words, stays between
   x = 60 and x = [RIGHT] and between y = [HIGH] and y = [LOW].
+- A graphic never shows half a reference. A verse, a book, a date or an address is written only when what was said, or what the
+  author asked for, gives all of it ("Romans 7:13"). When a part is missing, leave it to the captions and ask for it in "say".
 - Plain HTML, CSS, SVG, canvas and JavaScript, all inline. There is no network, no picture files, no libraries.
 
 # Your answer
@@ -696,16 +712,21 @@ Only one JSON object, nothing before or after it:
  "theme": {{"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF", "display": font, "body": font}},
  "captions": true, or false only when the author asks for none,
  "drop": [[first word number, last word number, "why"]],
+ "misheard": [[word number, "what was probably said"]],
  "shots": [{{"from": first word number, "to": last word number, "place": "top", "captions": true, "zoom": 1,
             "idea": "the picture, and what changes in it on which word number", "html": "...", "css": "...", "js": "..."}}]}}
 Fonts: {", ".join(editor.FONTS)}.
+
+"misheard": a speech model wrote the words down, so a few may be wrong. List each word that makes no sense where it stands
+but sounds like one that does, or a number that is a verse or a time ("713" for "7:13"), with what was probably said in its
+place. The author is asked about each, and the captions stay as they are until then. Only clear cases, or an empty list.
 
 "shots" are in order and do not overlap. Between them the speaker fills the screen. Places:
 - "over": the speaker fills the screen and the graphic lies over it, with a see-through background. The canvas is
   [W] x [H]. Keep off the face. "zoom" (1 to {MOST_ZOOM}) cuts closer to the speaker for this shot; with no html it is just
   that, which suits a line that matters.
 - "top": the graphic has the top half, a canvas of [W] x [HALF], and the speaker moves down into the lower half. Captions sit
-  on the seam, so keep everything above y = [SEAM].
+  just above the seam, so keep everything above y = [SEAM].
 - "away": only the graphic, [W] x [H], while the voice goes on.
 Write "idea" before the code, in one or two plain sentences, and then draw exactly that.
 

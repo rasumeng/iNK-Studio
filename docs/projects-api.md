@@ -73,7 +73,7 @@ hidden: kept, not drawn, and its media may be missing.
 **Split screen.** While a layer with place `Top` shows, the picture under it (recording, still or card) is moved down
 by `split` (0.25) of the canvas height, after fit, zoom and follow; what falls off the bottom is lost, so the speaker
 fills the lower half. It is a cut, on the layer's own frames. Titles do not move; `Full` and `Corner` change nothing;
-two overlapping `Top` layers count once. On those same frames captions are centred on the seam, at 50% of the height,
+two overlapping `Top` layers count once. On those same frames captions sit just above the seam, in the graphic's half,
 whatever `caption_place` says. An older studio has no `split`: nothing moves.
 
 `captions: false` on a layer hides the captions on exactly the frames where it shows; a caption running across the
@@ -299,7 +299,8 @@ turns on captions when there are none, zooms, and draws graphics (see Layers) ti
 of video with speech. It is `working` for several minutes; the worker makes nothing else meanwhile.
 
 - More fields: `animate`, `share` (0–1 while working), `graphics: [{start_ms, end_ms, idea}]`, `unsaid` (words in the
-  graphics that nobody said). `ops` is empty: `result` is the whole new timeline.
+  graphics that nobody said), `misheard: [{asset_id, i, heard, maybe}]` (words the speech model probably got wrong: `PUT` the
+  words endpoint with `maybe`, or with `heard` to keep it, and it leaves the list). `ops` is empty: `result` is the whole new timeline.
 - `result` uses assets that `GET /api/projects/{id}` lists as soon as the proposal is `ready`. Reject removes those no
   saved revision uses, and stops an edit that is still working.
 - With graphics on the timeline already, the editor gets its own plan back with the request, and the author's cuts stay.
@@ -326,6 +327,8 @@ of video with speech. It is `working` for several minutes; the worker makes noth
 - A correction is one line of up to 80 characters. Corrections are kept in `<project>/words/<asset id>.fixes.json`;
   what was heard is never rewritten. Captions, exports and what Claude or Codex get use the corrected words. A
   correction in a captioned file gives the next render a new id.
+- Ask for the captions of an unbroken stretch at once: clips where one starts where the last stopped (a split, a zoom) share
+  their lines (`words.run`). A render is brought to about -16 LUFS with one steady gain, so volumes set by the author stay relative.
 - Pause cutting uses what was heard. It cuts long pauses, "um"s and restarts inside each spoken video clip (gentler for a
   file over 2 minutes) with `split`, `trim` and `remove` operations, never text. It is `working` while the words are
   heard, then `ready`, or `failed` with an `error` that starts "Nothing was changed:".

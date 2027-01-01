@@ -157,12 +157,17 @@ def changes(before, after):
             "order_before": list(old), "order_after": list(new)}
 
 
-def view(record, progress):
+def view(root, project_id, record, progress):
     """What the editor sees. progress is the worker's entry while a model is being asked."""
     state = record["state"]
     if state == "working" and progress.get("state") not in ("queued", "running"):
         state = "interrupted"
-    return {**record, "state": state, "share": progress.get("share") if state == "working" else None}
+    asked = {}
+    if record.get("misheard"):  # a word the author has looked at is not asked about again
+        known = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
+        asked["misheard"] = [m for m in record["misheard"] if m["asset_id"] in known
+                             and str(m["i"]) not in words.fixes(root, project_id, known[m["asset_id"]])]
+    return {**record, **asked, "state": state, "share": progress.get("share") if state == "working" else None}
 
 
 def _start(root, project_id, base, **fields):

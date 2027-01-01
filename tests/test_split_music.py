@@ -101,7 +101,7 @@ def test_a_preview_plays_the_song_and_an_export_only_the_authors_own(client, roo
     assert _level(out, 1000, 1.2) == pytest.approx(full / 2, rel=0.15)  # half way down the fade of the song's end
     assert _level(out, 1000, 2.3) < full / 50  # it is over, and does not loop
     for at in (0.2, 1.2, 2.3):
-        assert _level(out, 440, at) == pytest.approx(spoken, rel=0.05)
+        assert _level(out, 440, at) == pytest.approx(_level(out, 440, 0.2), rel=0.05)  # one steady gain for the whole
 
     # the speech is the author's own reading, the song is not said to be
     quiet = _render(client, saved, "export", own_audio=[voice_["id"]])
