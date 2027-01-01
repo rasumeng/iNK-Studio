@@ -1,22 +1,28 @@
 """Cuts the speaker out of the background, so that a graphic can stand behind them (a layer with "behind").
 
-MODNet (Apache 2.0, code and model) looks at every frame on this computer with onnxruntime. It is fetched once, when the
-author asks, and nothing of theirs is sent. What it makes is kept in <project>/cutouts, named by what it was made from."""
+Robust Video Matting looks at every frame on this computer with onnxruntime; it remembers the frames before, so the outline
+does not flicker. It is fetched once, when the author asks, and nothing of theirs is sent. It is GPL-3.0, which says nothing
+about the videos made with it, and is not part of this repository. What it makes is kept in <project>/cutouts, named by
+what it was made from."""
 
 import hashlib
 import json
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from pathlib import Path
 
 from ink import clip, frame, jobs, projects, recording, voice
 from ink.reel import find_ffmpeg
 
-REPO, FILE = "Xenova/modnet", "onnx/model.onnx"
-REVISION = "main"
-MEGABYTES = 26
-SIDE = 512  # the short side of the picture the model looks at
+URL = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
+BYTES, SHA256 = 14975696, "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
+MODEL = Path.home() / ".cache" / "ink-studio" / "rvm_mobilenetv3_fp32.onnx"
+MEGABYTES = 15
+SIDE = 720  # the short side of the picture the model gets
+INSIDE = 270  # and of the one it finds the person in, before it sharpens the outline
+WARM = 6  # times it sees the first frame before it counts: it knows nothing of the frames before yet
 FPS = clip.FPS
 LONGEST = 60_000  # ms of one stretch for the editor, as long as a layer may be
 HIGH = 960  # the editor's copy is at most this high
@@ -26,50 +32,49 @@ DRAWN = 1  # a new number makes every cut-out again
 
 def model_path():
     """Where the model is on this laptop, or None before it was fetched."""
-    if not frame.installed():
-        return None
-    try:
-        from huggingface_hub import hf_hub_download
-        return hf_hub_download(REPO, FILE, revision=REVISION, local_files_only=True)
-    except Exception:  # not there, or the voice extra is not installed
-        return None
+    return str(MODEL) if MODEL.is_file() and frame.installed() else None
 
 
 def fetch(tell=lambda share: None):
     """Get the model. Only when the author asks for it."""
     try:
-        from huggingface_hub import hf_hub_download
-        hf_hub_download(REPO, FILE, revision=REVISION)
-    except Exception as e:
+        request = urllib.request.Request(URL, headers={"User-Agent": "local-studio/1.0"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            data = response.read(BYTES + 1)
+        if hashlib.sha256(data).hexdigest() != SHA256:
+            raise OSError("it is not the file it should be")
+        MODEL.parent.mkdir(parents=True, exist_ok=True)
+        made = MODEL.with_suffix(".tmp")
+        made.write_bytes(data)
+        jobs.replace(made, MODEL)
+    except OSError as e:
         print(f"The cut-out model was not fetched: {e}", file=sys.stderr)
         raise ValueError("the cut-out tool could not be downloaded: check the laptop's internet") from None
 
 
 def _load():
+    """A function that takes the frames in order, as height by width by RGB, and says how much of each pixel is a person."""
+    import numpy as np
     import onnxruntime
     path = model_path()
     if not path:
         raise ValueError("the cut-out tool is not on this laptop yet")
-    return onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"])
+    model = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"])
+    before = [np.zeros((1, 1, 1, 1), "float32")] * 4
 
+    def alpha(picture):
+        nonlocal before
+        given = {"src": (picture.astype("float32") / 255).transpose(2, 0, 1)[None],
+                 "downsample_ratio": np.array([INSIDE / min(picture.shape[:2])], "float32")}
+        _, found, *before = model.run(None, {**given, **{f"r{k + 1}i": b for k, b in enumerate(before)}})
+        return np.clip((found[0, 0] - 0.3) / 0.55, 0, 1)  # dark things beside a person come out as grey smoke
 
-def _alpha(model, picture):
-    """How much of each pixel is a person, 0 to 1. picture is height by width by RGB."""
-    import numpy as np
-    given = (picture.astype("float32") / 127.5 - 1).transpose(2, 0, 1)[None]
-    return np.clip(model.run(None, {model.get_inputs()[0].name: given})[0][0, 0], 0, 1)
-
-
-def _steady(before, now, after):
-    """One frame without the flicker of a single frame: where its neighbours agree and it does not, they win."""
-    import numpy as np
-    odd = (np.abs(before - after) < 0.1) & (np.abs(now - before) > 0.1) & (np.abs(now - after) > 0.1)
-    return np.where(odd, (before + after) / 2, now)
+    return alpha
 
 
 def _size(wide, high):
-    share = SIDE / min(wide, high)
-    return tuple(max(32, round(n * share / 32) * 32) for n in (wide, high))
+    share = min(1, SIDE / min(wide, high))
+    return tuple(max(2, round(n * share / 2) * 2) for n in (wide, high))
 
 
 def _name(asset, *parts):
@@ -96,7 +101,7 @@ def mask(folder, asset, path, start, first, count, look, tell=lambda share: None
     wide, high, _, fix, matrix = look
     w, h = _size(wide, high)
     convert = f":in_color_matrix={matrix}" if matrix else ""
-    model = _load()
+    alpha = _load()
     out.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
         made = Path(tmp) / "mask.mkv"
@@ -109,30 +114,23 @@ def mask(folder, asset, path, start, first, count, look, tell=lambda share: None
             [find_ffmpeg(), "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(FPS),
              "-i", "-", "-c:v", "ffv1", "-pix_fmt", "gbrp", str(made)], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
-        def write(alpha):
-            # as RGB: grey video is read as full or as limited range by different filters
-            writing.stdin.write(np.repeat((alpha * 255).round().astype("uint8")[..., None], 3, axis=2).tobytes())
-
         try:
             with reading, writing:
-                before = now = None
                 for n in range(count):
                     tell(n / count)  # also where a cancel is noticed
                     raw = reading.stdout.read(w * h * 3)
                     if len(raw) < w * h * 3:
                         break
-                    after = _alpha(model, np.frombuffer(raw, "uint8").reshape(h, w, 3))
-                    if now is not None:
-                        write(now if before is None else _steady(before, now, after))
-                    before, now = now, after
-                if now is None:
-                    raise RuntimeError("no picture could be read")
-                write(now)
+                    picture = np.frombuffer(raw, "uint8").reshape(h, w, 3)
+                    for _ in range(1 if n else WARM):
+                        found = alpha(picture)
+                    # as RGB: grey video is read as full or as limited range by different filters
+                    writing.stdin.write(np.repeat((found * 255).round().astype("uint8")[..., None], 3, axis=2).tobytes())
         except BaseException:
             reading.kill()
             writing.kill()
             raise
-        if writing.returncode:
+        if writing.returncode or not made.is_file():
             raise RuntimeError("the cut-out could not be written")
         _keep(made, out)
     return out

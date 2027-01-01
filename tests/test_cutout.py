@@ -1,5 +1,8 @@
 """The speaker cut out of a project's video, so that a graphic stands behind them. The model is made up."""
 
+import hashlib
+import io
+
 import pytest
 
 from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
@@ -19,7 +22,7 @@ def red(tmp_path):
 @pytest.fixture
 def person(monkeypatch):
     """Somebody fills the left half of every frame."""
-    def alpha(model, picture):
+    def alpha(picture):
         import numpy as np
         out = np.zeros(picture.shape[:2])
         out[:, :picture.shape[1] // 2] = 1
@@ -29,8 +32,7 @@ def person(monkeypatch):
     seen = []
     monkeypatch.setattr(frame, "installed", lambda: True)
     monkeypatch.setattr(cutout, "model_path", lambda: "model")
-    monkeypatch.setattr(cutout, "_load", lambda: None)
-    monkeypatch.setattr(cutout, "_alpha", alpha)
+    monkeypatch.setattr(cutout, "_load", lambda: alpha)
     return seen
 
 
@@ -72,10 +74,10 @@ def test_the_speaker_is_drawn_over_a_layer_that_is_behind(client, files, red, pe
         for x in (340, 480):
             assert _near(stood(x, y), over(x, y))  # beside them the layer
     done = len(person)
-    assert done == 30
+    assert done == 30 + cutout.WARM - 1
     paper = _save(client, behind, style="collage").json()
     lined = _picture(_video(client, _render(client, paper, "preview"), tmp_path), 1)
-    assert _near(lined(276, 270), (251, 248, 241), 30) and _near(lined(340, 270), over(340, 270))  # a white border
+    assert _near(lined(274, 270), (251, 248, 241), 30) and _near(lined(340, 270), over(340, 270))  # a white border
     assert len(person) == done
     _render(client, behind, "export")  # the same frames are not looked at again
     assert len(person) == done
@@ -107,10 +109,15 @@ def test_the_editor_gets_a_cut_out_stretch(client, files, person, monkeypatch, r
     assert client.post(url, params={"from_ms": 0, "to_ms": 400}).json()["state"] == "missing"
 
 
-def test_a_frame_that_flickers_is_evened_out():
-    np = pytest.importorskip("numpy")
-    steady = cutout._steady(np.array([0., 0., 0.5]), np.array([1., .05, 1.]), np.array([0., 0., 1.]))
-    assert list(steady) == [0, .05, 1]
+def test_only_the_right_file_is_kept_as_the_model(monkeypatch, tmp_path):
+    monkeypatch.setattr(cutout, "MODEL", tmp_path / "models" / "one.onnx")
+    monkeypatch.setattr(cutout.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"made up"))
+    with pytest.raises(ValueError):
+        cutout.fetch()
+    assert not cutout.MODEL.exists()
+    monkeypatch.setattr(cutout, "SHA256", hashlib.sha256(b"made up").hexdigest())
+    cutout.fetch()
+    assert cutout.MODEL.read_bytes() == b"made up"
 
 
 def test_a_picture_found_on_pixabay_becomes_media_of_the_project(client, files, monkeypatch):

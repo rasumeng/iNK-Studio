@@ -636,9 +636,9 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
             grey = f"[{'moved' if split else 'outline'}{k}]format=gbrp,extractplanes=g"
             shows = f"overlay=0:0:format=rgb:enable='between(n,{first},{first + frames - 1})'"
             if edge:  # blurred and hardened again, the outline grows by about the blur
-                blur = height / 120
+                blur = height / 80
                 graph.append(f"{grey},split[grey{k}][wider{k}]")
-                graph.append(f"[wider{k}]gblur=sigma={blur:.1f},lut=y='clip((val-10)*8,0,255)'[border{k}]")
+                graph.append(f"[wider{k}]gblur=sigma={blur:.1f},lut=y='clip((val-16)*20,0,255)'[border{k}]")
                 graph.append(f"color=c=0xFBF8F1:s={width}x{height}:r={FPS},format=gbrp[paper{k}]")
                 graph.append(f"[paper{k}][border{k}]alphamerge[sheet{k}]")
                 graph.append(f"[{last}][sheet{k}]{shows}[lined{k}]")

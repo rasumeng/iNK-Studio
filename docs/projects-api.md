@@ -86,6 +86,26 @@ wide as `width`: the left half holds the colours premultiplied by alpha (over bl
 A player shows the left half and takes its opacity from the right; `thumb` and `strip` show the left half only. One
 that no saved revision uses may be removed.
 
+**Behind the speaker.** `behind: true` on a `Full` layer (capabilities: `"behind": true`; only `true` is stored) draws the
+speaker once more over it, cut out of the video, so a word stands behind their head, or they stand on a drawn background.
+In a project with the style `collage` they get a white cut-paper border. Without the cut-out model, or over a picture,
+title card or sound, the layer is in front as any other. `GET` and `POST /api/projects/{id}/assets/{asset_id}/cutout?from_ms=&to_ms=`
+(a stretch of a video, up to 60 s) answer `{state, share, error, megabytes, url}`; `state` is `missing` (the model has to be
+fetched first: `POST /api/cutout/model`, only when the author presses for it), `none`, `queued`, `running`, `error` or `ready`. The
+video at `url` is laid out as a graphic with alpha is.
+
+### Style
+
+`style` beside `name` and `ratio` is the id of one of `capabilities.styles` (`[{id, name, about, needs, ready}]`). A project
+that never chose one has none, which means `calm`; a save without it keeps the current one. An animated edit follows it, and
+it may change the colours of the footage.
+
+### Free pictures and clips
+
+`POST /api/stock/search {kind: "picture"|"clip", words, page}` answers `{hits: [{id, kind, preview, alt, seconds}], more}`;
+`POST /api/projects/{id}/assets/stock {kind, id}` downloads one of them and answers the new asset, whose `source` is
+`{"type": "import", "page": its address on Pixabay}`. Only when the author searches. Capabilities: `"stock"` is whether there is a key.
+
 Extract copies the layers whose `over` is inside the stretch, with their assets (graphics with their code). No proposal operation touches layers, only an
 animated edit does; pause cutting, proposals and restore keep them.
 
