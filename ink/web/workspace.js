@@ -110,7 +110,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     Object.assign(state, { revision: doc.revision, track_id: track.id, name: doc.name, ratio: doc.ratio,
       pieces:doc.tracks.find(t => t.kind === "captions") ?? null, cue:null,
       music:doc.tracks.find(t => t.kind === "music") ?? null, musicSelected:false,
-      layers:doc.tracks.find(t => t.kind === "layers") ?? null, layerId:null, assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
+      layers:doc.tracks.find(t => t.kind === "layers") ?? null, layerId:null, style:doc.style ?? "calm", assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
   }
   readProject(project);
 
@@ -387,7 +387,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (state.layers) tracks.push(state.layers);
     if (state.pieces) tracks.push(state.pieces);
     if (state.music) tracks.push(state.music);
-    return { name: state.name, ratio: state.ratio, tracks };
+    return { name: state.name, ratio: state.ratio, tracks, ...(limits.styles ? { style:state.style } : {}) };
   }
   let baseline = JSON.stringify(content());
   function indicate() {
@@ -519,8 +519,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
     importFiles([...e.dataTransfer.files]);
   };
   function snapshot() {
-    const { name, clips, selected, time, ratio } = state;
-    return { name, pieces:structuredClone(state.pieces), cue:structuredClone(state.cue), music:structuredClone(state.music), musicSelected:state.musicSelected, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
+    const { name, clips, selected, time, ratio, style } = state;
+    return { name, style, pieces:structuredClone(state.pieces), cue:structuredClone(state.cue), music:structuredClone(state.music), musicSelected:state.musicSelected, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
   }
   function remember() {
     pause(); state.undo.push(snapshot());
@@ -834,6 +834,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
       frames.set(url, { state:"error", error:error.message });
     }
     if (selected() && frameUrl(selected()) === url) stylePreview();
+    if (stands.some(s => s.url === url)) {
+      updateClock();
+      refreshStand?.();
+    }
   }
   function speakerX(data, time) {
     if (!data?.moves?.length || data.found === false) return .5;
@@ -918,6 +922,70 @@ function workspaceScreen(project, limits, previewOnly = false) {
       v.comes = from > 0 && !others.some(([a,b]) => a < from && from <= b);
       v.goes = to < ms(total()) && !others.some(([a,b]) => a <= to && to < b);
     }
+    // The speaker once more, cut out, over each layer that is behind them: a stretch of its own for every clip it crosses.
+    stands = [];
+    if (limits.behind) for (const v of schedule.filter(({l}) => l.behind)) {
+      let at = 0;
+      for (const [n,c] of state.clips.entries()) {
+        const from = Math.max(at, v.start), to = Math.min(at + length(c), v.start + length(v.l)), item = asset(c);
+        if (item.kind === "video" && item.status !== "missing" && to - from > .01) {
+          const source = time => c.in_ms + (time - at) * 1000;  // whole seconds, so that a small trim needs no new cut-out
+          const begin = Math.floor(source(from) / 1000) * 1000;
+          const end = Math.min(item.duration_ms, Math.ceil(source(to) / 1000) * 1000, begin + 60000);
+          const url = basePath + "/assets/" + c.asset_id + "/cutout?from_ms=" + begin + "&to_ms=" + end;
+          stands.push({ n, c, item, from, to, begin, url, at, index:v.index });
+          if (!frames.has(url)) requestFrame(url);
+        }
+        at += length(c);
+      }
+    }
+  }
+  let stands = [];
+  const speakers = new Map();
+  const paper = ["1","-1"].flatMap(d => [d + "px 0", "0 " + d + "px"])
+    .map(d => "drop-shadow(" + d.replace(/-?1px/, n => parseInt(n) * .4 + "cqh") + " 0 #fbf8f1)").join(" ");
+  function syncSpeakers(time) {
+    const wanted = stands.filter(s => s.from <= time + 1 && time < s.to && frames.get(s.url)?.state === "ready").slice(0, 2);
+    const key = s => s.url + s.n + ":" + s.index;
+    for (const [id,node] of speakers) if (!wanted.some(s => key(s) === id)) {
+      node.dispose?.();
+      node.remove();
+      speakers.delete(id);
+    }
+    for (const s of wanted) {
+      let node = speakers.get(key(s));
+      if (!node) {
+        const small = Math.min(1, 960 / s.item.height);
+        node = alphaPlayer({ width:Math.round(s.item.width * small), height:Math.round(s.item.height * small) });
+        if (node.decoder) node.decoder.src = frames.get(s.url).url;
+        node.className = "ws-speaker";
+        speakers.set(key(s), node);
+        overlay.append(node);
+      }
+      // laid out as stylePreview lays out the video
+      const p = s.c.props, follow = p.fit === "follow" && limits.framing;
+      node.classList.toggle("ws-follow", !!follow);
+      node.style.zIndex = 2 * s.index + 1;
+      node.style.objectFit = p.fit === "follow" ? "cover" : p.fit;
+      node.style.transform = follow ? "" : "scale(" + p.scale / 100 + ")";
+      node.style.setProperty("--aspect", s.item.width / s.item.height);
+      node.style.setProperty("--magnify", p.scale / 100);
+      const ms = s.c.in_ms + (Math.max(time, s.from) - s.at) * 1000;
+      if (follow) node.style.setProperty("--speaker", speakerX(frames.get(frameUrl(s.c)), ms) * 100 + "%");
+      node.style.filter = "brightness(" + p.brightness + "%) contrast(" + p.contrast + "%) saturate(" + p.saturation + "%)" +
+        (state.style === "collage" ? " " + paper : "");
+      const now = s.from <= time;
+      if (node.hidden === now) node.hidden = !now;
+      const video = node.decoder;
+      if (!video) continue;
+      const target = (now && playing && loaded === s.item ? media.currentTime : ms / 1000) - s.begin / 1000;
+      const late = target - video.currentTime;
+      if (Math.abs(late) > (playing && now ? .2 : .0001)) video.currentTime = target;
+      // a seek for every small drift would stutter, and a drift shows as a double edge
+      video.playbackRate = playing ? 1 + Math.max(-.2, Math.min(.2, late * 4)) : 1;
+      if (playing && now && video.paused) video.play().catch(() => {});
+      if (!playing || !now) video.pause();
+    }
   }
   // How much of a layer is there, from 0 to 1.
   function presence({l,start,comes,goes}, time) {
@@ -956,7 +1024,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         overlay.append(node);
       }
       const [x,y,w,h] = limits.places[l.place];
-      const box = `left:${100*x}%;top:${100*y}%;width:${100*w}%;height:${100*h}%;z-index:${index}`;
+      const box = `left:${100*x}%;top:${100*y}%;width:${100*w}%;height:${100*h}%;z-index:${2 * index}`;
       if (node.dataset.box !== box) node.style.cssText = node.dataset.box = box;
       const there = presence(entry, time);
       if (l.place === "Top") node.style.transform = `translateY(${-100 * (1 - gently(there))}%)`;
@@ -1010,6 +1078,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }
     }
     if (schedule.length || players.size) syncLayers(state.time);
+    if (stands.length || speakers.size) syncSpeakers(state.time);
     const c = selected(), t = state.time - offset(state.selected);
     readout.textContent = clock(state.time) + " / " + clock(total());
     if (previewOnly) ruler.value = state.time;
@@ -2098,8 +2167,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const captionKeys = () => limits.captions ? limits.captions.props : ["captions","caption_style","caption_place"].filter(key => limits.props[key]?.choices);
   const spokenClips = () => state.clips.filter(c => ["video","audio"].includes(asset(c).kind));
   const onlyThis = el("input", { type:"checkbox" });
+  let refreshStand;
   function showInspector() {
-    refreshSplit = null;
+    refreshSplit = refreshStand = null;
     if (state.cue && !state.clips.some(c => c.id === state.cue.clipId)) state.cue = null;
     if (state.cue && pane === "Clip") {
       inspector.replaceChildren();
@@ -2135,7 +2205,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
       for (const value of Object.keys(limits.places))
         place.append(el("option", { value, text:value === "Top" ? "Top half" : value }));
       place.value = layer.place;
-      place.onchange = () => { remember(); layer.place = place.value; renderCut(); };
+      place.onchange = () => {
+        remember();
+        layer.place = place.value;
+        if (layer.place !== "Full") delete layer.behind;
+        renderCut();
+      };
       inspector.append(el("h3", { text:asset(layer).name }));
       if (graphic(asset(layer))) {
         const hide = el("input", { type:"checkbox" });
@@ -2148,6 +2223,35 @@ function workspaceScreen(project, limits, previewOnly = false) {
         };
         inspector.append(el("label", {}, hide, "Hide captions while it shows"), hint("To change what it draws, ask for it under AI."));
       } else inspector.append(el("label", {}, "Place", place));
+      if (limits.behind && layer.place === "Full") {
+        const stand = el("input", { type:"checkbox" }), about = hint(""), get = button("Get it", async () => {
+          get.disabled = true;
+          try {
+            await api("/api/cutout/model", { method:"POST" });
+            for (const s of stands) requestFrame(s.url);
+          } catch (error) { notice.textContent = error.message; get.disabled = false; }
+        });
+        stand.checked = !!layer.behind;
+        stand.onchange = () => {
+          remember();
+          if (stand.checked) layer.behind = true;
+          else delete layer.behind;
+          renderCut();
+        };
+        refreshStand = () => {
+          const mine = stands.filter(s => s.index === layers().indexOf(layer)).map(s => frames.get(s.url));
+          const data = mine.find(d => d?.state !== "ready");
+          get.hidden = data?.state !== "missing";
+          get.disabled = false;
+          about.textContent = !layer.behind ? "" : !mine.length ? "There is no video under this to stand in front." :
+            !data ? "" : data.state === "missing" ? "This needs a free tool on the laptop (" + data.megabytes + " MB). Until then it shows in front." :
+            data.state === "error" ? data.error || "You could not be cut out." :
+            "Cutting you out…" + (data.share == null ? "" : " " + Math.round(data.share * 100) + "%");
+          about.hidden = !about.textContent;
+        };
+        refreshStand();
+        inspector.append(el("label", { class:"ws-only" }, stand, "Behind the speaker"), about, get);
+      }
       function seconds(label, value, min, max, apply) {
         const input = el("input", { type:"number", step:.001, min:min/1000, max:max/1000, value:value/1000 });
         input.onchange = () => {

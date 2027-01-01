@@ -4,11 +4,16 @@ import pytest
 
 from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
 from test_layers import _layer, _picture, _tracks
-from test_projects import _clip, _import, _new, _save, files  # noqa: F401
+from test_projects import _clip, _import, _media, _new, _save, files  # noqa: F401
 from test_sequence import _render, _video, _wait
 from test_server import client  # noqa: F401
 
 from ink import cutout, frame, projects, stock, words
+
+
+@pytest.fixture
+def red(tmp_path):
+    return _media(tmp_path, "red.png", "-f", "lavfi", "-i", "color=red:size=320x320", "-frames:v", "1")
 
 
 @pytest.fixture
@@ -33,9 +38,9 @@ def _near(a, b, most=12):
     return all(abs(x - y) <= most for x, y in zip(a, b))
 
 
-def _project(client, files, ratio="1:1", style=None, **more):
-    project = _new(client, ratio=ratio)
-    video, image = (_import(client, project, files[k]).json() for k in ("video", "image"))
+def _project(client, files, picture=None, **more):
+    project = _new(client, ratio="1:1")
+    video, image = (_import(client, project, f).json() for f in (files["video"], picture or files["image"]))
     return _save(client, project, tracks=_tracks(
         project, [_clip(video, 0, 2000, fit="cover")], _layer(image, video, 500, end=1000, **more))).json(), video
 
@@ -50,9 +55,9 @@ def test_only_a_layer_that_fills_the_screen_can_be_behind(client, files):
         assert _save(client, saved, tracks=[saved["tracks"][0], {"kind": "layers", "clips": [layer]}]).status_code == 400
 
 
-def test_the_speaker_is_drawn_over_a_layer_that_is_behind(client, files, person, tmp_path):
-    front, _ = _project(client, files)
-    behind, _ = _project(client, files, behind=True)
+def test_the_speaker_is_drawn_over_a_layer_that_is_behind(client, files, red, person, tmp_path):
+    front, _ = _project(client, files, red)
+    behind, _ = _project(client, files, red, behind=True)
     covered = _video(client, _render(client, front, "preview"), tmp_path)
     view = _render(client, behind, "preview")
     assert view["state"] == "done", view["error"]
@@ -68,14 +73,18 @@ def test_the_speaker_is_drawn_over_a_layer_that_is_behind(client, files, person,
             assert _near(stood(x, y), over(x, y))  # beside them the layer
     done = len(person)
     assert done == 30
+    paper = _save(client, behind, style="collage").json()
+    lined = _picture(_video(client, _render(client, paper, "preview"), tmp_path), 1)
+    assert _near(lined(276, 270), (251, 248, 241), 30) and _near(lined(340, 270), over(340, 270))  # a white border
+    assert len(person) == done
     _render(client, behind, "export")  # the same frames are not looked at again
     assert len(person) == done
 
 
-def test_without_the_model_the_layer_is_in_front(client, files, monkeypatch, tmp_path):
+def test_without_the_model_the_layer_is_in_front(client, files, red, monkeypatch, tmp_path):
     monkeypatch.setattr(cutout, "model_path", lambda: None)
-    front, _ = _project(client, files)
-    behind, _ = _project(client, files, behind=True)
+    front, _ = _project(client, files, red)
+    behind, _ = _project(client, files, red, behind=True)
     a, b = (_picture(_video(client, _render(client, p, "preview"), tmp_path), 1) for p in (front, behind))
     assert all(_near(a(x, 270), b(x, 270)) for x in (60, 200, 340, 480))
 
