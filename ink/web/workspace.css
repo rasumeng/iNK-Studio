@@ -141,7 +141,7 @@
 .ws-segment [data-edge=out_ms] {right:0}
 .ws-subs span {flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:32px;border-radius:6px}
 .ws-subs span:not(:empty) {background:var(--accent-bg);color:var(--accent);box-shadow:inset 0 0 0 1px var(--surface);text-indent:6px}
-.ws-caption {position:absolute;inset-inline:8%;bottom:10%;text-align:center;text-wrap:balance;color:white;font:600 calc(6.4cqmin * var(--size,1))/1.25 system-ui,"Segoe UI",sans-serif;
+.ws-caption {position:absolute;inset-inline:8%;bottom:10%;text-align:center;text-wrap:balance;color:white;font:600 calc(6.4cqmin * var(--size,1))/1.25 "Bricolage Grotesque",system-ui,sans-serif;
   text-shadow:0 0 .3em black,0 .06em .12em black;pointer-events:none;overflow-wrap:anywhere}
 .ws-canvas.portrait .ws-caption {bottom:26%}
 .ws-canvas .ws-caption[data-place=High] {top:8%;bottom:auto}

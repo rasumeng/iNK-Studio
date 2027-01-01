@@ -30,7 +30,7 @@ SCRAP = 500  # ms: a caption hidden by a graphic does not come back for less tha
 ACROSS = 0.05  # seconds the sound before a jump cut runs on under what comes after it
 BLEND = 4  # frames the picture before a "Soft" cut takes to go
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 7  # part of a render's id: a new number draws everything again
+DRAWN = 8  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 

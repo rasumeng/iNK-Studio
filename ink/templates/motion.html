@@ -20,7 +20,7 @@
   .art { position: absolute; left: 0; top: 0; width: 100%; overflow: hidden; visibility: hidden; }
   /* As in sequence.html, so that what is measured here is what the video shows. */
   #caption { position: absolute; margin: 0; left: 8%; right: 8%; bottom: 10%; text-align: center; text-wrap: balance; color: #fff;
-    font: 600 calc(6.4vmin * var(--size, 1))/1.25 system-ui, "Segoe UI", sans-serif; text-shadow: 0 0 .3em #000, 0 .06em .12em #000; }
+    font: 600 calc(6.4vmin * var(--size, 1))/1.25 "Bricolage Grotesque", system-ui, sans-serif; text-shadow: 0 0 .3em #000, 0 .06em .12em #000; }
   @media (orientation: portrait) { #caption { bottom: 26%; } }
   #caption.Punchy { font-size: calc(9.1vmin * var(--size, 1)); font-weight: 800; text-transform: uppercase; }
   #caption.Highlight { font-size: calc(7.4vmin * var(--size, 1)); font-weight: 800; }
@@ -60,12 +60,14 @@
   let film, arts = [], errors = [], W, H;
   const complain = (i, e) => { const text = `graphic ${film.shots[i].n}: ${e?.message || e}`; if (!errors.includes(text)) errors.push(text); };
 
-  /* data: {"theme", "shots": [{n, place, height, length, words, html, css, js, face}], "safe"}; sizes in pixels. */
+  /* data: {"theme", "motion": {enter, exit, ease}, "shots": [{n, place, height, length, words, html, css, js, face}], "safe"}; sizes in pixels. */
   function start(data) {
     film = data;
     W = innerWidth;
     H = innerHeight;
     for (const [name, value] of Object.entries(film.theme)) $("film").style.setProperty("--" + name, value);
+    const { enter, exit, ease } = film.motion;
+    for (const [name, value] of Object.entries({ enter: enter + "s", exit: exit + "s", ease })) $("film").style.setProperty("--" + name, value);
     arts = film.shots.map((shot, i) => {
       const host = document.createElement("div");
       host.className = "art";
@@ -90,6 +92,15 @@
     });
   }
 
+  /* Whatever the code names, its letters are in one of the style's fonts. */
+  const first = (family) => String(family).split(",")[0].replace(/["']/g, "").trim();
+  function inStyle(body) {
+    const ours = ["display", "body", "note"].map((k) => first(film.theme[k]));
+    for (const e of body.querySelectorAll("*"))
+      if (!e.closest("style,script") && !ours.includes(first(getComputedStyle(e).fontFamily)))
+        e.style.setProperty("font-family", "var(--body)", "important");
+  }
+
   /* Show graphic i, or none with -1, t seconds after it begins. */
   function seek(i, t) {
     clock = t;
@@ -104,6 +115,7 @@
       for (const svg of root.querySelectorAll("svg")) { svg.pauseAnimations(); svg.setCurrentTime(t); }
       if (draw) draw(t, body);
     } catch (e) { complain(i, e); }
+    inStyle(body);
   }
 
   /* As in sequence.html. */
