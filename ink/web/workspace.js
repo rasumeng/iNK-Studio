@@ -531,8 +531,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (!state.clips.length) state.ratio = nearestRatio(item, limits, state.ratio);
     state.selected = state.clips.length;
     state.time = total();
-    state.clips.push({ id: newClipId(), asset_id: item.id, in_ms: 0, out_ms: item.duration_ms ?? 5000,
-      props: Object.fromEntries(Object.entries(limits.props).map(([key, spec]) => [key, spec.default])) });
+    const props = Object.fromEntries(Object.entries(limits.props).map(([key, spec]) => [key, spec.default]));
+    const captioned = ["video","audio"].includes(item.kind) && spokenClips().find(c => c.props.captions === "On");
+    if (captioned) for (const key of captionKeys()) props[key] = captioned.props[key];
+    state.clips.push({ id: newClipId(), asset_id: item.id, in_ms: 0, out_ms: item.duration_ms ?? 5000, props });
     renderCut();
   }
   function addCard() {
@@ -1286,8 +1288,14 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (control.type === "number") return;
       if (!saved) remember();
       saved = true;
-      props[key] = key === "fade_ms" ? Math.round(+control.value * 1000) :
+      const made = key === "fade_ms" ? Math.round(+control.value * 1000) :
         control.type === "range" ? +control.value : control.value;
+      // Captions are for the whole video: a cut talk is many clips, and words must not stop at the first cut.
+      if (key.startsWith("caption") && !onlyThis.checked) for (const clip of spokenClips()) {
+        for (const k of captionKeys()) clip.props[k] = props[k] ?? limits.props[k].default;
+        clip.props[key] = made;
+      }
+      props[key] = made;
       if (key === "captions") captionOptions.hidden = props.captions !== "On";
       if (key === "fit" && props.fit === "follow" && frames.get(frameUrl(c))?.state === "error")
         frames.delete(frameUrl(c));
@@ -1594,6 +1602,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     words();
   }
   const captionOptions = el("div", { class:"ws-caption-options" });
+  const captionKeys = () => ["captions","caption_style","caption_place"].filter(key => limits.props[key]?.choices);
+  const spokenClips = () => state.clips.filter(c => ["video","audio"].includes(asset(c).kind));
+  const onlyThis = el("input", { type:"checkbox" });
   function showInspector() {
     behind = false;
     const c = selected(), item = c && asset(c);
@@ -1667,18 +1678,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
       group("Colour",range("Brightness","brightness",0,200),range("Contrast","contrast",0,200),range("Saturation","saturation",0,200)));
     if (timed && limits.props.captions) {
       inspector.append(field("Captions","captions",["Off","On"]));
-      const keys = ["caption_style","caption_place"].filter(key => limits.props[key]?.choices);
+      const keys = captionKeys().slice(1);
+      onlyThis.checked = false;
+      if (spokenClips().length > 1) inspector.append(el("label", { class:"ws-only" }, onlyThis, "Only this clip"));
       captionOptions.replaceChildren();
       captionOptions.hidden = c.props.captions !== "On";
       for (const key of keys) captionOptions.append(field(key === "caption_style" ? "Style" : "Place", key, limits.props[key].choices));
-      if (keys.length && state.clips.length > 1) captionOptions.append(button("Use for all clips", () => {
-        remember();
-        for (const clip of state.clips) {
-          if (!["video","audio"].includes(asset(clip).kind)) continue;
-          for (const key of ["captions", ...keys]) clip.props[key] = c.props[key] ?? limits.props[key].default;
-        }
-        renderCut();
-      }));
       if (keys.length) inspector.append(captionOptions);
     }
     inspector.append(group("Title",field("Title","text"),range("Size","size",2,18),range("Position","y",10,90),

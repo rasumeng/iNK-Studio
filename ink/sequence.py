@@ -21,8 +21,9 @@ TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
 FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
 KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "veryfast", 18)}  # (size, x264 preset, quality)
+SOFT = 0.012  # seconds the sound takes to come and go at a cut, which would click otherwise
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 3  # part of a render's id: a new number draws everything again
+DRAWN = 4  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
@@ -306,9 +307,12 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                     if a < b:
                         over.append((one, a - done, b - a, a - one["first"]))
                 segment = tmp / f"{n:04}.mkv"
+                ends = [not (beside and beside["asset_id"] == c["asset_id"] and beside[theirs] == c[ours])
+                        for beside, theirs, ours in ((clips[n - 1] if n else None, "out_ms", "in_ms"),
+                                                     (clips[n + 1] if n + 1 < len(clips) else None, "in_ms", "out_ms"))]
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
                          lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow,
-                         over)
+                         over, ends)
                 segments.append(segment)
                 done += count
         finally:
@@ -366,7 +370,8 @@ def _colours(p):
 
 
 def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None,
-             follow=None, over=()):
+             follow=None, over=(), ends=(False, False)):
+    """ends: whether the sound begins and stops here, rather than running on from and into the clips beside it."""
     seconds, start = count / FPS, c["in_ms"] / 1000
     safe = ["-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file"]
     inputs, graph, source = [], [], None
@@ -392,7 +397,8 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
             w, h = w + w % 2, h + h % 2
             across = f":x='{frame.crop(follow)}'"
         graph.append(f"color=c=0x{props['background'][1:]}:s={width}x{height}:r={FPS},format=rgb24[back]")
-        graph.append(f"[{source}:v:0]fps={FPS},{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},"
+        # start_time: a seek can land just after a frame, and the gap before the next one would show the background
+        graph.append(f"[{source}:v:0]fps={FPS}:start_time=0,{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},"
                      f"crop={min(w, width)}:{min(h, height)}{across}[pic]")
         graph.append("[back][pic]overlay=(W-w)/2:(H-h)/2:format=rgb[base]")
     last = "base"
@@ -447,7 +453,9 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
     samples = count * RATE // FPS
     if sound:
         graph.append(f"[{source}:a:0]aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
-                     f"volume={props['volume'] / 100},apad,atrim=end_sample={samples}[a]")
+                     f"volume={props['volume'] / 100},apad,atrim=end_sample={samples}"
+                     + (f",afade=t=in:d={SOFT}" if ends[0] else "")
+                     + (f",afade=t=out:st={max(0, seconds - SOFT)}:d={SOFT}" if ends[1] else "") + "[a]")
     else:
         graph.append(f"anullsrc=r={RATE}:cl=stereo,atrim=end_sample={samples}[a]")
     recording._run([*(a for one in inputs for a in one), "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",
