@@ -10,7 +10,7 @@ from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F4
 from test_sequence import _pixel, _render, _video, _wait
 from test_server import client  # noqa: F401
 
-from ink import helper, motion, projects, recording, style
+from ink import blocks, helper, motion, projects, recording, style
 from ink.reel import find_ffmpeg
 
 HEARD = {"words": [["Pelicans", 0.1], ["carry", 0.4], ["carry", 0.7], ["buckets.", 1.0], ["Gulls", 1.4], ["laugh.", 1.7]], "quiet": []}
@@ -226,3 +226,39 @@ def test_a_project_keeps_the_style_it_chose(client, files):
     assert save(3).json()["style"] == "page"  # a page that does not know of styles keeps it
     assert save(3, style="loud").status_code == 400
     assert [s["id"] for s in projects.capabilities()["styles"]] == list(style.STYLES)
+
+
+def test_a_ready_made_shot_is_written_by_the_studio(client, root, files, editor, tmp_path):
+    project, _, url = _setup(client, files)
+    body = {k: project[k] for k in ("name", "ratio", "tracks")}
+    revision = client.put(url, json={**body, "base_revision": 2, "style": "page"}).json()["revision"]
+    editor[1][:] = [{"say": "A page.", "shots": [{"from": 0, "to": 3, "block": "page", "gold": [1], "place": "top"}]}]
+    made = _ask(client, url, revision)
+    assert made["state"] == "ready", made["error"]
+    assert '"page"' in editor[0][0][0] and len(editor[0]) <= 2
+    assert made["graphics"] and made["unsaid"] == []
+    [layer] = made["result"]["tracks"][1]["clips"]
+    code = projects.graphic_code(root, project["id"], layer["asset_id"])
+    assert code["block"] == "page" and "Pelicans" in code["html"] and layer["captions"] is False
+
+
+@pytest.mark.parametrize("name", list(blocks.BLOCKS))
+def test_every_ready_made_shot_shows_the_said_words_in_the_style(name):
+    said = [{"word": w} for w in ("Gulls", "<b>laugh</b>", "loudly")]
+    shot = motion.clean({"shots": [{"from": 0, "to": 2, "block": name, "gold": [1]}]}, 3,
+                        make=lambda s: blocks.build(s, said, (1080, 1920), None, {"left": 70, "right": 940, "top": 200, "bottom": 1500},
+                                                    "#ffb83d"))["shots"][0]
+    assert "&lt;b&gt;" in shot["html"] and "<b>" not in shot["html"] and shot["block"] == name and not shot["captions"]
+    with pytest.raises(ValueError, match="shot 1"):
+        motion.clean({"shots": [{"from": 0, "to": 2, "block": "nothing"}]}, 3, make=lambda s: blocks.build(
+            s, said, (1080, 1920), None, {}, "#ffb83d"))
+
+
+def test_a_style_sets_the_captions_unless_the_author_chose():
+    props = dict(projects.DEFAULT_PROPS)
+    slowed = style.captioned(props, style.STYLES["slowed"])
+    assert (slowed["caption_style"], slowed["caption_place"], slowed["caption_y"]) == ("Word", "Free", 66)
+    assert style.captioned(slowed, style.STYLES["camcorder"])["caption_style"] == "Clean"  # what a style set gives way
+    assert style.captioned({**props, "caption_color": "#00ff00"}, style.STYLES["camcorder"])["caption_color"] == "#00ff00"
+    for one in style.STYLES.values():
+        projects._props(style.captioned(props, one))
