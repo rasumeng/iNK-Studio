@@ -190,7 +190,7 @@ def start(root, config, project_id, asset, work=listen):
 
 
 QUICK = 0.4  # seconds: a caption on screen for less is only a flash, and so is a gap between two
-MOST = {"Clean": 8, "Punchy": 3, "Highlight": 5}  # words a caption shows at once
+MOST = {"Clean": 8, "Punchy": 3, "Highlight": 5, "Word": 1}  # words a caption shows at once
 # A line that ends on one of these leaves the reader waiting for the next.
 HANGING = {"a", "an", "the", "to", "of", "in", "on", "at", "for", "with", "from", "by", "than", "and", "but", "or", "if", "that", "it", "is",
            "was", "are", "my", "your", "his", "her", "our", "their", "its", "he", "she", "we", "they", "i", "you", "this",

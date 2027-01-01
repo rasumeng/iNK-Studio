@@ -48,7 +48,7 @@ NUMBERS = {  # prop: (default, lowest, highest)
 }
 CHOICES = {"fit": ("contain", "cover", "follow"), "motion": ("None", "Fade", "Rise"),  # follow keeps the speaker in view
            "captions": ("Off", "On"),  # "On" shows the words heard in the recording
-           "caption_style": ("Clean", "Punchy", "Highlight"), "caption_place": ("Low", "High", "Free"),
+           "caption_style": ("Clean", "Punchy", "Highlight", "Word"), "caption_place": ("Low", "High", "Free"),
            "join": ("Cut", "Soft")}  # Soft: the picture before blends into this clip. The first is the default
 COLORS = {"color": "#ffffff", "background": "#202844", "caption_color": "#ffffff", "caption_mark": "#ffd84d"}
 DEFAULT_PROPS = {**{k: v[0] for k, v in NUMBERS.items()}, **{k: v[0] for k, v in CHOICES.items()}, **COLORS, "text": ""}

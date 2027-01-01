@@ -20,7 +20,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from ink import clip, editor, frame, helper, paint, projects, proposals, sequence, style, voice, words
+from ink import blocks, clip, editor, frame, helper, paint, projects, proposals, sequence, style, voice, words
 
 PAGE = Path(__file__).parent / "templates" / "motion.html"
 FPS = sequence.FPS
@@ -64,9 +64,9 @@ def _seconds(doc):
 
 # --- the plan ----------------------------------------------------------------------------------------------------
 
-def clean(plan, count, before=None, look=None):
+def clean(plan, count, before=None, look=None, make=None):
     """The plan, checked, with every part it may leave out filled in. before: the plan it corrects, whose shots it may
-    name with {"keep": number} instead of writing them again. look: the author's style; the plan cannot change it."""
+    name with {"keep": number} instead of writing them again. look: the author's style; the plan cannot change it. make: writes the code of a ready-made shot (blocks.build)."""
     if not isinstance(plan, dict):
         raise ValueError("the plan must be a JSON object")
     before = before or {}
@@ -119,7 +119,7 @@ def clean(plan, count, before=None, look=None):
             if type(shot["keep"]) is not int or not 1 <= shot["keep"] <= len(old):
                 raise ValueError(f"shot {i} keeps shot {shot['keep']}, which does not exist")
             shot = {**old[shot["keep"] - 1], **{k: v for k, v in shot.items() if k != "keep"}}
-        out["shots"].append(_shot(shot, i, word))
+        out["shots"].append(_shot(shot, i, word, make))
     out["shots"].sort(key=lambda s: s["from"])
     for one, after in zip(out["shots"], out["shots"][1:]):
         if after["from"] <= one["to"]:
@@ -156,10 +156,21 @@ def _props_of(look):
     return {("captions" if k == "hide" else f"caption_{k}"): ("Off" if v else "On") if k == "hide" else v for k, v in look.items()}
 
 
-def _shot(shot, i, word):
+def _shot(shot, i, word, make=None):
+    block = shot.get("block")
+    if block and not shot.get("html"):
+        first, last = word(shot.get("from"), f"shot {i}"), word(shot.get("to"), f"shot {i}")
+        if not make or first > last:
+            raise ValueError(f"shot {i} ends before it starts" if make else f"shot {i}: there is no ready-made shot here")
+        try:
+            shot = make(shot)
+        except ValueError as e:
+            raise ValueError(f"shot {i}: {e}") from None
     out = {"from": word(shot.get("from"), f"shot {i}"), "to": word(shot.get("to"), f"shot {i}"),
            "place": shot.get("place", "over"), "captions": shot.get("captions", True) is not False,
            "zoom": shot.get("zoom", 1), "idea": " ".join(str(shot.get("idea") or "").split())[:500]}
+    if block in list(blocks.BLOCKS):
+        out["block"] = block  # the studio wrote its code
     if out["from"] > out["to"]:
         raise ValueError(f"shot {i} ends before it starts")
     if out["place"] not in list(PLACES):
@@ -389,7 +400,7 @@ def _room(canvas, props):
     """(the area to keep to, top and bottom of the captions), in pixels, as sequence.html lays captions out."""
     width, height = canvas
     small, upright = min(canvas), height > width
-    size = {"Clean": 6.4, "Punchy": 9.1, "Highlight": 7.4}[props["caption_style"]] * small / 100 * props["caption_size"] / 100
+    size = {"Clean": 6.4, "Punchy": 9.1, "Highlight": 7.4, "Word": 12}[props["caption_style"]] * small / 100 * props["caption_size"] / 100
     tall = round(2.5 * size)  # two lines
     if props["caption_place"] == "High":
         top = round(height * (0.16 if height / width >= 1.25 else 0.08))
@@ -511,18 +522,19 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
                 seen = page.run(f"look({i})")
                 shown[i] |= set(seen["said"])
                 made[i] = [max(pair) for pair in zip(made[i], (seen[k] for k in ("words", "drawings", "wide", "high")))]
-                wrong += [f"graphic {shot['n']} at {t:.1f} s: {w}" for w in seen["found"]]
+                if not shot.get("block"):  # the studio's own shots are laid out on purpose
+                    wrong += [f"graphic {shot['n']} at {t:.1f} s: {w}" for w in seen["found"]]
                 pictures.append(page.see(type="jpeg", quality=80))
             wrong += [f"graphic {s['n']} is only words: draw what the sentence is about" for s, (text, shapes, _, _)
-                      in zip(drawn[1:], made[1:]) if text and not shapes]  # the opening may be a line of words
+                      in zip(drawn[1:], made[1:]) if text and not shapes and not s.get("block")]  # the opening may be a line of words
             wrong += [f"graphic {s['n']} has the whole canvas and leaves most of it empty: its drawing takes {wide:.0%} of the width and "
                       f"{high:.0%} of the height there is. Draw it larger, with thicker lines" for s, (_, shapes, wide, high) in zip(drawn, made)
-                      if s["place"] == "away" and shapes and (wide < 0.6 or high < 0.5)]
+                      if s["place"] == "away" and shapes and not s.get("block") and (wide < 0.6 or high < 0.5)]
             wrong += page.run("errors")
         finally:
             browser.close()
-    wrong += [w for w in map(_rushed, drawn) if w]
-    wrong += [f"graphic {s['n']}: {w}" for s in drawn for w in style.strays(s["html"] + s["css"] + s["js"], look or style.CALM)]
+    wrong += [w for w in map(_rushed, [s for s in drawn if not s.get("block")]) if w]
+    wrong += [f"graphic {s['n']}: {w}" for s in drawn if not s.get("block") for w in style.strays(s["html"] + s["css"] + s["js"], look or style.CALM)]
     known, unsaid = {t for w in said for t in editor._tokens(w["word"])}, []
     for shot, texts in zip(drawn, shown):
         new = [t for text in sorted(texts) for t in editor._tokens(text) if t not in known and not t.isdigit()]
@@ -549,6 +561,8 @@ def _before(root, project_id, doc, said):
         # The code names words by the numbers they had then.
         moved = {old: str(numbers[tuple(key)]) for old, key in code["named"].items() if tuple(key) in numbers}
         shot = {k: code[k] for k in ("place", "captions", "idea", "html", "css", "js")}
+        if code.get("block"):
+            shot["block"] = code["block"]
         for part in ("html", "css", "js"):
             shot[part] = re.sub(r"(--w|\bat\()(\d+)", lambda m: m[1] + moved.get(m[2], m[2]), shot[part])
         shots.append({**shot, "from": first, "to": last, "zoom": 1, "captions": layer.get("captions", True)})
@@ -604,9 +618,7 @@ def _run(root, config, project_id, record, note, tell, made):
     talking = [c for c in doc["tracks"][0]["clips"] if c["id"] in {w["clip"] for w in said}]
     props = {**projects.DEFAULT_PROPS, **next((c["props"] for c in talking if c["props"]["captions"] == "On"),
                                               {**talking[0]["props"], **CAPTIONS})}
-    # The style's caption colours, unless the author gave these captions colours of their own.
-    mine = {f"caption_{k}": v for k, v in ours["captions"].items()}
-    props.update({k: v for k, v in mine.items() if props[k] == projects.DEFAULT_PROPS[k]})
+    props = style.captioned(props, ours)
     canvas = sequence.SIZES[doc["ratio"]]
     seconds = _seconds(doc)
     times = [seconds * (i + 0.5) / LOOKS for i in range(LOOKS)]
@@ -636,7 +648,8 @@ def _run(root, config, project_id, record, note, tell, made):
             answer = answer_of(text, pictures, maker)
             tell(0.13)
             try:
-                return clean(editor.read_answer(answer), len(said), latest, ours)
+                return clean(editor.read_answer(answer), len(said), latest, ours,
+                             lambda shot: blocks.build(shot, said, canvas, face, safe, ours["captions"]["mark"]))
             except ValueError as e:
                 if attempt:
                     raise ValueError(f"{helper.NAMES[who]}'s plan could not be used: {e}") from None
@@ -701,7 +714,8 @@ def _run(root, config, project_id, record, note, tell, made):
         note(f"Drawing {len(drawn)} graphic(s) on this laptop")
         for shot, path in zip(drawn, draw_all(drawn, plan["theme"], canvas, tmp, lambda share: tell(0.2 + 0.75 * share),
                                           ours["motion"])):
-            code = {**{k: shot[k] for k in ("keys", "place", "captions", "idea", "html", "css", "js")}, "theme": plan["theme"],
+            code = {**{k: shot[k] for k in ("keys", "place", "captions", "idea", "html", "css", "js", "block") if k in shot},
+                    "theme": plan["theme"],
                     "named": {n: said[int(n)]["key"] for n in shot["words"]}}
             asset = projects.add_graphic(root, project_id, path, f"Graphic {len(layers) + 1}", shot["place"] == "over", code)
             made.append(asset["id"])
@@ -833,7 +847,8 @@ Only one JSON object, nothing before or after it:
  "shots": [{{"from": first word number, "to": last word number, "place": "top", "captions": true, "zoom": 1,
             "idea": "the picture, and what changes in it on which word number", "html": "...", "css": "...", "js": "..."}}]}}
 "caption_look" is the look of all captions, and everything in it may be left out: then it stays as it is. "style" is Clean (up
-to 8 words), Punchy (3 words, large capitals) or Highlight (5 words, a box of the colour "mark" behind the word being said).
+to 8 words), Punchy (3 words, large capitals), Highlight (5 words, a box of the colour "mark" behind the word being said) or Word (one
+large word at a time).
 Their colours come from the author's style: leave them, and when asked for others, say in "say" that the author can
 change them in the editor. "place" is Low, High, or Free with its middle at "x" and "y", in percent of the canvas. The studio
 has put the captions clear of the face: leave "place" out unless you have a reason. "size" is 50 to 200 percent. Choose what
