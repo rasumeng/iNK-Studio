@@ -142,3 +142,32 @@ def test_stills_are_the_clips_alone_in_the_order_asked(client, root, tmp_path, b
     for picture, colour in zip(pictures, [(0x33, 0x66, 0x99), GREEN, (0x33, 0x66, 0x99), GREEN]):
         _close(picture[1](90, 270), colour)
     assert not list((root / ".projects" / project["id"] / "renders").iterdir())
+
+
+def test_a_drawing_that_fills_the_screen_dissolves_and_a_top_one_slides(client, root, tmp_path, base):
+    project, under = base
+    graphic = _graphic(tmp_path, root, project, alpha=False)
+    for place in ("Full", "Top"):
+        layer = _layer(graphic, under, 500, end=1000, place=place)
+        saved = _save(client, project, tracks=_tracks(project, [_clip(under, 0, 2000)], layer)).json()
+        project = saved
+        view = _render(client, saved, "preview")
+        assert view["state"] == "done", view["error"]
+        video = subprocess.run([find_ffmpeg(), "-v", "error", "-i", str(_video(client, view, tmp_path)), "-vf", "scale=32:18,format=gray",
+                                "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        frames = [video[i:i + 576] for i in range(0, len(video), 576)]
+        change = [sum(abs(a - b) for a, b in zip(one, two)) / 576 for one, two in zip(frames, frames[1:])]
+        full = sum(abs(a - b) for a, b in zip(frames[10], frames[30])) / 576
+        assert full > 8 and max(change) < 0.45 * full
+        assert frames[10] == frames[14] or max(change[10:13]) < 1  # nothing before its first frame
+
+
+def test_the_mark_is_only_on_an_export_that_asks_for_it(client, base):
+    project, under = base
+    saved = _save(client, project, tracks=[{"id": project["tracks"][0]["id"], "kind": "sequence", "clips": [_clip(under, 0, 1000)]}]).json()
+    url = f"/api/projects/{project['id']}/renders"
+    asked = {"revision": saved["revision"], "kind": "export"}
+    plain, marked = (client.post(url, json={**asked, **more}).json() for more in ({}, {"mark": True}))
+    assert plain["id"] != marked["id"] and not plain["mark"] and marked["mark"]
+    assert client.post(url, json={**asked, "kind": "preview", "mark": True}).json()["mark"] is False
+    assert client.post(url, json={**asked, "mark": "yes"}).status_code == 400

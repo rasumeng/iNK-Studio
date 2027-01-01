@@ -127,7 +127,8 @@ def _flat(folder, name, colour, size="320x180", seconds=3, *more):
 
 
 @pytest.mark.parametrize("place", ["Full", "Top", "Corner"])
-def test_a_layer_is_drawn_in_its_box_across_a_cut(client, tmp_path, place):
+def test_a_layer_is_drawn_in_its_box_across_a_cut(client, tmp_path, place, monkeypatch):
+    monkeypatch.setattr(projects, "EASE", 0)  # the frames where it is there as a whole
     base = _media(tmp_path, "base.mp4", "-f", "lavfi", "-i", "color=c=0x208040:size=320x320:rate=30:duration=3",
                   "-f", "lavfi", "-i", "sine=duration=3", "-shortest",
                   "-vf", "scale=out_color_matrix=bt709,format=yuv420p", "-colorspace", "bt709")

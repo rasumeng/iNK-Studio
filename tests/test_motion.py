@@ -1,6 +1,7 @@
 """The animated edit of a timeline, with made-up words and media and an editor whose answers are written here."""
 
 import json
+import subprocess
 
 import pytest
 
@@ -10,6 +11,7 @@ from test_sequence import _pixel, _render, _video, _wait
 from test_server import client  # noqa: F401
 
 from ink import helper, motion, projects, recording
+from ink.reel import find_ffmpeg
 
 HEARD = {"words": [["Pelicans", 0.1], ["carry", 0.4], ["carry", 0.7], ["buckets.", 1.0], ["Gulls", 1.4], ["laugh.", 1.7]], "quiet": []}
 BOX = {"css": ".a{position:absolute;left:300px;top:300px;width:480px;height:200px;background:#ff0000;animation:in .1s var(--w1) both}"
@@ -65,7 +67,7 @@ def test_an_animated_edit_is_a_proposal_of_cuts_captions_and_layers(client, root
     view = _render(client, done, "preview")
     assert view["state"] == "done", view["error"]
     out = _video(client, view, tmp_path)
-    red, green = _pixel(out, 0.9, 270, 200), _pixel(out, 0.9, 40, 200)
+    red, green = _pixel(out, 0.5, 270, 200), _pixel(out, 0.5, 40, 200)
     assert red[0] > 200 and red[1] < 60 and green[1] > 200 and green[0] < 60  # the graphic, and the theme behind it
     assert client.get(f"{url}/assets/{layer['asset_id']}/media").status_code == 200
 
@@ -164,3 +166,32 @@ def test_a_suggestion_can_be_changed_before_it_is_applied(client, files, editor)
     assert [client.post(use, json=j).status_code for j in ({}, {"base_revision": 1}, {"base_revision": "3"})] == [409, 409, 400]
     done = client.post(use, json={"base_revision": now["revision"]}).json()["project"]  # the author agreed to replace it
     assert done["ratio"] == "1:1" and done["revision"] == now["revision"] + 1
+
+
+def test_captions_go_under_the_chin_and_back_to_low_when_there_is_no_room():
+    low = {**projects.DEFAULT_PROPS, "captions": "On"}
+    face = {"left": 200, "right": 570, "top": 850, "bottom": 1350}
+    moved = motion._below((1080, 1920), low, face)
+    assert moved["caption_place"] == "Free" and motion._room((1080, 1920), moved)[1][0] >= 1350
+    for other in (None, {**face, "top": 300, "bottom": 800}, {**face, "bottom": 1600}):
+        assert motion._below((1080, 1920), low, other) == low
+
+
+def test_the_editor_is_told_where_the_light_changes(client, root, files, editor, tmp_path):
+    path = tmp_path / "light.mp4"
+    subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:size=320x320:rate=30:d=1", "-f", "lavfi", "-i",
+                    "color=c=0x000030:size=320x320:rate=30:d=1", "-f", "lavfi", "-i", "sine=duration=2", "-filter_complex",
+                    "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2:a", "-pix_fmt", "yuv420p", path], check=True)
+    project = _new(client, ratio="9:16")
+    video = _import(client, project, path).json()
+    _save(client, project, ratio="9:16", tracks=_clips(project, _clip(video, 0, 2000, fit="cover")))
+    made = _ask(client, f"/api/projects/{project['id']}", 2)
+    assert made["state"] == "ready", made["error"]
+    assert "0.0 to 1.0 s (words 0 to 2): red" in editor[0][0][0] and "1.0 to 2.0 s (words 3 to 5): blue" in editor[0][0][0]
+
+
+def test_a_small_drawing_on_a_full_canvas_is_sent_back(client, files, editor):
+    _, _, url = _setup(client, files)
+    editor[1][:] = [{**PLAN, "shots": [{**PLAN["shots"][0], "place": "away"}]}]
+    _ask(client, url, 2)
+    assert "leaves most of it empty" in editor[0][1][0]

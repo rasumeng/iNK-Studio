@@ -20,7 +20,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from ink import clip, editor, frame, helper, paint, projects, proposals, sequence, words
+from ink import clip, editor, frame, helper, paint, projects, proposals, sequence, voice, words
 
 PAGE = Path(__file__).parent / "templates" / "motion.html"
 FPS = sequence.FPS
@@ -406,6 +406,57 @@ def _room(canvas, props):
     return safe, (top, top + tall)
 
 
+def _below(canvas, props, face):
+    """The look of the captions, moved to just under the chin when their usual low place is on the speaker's face."""
+    top, bottom = _room(canvas, props)[1]
+    if props["caption_place"] != "Low" or not face or not face["top"] < bottom or top >= face["bottom"] + 20:
+        return props
+    middle = face["bottom"] + 30 + (bottom - top) / 2
+    if middle + (bottom - top) / 2 > canvas[1] * 0.83:  # a phone writes over what is lower
+        return props
+    return {**props, "caption_place": "Free", "caption_x": 50, "caption_y": round(100 * middle / canvas[1])}
+
+
+def _light(root, config, project_id, doc, said):
+    """What the editor is told about where the light in the video changes, which a few stills do not show."""
+    folder, assets = projects._folder(root, project_id), {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
+    spans, t0 = [], 0.0  # [start, end, how many looks, r, g, b]
+    for c in doc["tracks"][0]["clips"]:
+        seconds, asset = (c["out_ms"] - c["in_ms"]) / 1000, assets.get(c["asset_id"])
+        path = asset and asset["kind"] == "video" and projects._media(root, config, folder, asset)
+        raw = clip._ffmpeg("-ss", c["in_ms"] / 1000, "-t", seconds, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file",
+                           "-i", path, "-map", "0:v:0", "-vf", "fps=4,scale=8:8:flags=area,format=rgb24", "-f", "rawvideo", "-") if path else b""
+        for k in range(len(raw) // 192):
+            tile, at = raw[192 * k:192 * k + 192], t0 + k / 4
+            now = [sum(tile[i::3]) / 64 for i in range(3)]
+            if spans and sum(abs(a - b) for a, b in zip(now, spans[-1][3:])) < 24:
+                n = spans[-1][2]
+                spans[-1] = [spans[-1][0], at + 0.25, n + 1, *((old * n + new) / (n + 1) for old, new in zip(spans[-1][3:], now))]
+            else:
+                spans.append([at, at + 0.25, 1, *now])
+        t0 += seconds
+    lights = []  # [start, end, tint, brightness]
+    for start, end, _, *rgb in spans:
+        if end - start < 0.5:  # on its way from one light to the next
+            continue
+        strong = max(range(3), key=lambda i: rgb[i])
+        tint = ("red", "green", "blue")[strong] if rgb[strong] > 1.2 * sorted(rgb)[1] else "no strong colour"
+        bright = round(sum(rgb) / 7.65)
+        if lights and lights[-1][2] == tint and abs(lights[-1][3] - bright) < 4:
+            lights[-1][1] = end
+        else:
+            lights.append([start, end, tint, bright])
+    if len(lights) < 2:
+        return ""
+    rows = []
+    for start, end, tint, bright in lights:
+        inside = [n for n, w in enumerate(said) if start <= w["at"] < end]
+        rows.append(f"{start:.1f} to {end:.1f} s" + (f" (words {inside[0]} to {inside[-1]})" if inside else "")
+                    + f": {tint}, brightness {bright} of 100")
+    return ("\nThe light in the video changes, measured: " + "; ".join(rows[:30]) + ". When the author asks for something about the light, "
+            "go by these words, and cover all of a stretch.")
+
+
 def _rushed(shot):
     """What to tell the editor when a graphic is gone before its last change was seen, or None."""
     named = re.findall(r"(?:--w|\bat\()(\d+)", shot["html"] + shot["css"] + shot["js"])
@@ -430,7 +481,7 @@ def _caption(root, project_id, doc, seconds):
     for line in words.lines(heard, began, ended, c["props"]["caption_style"], pieces):
         look = {**c["props"], **line["props"]}
         if line["start_ms"] <= at - began < line["end_ms"] and look["captions"] == "On":
-            return line["text"], look
+            return line["text"], {**look, "stays": line["props"].get("caption_place") == "Free"}
     return "", None
 
 
@@ -442,7 +493,7 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
     labels = [f"graphic {drawn[i]['n']}, {t:.1f} s in" for i, t in moments]
     times = [drawn[i]["start"] + t for i, t in moments]
     unders = sequence.stills(root, config, project_id, doc, [round(t * 1000) for t in times])
-    pictures, wrong, shown, made = [], [], [set() for _ in drawn], [[0, 0] for _ in drawn]
+    pictures, wrong, shown, made = [], [], [set() for _ in drawn], [[0, 0, 0, 0] for _ in drawn]
     with sync_playwright() as p:
         browser = paint._launch(p)
         try:
@@ -458,11 +509,14 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
                     raise ValueError(f"{e} (graphic {shot['n']})") from None
                 seen = page.run(f"look({i})")
                 shown[i] |= set(seen["said"])
-                made[i] = [max(made[i][0], seen["words"]), max(made[i][1], seen["drawings"])]
+                made[i] = [max(pair) for pair in zip(made[i], (seen[k] for k in ("words", "drawings", "wide", "high")))]
                 wrong += [f"graphic {shot['n']} at {t:.1f} s: {w}" for w in seen["found"]]
                 pictures.append(page.see(type="jpeg", quality=80))
-            wrong += [f"graphic {s['n']} is only words: draw what the sentence is about" for s, (text, shapes)
+            wrong += [f"graphic {s['n']} is only words: draw what the sentence is about" for s, (text, shapes, _, _)
                       in zip(drawn[1:], made[1:]) if text and not shapes]  # the opening may be a line of words
+            wrong += [f"graphic {s['n']} has the whole canvas and leaves most of it empty: its drawing takes {wide:.0%} of the width and "
+                      f"{high:.0%} of the height there is. Draw it larger, with thicker lines" for s, (_, shapes, wide, high) in zip(drawn, made)
+                      if s["place"] == "away" and shapes and (wide < 0.6 or high < 0.5)]
             wrong += page.run("errors")
         finally:
             browser.close()
@@ -553,10 +607,12 @@ def _run(root, config, project_id, record, note, tell, made):
     times = [seconds * (i + 0.5) / LOOKS for i in range(LOOKS)]
     first = sequence.stills(root, config, project_id, doc, [round(t * 1000) for t in times])
     face = find_face(first, canvas)
+    props = _below(canvas, props, face)
     safe, band = _room(canvas, props)
     sheets = paint.sheets(first, [f"{t:.1f} s" for t in times])
     tell(0.12)
-    base = _brief(said, record["request"], canvas, face, safe, band, doc, old)
+    base = _brief(said, record["request"], canvas, face, safe, band, doc, old,
+                  _light(root, config, project_id, doc, said))
     changing = f"\n\n# Your plan so far\n{json.dumps(before, ensure_ascii=False)}\n\n{AGAIN}" if before else ""
     spent = {"input": 0, "output": 0, "dollars": None}
     director, _, maker = (record.get("model") or helper.models(who, config)[1]).rpartition("+")
@@ -666,7 +722,7 @@ def _run(root, config, project_id, record, note, tell, made):
 
 # --- what the editor is told ------------------------------------------------------------------------------------
 
-def _brief(said, request, canvas, face, safe, band, doc, graphics):
+def _brief(said, request, canvas, face, safe, band, doc, graphics, light=""):
     width, height = canvas
     lines, line = [], []
     for n, w in enumerate(said):
@@ -689,7 +745,7 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics):
                         ("[RIGHT]", safe["right"]), ("[SEAM]", round(height * 0.485) - (band[1] - band[0]) - 20)):
         guide = guide.replace(name, str(value))
     return (f"{guide}\n\n# This video\n{where} Captions take y = {band[0]} to {band[1]}. An \"over\" graphic stays clear of both. When "
-            f"there is no room for it, use \"top\".{own}\n\n# What the author asked for\n"
+            f"there is no room for it, use \"top\".{own}{light}\n\n# What the author asked for\n"
             f"{request or 'Nothing special: make the edit you would be proud of.'}\n\n# What is said, as number:word\n" + "\n".join(lines))
 
 
@@ -746,7 +802,7 @@ Go through the talk sentence by sentence, and read each one as it will sound aft
   cuts. The studio already cuts pauses and ums.
 - Every cut makes the speaker jump, and many of them make a video restless. Cut a whole sentence or phrase rather than a word
   here and there, and leave a small stumble in when it is over in a moment. ‖ in the list of words is where the picture jumps
-  already. A jump under an "away" graphic is not seen, and one where a "top" or a zoom begins or ends looks meant: start or end
+  already. A jump under an "away" graphic is not seen, and one where a zoom begins or ends looks meant: start or end
   shots there when the words allow it.
 - The ending closes the thought. When the last words only announce something that the video does not show ("and the verse
   is ..."), cut them, and end on the last strong line. Nothing that has to be read arrives in the last second and a half.
@@ -766,7 +822,7 @@ Only one JSON object, nothing before or after it:
  "theme": {{"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF", "display": font, "body": font}},
  "captions": true, or false only when the author asks for none,
  "drop": [[first word number, last word number, "why"]],
- "caption_look": {{"style": "Highlight", "place": "Low", "size": 100, "color": "#FFFFFF", "mark": "#FFD84D"}},
+ "caption_look": {{"style": "Highlight", "size": 100, "color": "#FFFFFF", "mark": "#FFD84D"}},
  "caption_pieces": [{{"from": word number, "to": word number, "size": 150, ...}}],
  "misheard": [[word number, "what was probably said"]],
  "shots": [{{"from": first word number, "to": last word number, "place": "top", "captions": true, "zoom": 1,
@@ -775,7 +831,8 @@ Fonts: {", ".join(editor.FONTS)}.
 
 "caption_look" is the look of all captions, and everything in it may be left out: then it stays as it is. "style" is Clean (up
 to 8 words), Punchy (3 words, large capitals) or Highlight (5 words, a box of the colour "mark" behind the word being said).
-"place" is Low, High, or Free with its middle at "x" and "y", in percent of the canvas. "size" is 50 to 200 percent. Choose what
+"place" is Low, High, or Free with its middle at "x" and "y", in percent of the canvas. The studio has put the captions clear of the
+face: leave "place" out unless you have a reason. "size" is 50 to 200 percent. Choose what
 suits this speaker and the theme, readable first.
 "caption_pieces" sets single captions apart: those words become one caption with a look of its own, in the same fields, or with
 "hide": true none at all. Use it for the two or three lines that carry the video: larger, in the accent colour, or moved to the
@@ -792,7 +849,10 @@ place. The author is asked about each, and the captions stay as they are until t
   that, which suits a line that matters.
 - "top": the graphic has the top half, a canvas of [W] x [HALF], and the speaker moves down into the lower half. Captions sit
   just above the seam, so keep everything above y = [SEAM].
-- "away": only the graphic, [W] x [H], while the voice goes on.
+- "away": only the graphic, [W] x [H], while the voice goes on. Use the whole canvas: the drawing takes at least two thirds of
+  its width and most of the height there is, with lines of 16 px or more. A small drawing on a dark screen looks unfinished.
+The studio lets "away" dissolve and "top" slide in and out, in about a quarter of a second at each end: do not draw that yourself,
+and let nothing that matters happen in it. A jump cut is hidden best well inside an "away" graphic, half a second from its ends.
 Write "idea" before the code, in one or two plain sentences, and then draw exactly that.
 
 How the code runs: html goes in <div class="stage">, which fills the canvas, and css applies only to this shot. Behind it

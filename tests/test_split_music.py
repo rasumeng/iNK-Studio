@@ -127,7 +127,8 @@ def test_a_song_longer_than_the_video_fades_at_its_end(client, tmp_path):
     assert _frames(out) == 90
 
 
-def test_the_picture_moves_down_under_a_top_layer(client, tmp_path):
+def test_the_picture_moves_down_under_a_top_layer(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(projects, "EASE", 0)  # the frames where it is there as a whole
     base = _media(tmp_path, "band.mp4", "-f", "lavfi", "-i", "color=c=0x208040:size=320x320:rate=30:duration=3", "-vf",
                   "drawbox=y=100:h=20:w=iw:color=red:t=fill,scale=out_color_matrix=bt709,format=yuv420p",
                   "-colorspace", "bt709")

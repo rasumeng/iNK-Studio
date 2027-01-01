@@ -276,24 +276,27 @@ function workspaceScreen(project, limits, previewOnly = false) {
         silent.map(a => a.name).join(", ") : "";
     }
     warn();
+    const mark = el("input", { type:"checkbox", checked:localStorage.inkMark !== "off",
+      onchange: () => { localStorage.inkMark = mark.checked ? "on" : "off"; } });
+    if (limits.mark) choices.append(el("label", {}, mark, 'Add a small "Edited by iNK Studio" at the top'));
     const send = button("Export video", () => {
       if (posting) return;
       if (state.dirty || saving || revision !== state.revision) {
         return afterSave(() => review(state));
       }
-      submit("export", revision, checks.filter(c => c.checked).map(c => c.value));
+      submit("export", revision, checks.filter(c => c.checked).map(c => c.value), limits.mark && mark.checked);
     }, "primary");
     choices.append(warning, send);
     (checks[0] || send).focus();
   }
-  async function submit(kind, revision = state.revision, own_audio = []) {
+  async function submit(kind, revision = state.revision, own_audio = [], mark = false) {
     if (posting) return;
     openOutput((kind === "preview" ? "Preview" : "Export") + " · v" + revision);
     posting = true;
     indicate();
     choices.append(hint("Requesting video…"));
     try {
-      const record = await api(path, { json: { revision, kind, own_audio }, signal: life.signal });
+      const record = await api(path, { json: { revision, kind, own_audio, ...(mark ? { mark } : {}) }, signal: life.signal });
       if (life.signal.aborted) return;
       display([record], false);
       listRenders();
@@ -906,6 +909,25 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function scheduleLayers() {
     schedule = layers().map((l,index) => ({ l, index, start:layerStart(state.clips, l), item:asset(l) }))
       .filter(({start,item}) => start !== null && item.status !== "missing");
+    // As projects.eased has it: what changes the whole picture comes and goes gently, unless another one is there too.
+    const ms = s => Math.round(s * 1000);
+    const whole = schedule.filter(({l,item}) => l.place === "Top" || l.place === "Full" && graphic(item) && !item.alpha);
+    for (const v of whole) {
+      const from = ms(v.start), to = Math.min(ms(total()), from + ms(length(v.l)));
+      const others = whole.filter(o => o !== v).map(o => [ms(o.start), ms(o.start) + ms(length(o.l))]);
+      v.comes = from > 0 && !others.some(([a,b]) => a < from && from <= b);
+      v.goes = to < ms(total()) && !others.some(([a,b]) => a <= to && to < b);
+    }
+  }
+  // How much of a layer is there, from 0 to 1.
+  function presence({l,start,comes,goes}, time) {
+    const e = limits.ease;
+    return e ? Math.max(0, Math.min(1, comes ? (time - start) / e : 1, goes ? (start + length(l) - time) / e : 1)) : 1;
+  }
+  const gently = u => u * u * (3 - 2 * u);
+  function splitAt(time) {
+    return Math.max(0, ...schedule.filter(({start,l}) => l.place === "Top" && start <= time && time < start + length(l))
+      .map(v => gently(presence(v, time))));
   }
   function syncLayers(time) {
     const visible = schedule.filter(({start,l}) => time >= start && time < start + length(l));
@@ -921,7 +943,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       node.remove();
       players.delete(id);
     }
-    for (const {l,start,item,index} of wanted) {
+    for (const entry of wanted) {
+      const {l,start,item,index} = entry;
       let node = players.get(l.id);
       if (!node) {
         node = graphic(item) && item.alpha ? alphaPlayer(item) : document.createElement(item.kind === "video" ? "video" : "img");
@@ -935,6 +958,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
       const [x,y,w,h] = limits.places[l.place];
       const box = `left:${100*x}%;top:${100*y}%;width:${100*w}%;height:${100*h}%;z-index:${index}`;
       if (node.dataset.box !== box) node.style.cssText = node.dataset.box = box;
+      const there = presence(entry, time);
+      if (l.place === "Top") node.style.transform = `translateY(${-100 * (1 - gently(there))}%)`;
+      else node.style.opacity = there;
       if (node.hidden !== (time < start)) node.hidden = time < start;
       if (item.kind !== "video") continue;
       const video = node.decoder || node;
@@ -977,7 +1003,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     refreshSplit?.();
     if (limits.music) syncMusic();
     if (limits.split) {
-      const shift = topAt(state.time) ? limits.split * 100 + "cqh" : "0px";
+      const shift = limits.split * 100 * splitAt(state.time) + "cqh";
       if (canvas.dataset.shift !== shift) {
         canvas.dataset.shift = shift;
         canvas.style.setProperty("--split", shift);
@@ -999,11 +1025,18 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const run = captionRun(c), said = c.in_ms + ms - run.in_ms;
     const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= said && said < l.end_ms);
     const look = line?.props ? { ...c.props, ...line.props } : c.props;
-    const seam = !!(line && look.caption_place !== "Free" && topAt(state.time));
-    if (limits.captions && line) styleLine(look, line);
+    // One that was given a place of its own stays there; the others go above the seam.
+    const seam = !!(line && line.props?.caption_place !== "Free" && topAt(state.time));
+    if (limits.captions && line) styleLine(seam ? { ...look, caption_place:"Low" } : look, line);
     if (caption.classList.contains("ws-seam") !== seam) caption.classList.toggle("ws-seam", seam);
+    // What is left of a caption after a graphic that hid it, when that is too short to read: SCRAP in sequence.py.
+    const scrap = end => {
+      if (!line) return false;
+      const from = state.time - (said - line.start_ms) / 1000, to = state.time + (line.end_ms - said) / 1000;
+      return from < end && end < to && to < end + .5;
+    };
     const suppressed = limits.graphics && schedule.some(({start,l}) =>
-      l.captions === false && state.time >= start && state.time < start + length(l));
+      l.captions === false && state.time >= start && (state.time < start + length(l) || scrap(start + length(l))));
     caption.hidden = !line || look.captions === "Off" || !!suppressed;
     if (line !== shownLine) {
       shownLine = line;

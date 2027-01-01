@@ -10,7 +10,7 @@ from test_projects import _clip, _save, files  # noqa: F401
 from test_sequence import _level_of, _render, _video
 from test_server import client  # noqa: F401
 
-from ink import cuts, proposals, words
+from ink import cuts, proposals, sequence, words
 from ink.reel import find_ffmpeg
 
 SAID = [[w, 200 + i * 250] for i, w in enumerate("Gulls steal chips. Pelicans carry buckets over the harbor.".split())]
@@ -82,3 +82,22 @@ def test_a_cut_moves_to_pictures_that_match_inside_the_silence(tmp_path):
                     "-map", "[v]", "-map", "[a]", "-pix_fmt", "yuv420p", path], check=True)
     stop, go = cuts.settle(path, 1.3, 2.5, 0.2, 2.5, 1.3, 3.8)  # mirrored about t = 2
     assert 1 <= stop <= 1.65 and 2.2 <= go <= 2.85 and stop + go == pytest.approx(4, abs=0.12)
+
+
+def test_lines_end_where_a_part_of_the_sentence_does():
+    said = [[w, i * 250] for i, w in enumerate("Everything grows from the soil and lives by its water and returns to its roots.".split())]
+    assert [line["text"] for line in words.lines(said, 0, 5000)] == [
+        "Everything grows from the soil", "and lives by its water", "and returns to its roots."]
+
+
+def test_what_is_left_of_a_hidden_caption_does_not_flash(tmp_path):
+    class Page:
+        def evaluate(self, *a): drawn.append(a)
+        def screenshot(self, path, **k): path.write_bytes(b"")
+
+    line = {"words": [{"text": "Hm", "start_ms": 0}], "start_ms": 0, "end_ms": 1000, "props": {}}
+    for until, length in ((800, 0.8), (400, 1.0)):
+        drawn = []
+        props = {"caption_style": "Clean", "captions": "On", "caption_place": "Low"}
+        listed = sequence._captions(Page(), tmp_path, 0, [line], 2, props, hides=[(0, until)])
+        assert f"duration {length:.3f}" in listed.read_text("utf-8")
