@@ -20,15 +20,18 @@ def _setup(client, files, monkeypatch, **props):
     return saved, video, f"/api/projects/{project['id']}"
 
 
-def test_the_strip_is_forty_equal_tiles(client, files, monkeypatch, tmp_path):
+def test_a_strip_is_a_row_of_equal_tiles(client, files, monkeypatch, tmp_path):
     _, video, url = _setup(client, files, monkeypatch)
-    r = client.get(f"{url}/assets/{video['id']}/strip")
+    r = client.get(f"{url}/assets/{video['id']}/strip", params={"every_ms": 250, "part": 0})
     assert r.status_code == 200 and "max-age" in r.headers["cache-control"]
     (tmp_path / "strip.jpg").write_bytes(r.content)
     about = projects.inspect(tmp_path / "strip.jpg")
     assert about["height"] == 96 and about["width"] % projects.STRIP == 0 and about["width"] > 96 * projects.STRIP
     sound = _import(client, {"id": url.split("/")[-1]}, files["audio"]).json()
-    assert client.get(f"{url}/assets/{sound['id']}/strip").status_code == 404
+    assert client.get(f"{url}/assets/{sound['id']}/strip", params={"every_ms": 250, "part": 0}).status_code == 404
+    at = f"{url}/assets/{video['id']}/strip"
+    assert client.get(at, params={"every_ms": 300, "part": 0}).status_code == 400
+    assert [client.get(at, params={"every_ms": 250, "part": p}).status_code for p in (-1, 50)] == [404, 404]
 
 
 def test_words_are_heard_corrected_and_captioned(client, files, monkeypatch):

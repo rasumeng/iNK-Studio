@@ -37,7 +37,9 @@ SPLIT = 0.25  # of the canvas height: how far the picture moves down under a "To
 TRACKS = ("sequence", "layers", "captions", "music")  # in this order, each at most once
 SONG_VOLUME, SONG_FADE_MS = 20, 1500
 MAX_IMPORT = 2_000_000_000
-STRIP = 40  # frames in the timeline's strip of a video
+STRIP = 20  # frames in one strip of a video for the timeline
+STEPS = [250 * 2 ** k for k in range(12)]  # ms from one of them to the next, the closest first
+_PICTURES = ThreadPoolExecutor(4)  # shared, so that a timeline asking for many strips does not start a program for each frame
 NUMBERS = {  # prop: (default, lowest, highest)
     "volume": (100, 0, 100), "brightness": (100, 0, 200), "contrast": (100, 0, 200), "saturation": (100, 0, 200),
     "scale": (100, 100, 220), "size": (8, 2, 18), "y": (50, 10, 90), "fade_ms": (600, 100, 3000),
@@ -84,7 +86,7 @@ def capabilities():
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
-            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True, "graphics": True,
+            "strip": {"frames": STRIP, "steps": STEPS}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True, "graphics": True,
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -645,10 +647,12 @@ def _video(root, config, project_id, asset_id):
     return folder, asset, path
 
 
-def _small(path, seconds, alpha=False):
-    """The frame at this time as a small JPEG. Of a graphic with alpha only the colour half is shown."""
-    return clip._ffmpeg("-ss", seconds, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
-                        "-map", "0:v:0", "-frames:v", 1, "-vf", ("crop=iw/2:ih:0:0," if alpha else "") + "scale=-2:96", "-f", "image2pipe", "-c:v", "mjpeg",
+def _small(path, seconds, alpha=False, row=None):
+    """The frame at this time as a small JPEG. Of a graphic with alpha only the colour half is shown.
+    row: ms from one frame to the next, for STRIP of them side by side, read in one go."""
+    return clip._ffmpeg("-ss", seconds, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", *(("-t", row * STRIP / 1000) if row else ()), "-i", path,
+                        "-map", "0:v:0", "-frames:v", 1, "-vf", (f"fps={1000 / row}," if row else "") + ("crop=iw/2:ih:0:0," if alpha else "")
+                        + "scale=-2:96" + (f",tile={STRIP}x1" if row else ""), "-f", "image2pipe", "-c:v", "mjpeg",
                         "-q:v", 5, "-pix_fmt", "yuvj420p", "-")
 
 
@@ -664,21 +668,37 @@ def thumb(root, config, project_id, asset_id, at_ms):
     return out
 
 
-def strip(root, config, project_id, asset_id):
-    """One JPEG of STRIP equal tiles in a row: tile i is the video at duration * (i + 0.5) / STRIP. Made once."""
+def strip(root, config, project_id, asset_id, every_ms, part):
+    """One JPEG of STRIP equal tiles in a row: tile i is the video at every_ms * (part * STRIP + i + 0.5). Made once."""
+    if every_ms not in STEPS:
+        raise ValueError(f"every_ms must be one of {STEPS}")
     folder, asset, path = _video(root, config, project_id, asset_id)
-    out = folder / "thumbs" / f"{asset['id']}-strip.jpg"
+    if not 0 <= part * STRIP * every_ms < asset["duration_ms"]:
+        raise LookupError("the video ends before that")
+    out = folder / "thumbs" / f"{asset['id']}-{every_ms}-{part}.strip.jpg"
     if out.is_file():
         return out
 
-    def frame(i):
+    if every_ms <= 2000:  # so close together, reading the whole stretch is quicker than looking for each frame
         try:
-            return _small(path, asset["duration_ms"] * (2 * i + 1) / (2 * STRIP) / 1000, asset.get("alpha"))
+            row = _PICTURES.submit(_small, path, (part * STRIP + 0.5) * every_ms / 1000, asset.get("alpha"), every_ms).result()
+        except RuntimeError:
+            row = b""
+        if row:
+            out.parent.mkdir(exist_ok=True)
+            jobs.replace(_temporary(out, row), out)
+            return out
+
+    def frame(i):
+        start = every_ms * (part * STRIP + i)
+        if start >= asset["duration_ms"]:
+            return b""
+        try:
+            return _small(path, min(start + every_ms / 2, max(start, asset["duration_ms"] - 100)) / 1000, asset.get("alpha"))
         except RuntimeError:
             return b""
 
-    with ThreadPoolExecutor(4) as pool:
-        frames = list(pool.map(frame, range(STRIP)))
+    frames = list(_PICTURES.map(frame, range(STRIP)))
     previous = next((f for f in frames if f), None)
     if not previous:
         raise LookupError("there is no picture of that")

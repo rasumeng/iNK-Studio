@@ -25,6 +25,9 @@
 .ws-look .ws-stage {height:auto;grid-template-rows:min(45dvh,420px) auto auto auto}
 .ws-look .ws-row {flex-wrap:wrap;justify-content:space-between}
 .ws-ai p:empty {display:none}
+.ws-refine {display:grid;gap:8px}
+.ws-refine label {display:grid;gap:4px}
+.ws-refine textarea {width:100%}
 .cut-map {display:grid;grid-template-columns:62px minmax(0,1fr);gap:5px;margin-top:12px;align-items:center;font:12px var(--sans)}
 .cut-strip {position:relative;height:44px;background:var(--surface);border-radius:6px;overflow:hidden}
 .cut-strip::after {position:absolute;content:"";left:var(--position);inset-block:0;width:2px;background:var(--accent);pointer-events:none}
@@ -128,7 +131,8 @@
   padding:0;background:var(--chip);border:1px solid var(--surface);cursor:grab;text-align:left;touch-action:none}
 .workspace .ws-lane .ws-segment[aria-pressed=true] {box-shadow:inset 0 0 0 3px var(--accent)}
 .ws-segment:focus-visible {outline-offset:-5px}
-.ws-film {position:absolute;inset-block:3px;background-size:100% 100%;pointer-events:none}
+.ws-film {position:absolute;inset:3px 0;overflow:hidden;pointer-events:none}
+.ws-film span {position:absolute;inset-block:0;background-repeat:no-repeat}
 .ws-label {position:absolute;bottom:5px;left:12px;max-width:calc(100% - 24px);padding:2px 6px;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;font:12px var(--sans);color:white;background:#111a;border-radius:4px}
 .ws-segment [data-edge] {position:absolute;inset-block:0;width:16px;background:var(--accent);cursor:ew-resize}
@@ -268,7 +272,8 @@
 .ws-proposals progress {width:100%}
 @media(min-width:900px) {
   dialog.ws-look.ws-output {width:min(94vw,1400px);max-height:98dvh}
-  .ws-look .ws-stage {grid-template-rows:calc(100dvh - 215px) auto auto auto}
+  .ws-look .ws-stage {grid-template-rows:calc(100dvh - 300px) auto auto auto}
+  .ws-look .ws-refine {grid-template-columns:1fr auto;align-items:end}
 }
 .ws-subs:has(.ws-line) {position:relative;height:34px;overflow:hidden}
 .workspace .ws-subs .ws-line {position:absolute;top:1px;display:block;min-width:0;height:32px;min-height:0;padding:2px 5px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;background:var(--accent-bg);color:var(--accent);font-size:13px}

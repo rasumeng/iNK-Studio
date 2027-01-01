@@ -229,7 +229,7 @@ def propose(root, project_id, payload):
 
 def prepare(root, project_id, payload):
     """Record that the author asked Claude or Codex. Nothing is sent until run, or motion.run for an animated edit."""
-    projects._keys(payload, ("base_revision", "who", "request", "model", "animate"), "a request")
+    projects._keys(payload, ("base_revision", "who", "request", "model", "animate", "from"), "a request")
     animate = payload.get("animate", False)
     if type(animate) is not bool:
         raise ValueError("animate is true or false")
@@ -237,15 +237,25 @@ def prepare(root, project_id, payload):
     if who not in WHO:
         raise ValueError(f"who is one of: {', '.join(WHO)}")
     request = projects._text(payload.get("request", ""), "request", MAX_REQUEST).strip()
-    if not request and not animate:
+    if not request and ("from" in payload or not animate):
         raise ValueError("say what should change")
+    if "from" in payload:
+        prior = read(root, project_id, payload["from"])
+        if prior["state"] != "ready" or prior["base_revision"] != _base(payload):
+            raise projects.Conflict("that suggestion is not open any more, or the timeline changed since")
     record, doc = _start(root, project_id, _base(payload), who=who, request=request,
                          model=payload.get("model") or "", sent={"to": helper.NAMES[who], "what": ANIMATE_SENDS if animate else SENDS},
-                         animate=animate)
+                         animate=animate, **({"from": payload["from"]} if "from" in payload else {}))
     if not doc["tracks"][0]["clips"]:
         raise ValueError("there is nothing to edit: add a clip and save")
     _write(root, project_id, record)
     return record
+
+
+def ground(root, project_id, record):
+    """The timeline an editor starts from: the saved one, or the suggestion it is asked to change."""
+    doc = projects.revision(root, project_id, record["base_revision"])
+    return {**doc, **read(root, project_id, record["from"])["result"]} if record.get("from") else doc
 
 
 def prepare_pauses(root, project_id, payload):
@@ -453,8 +463,10 @@ def stills(root, config, project_id, doc):
                 at = c["in_ms"] + total * (2 * i + 1) // (2 * LOOKED_AT) - before
                 if path and c["in_ms"] <= at < c["out_ms"]:
                     out = Path(tmp) / f"look{len(found)}.jpg"
-                    looks.append(_frame(path, at, box, out))
-                    found.append((out, f"{c['asset_id']} at {at} ms"))
+                    look = _frame(path, at, box, out)
+                    if look:  # nothing is drawn after the last frame, just before the end
+                        looks.append(look)
+                        found.append((out, f"{c['asset_id']} at {at} ms"))
             before += length
         picked = _pick(looks)
         if not picked:
@@ -501,7 +513,7 @@ def run(root, config, project_id, record):
     """Ask the model, check its operations, and let it correct them once. Nothing in the project changes."""
     record = copy.deepcopy(record)
     try:
-        doc = projects.revision(root, project_id, record["base_revision"])
+        doc = ground(root, project_id, record)
         assets = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
         for a in _used(root, project_id, doc):
             if a["kind"] in ("video", "audio") and words.cached(root, project_id, a) is None:
@@ -531,7 +543,7 @@ def run(root, config, project_id, record):
                     raise ValueError(f"{helper.NAMES[record['who']]} did not give changes the studio can make") from None
                 asked = f"{prompt}\n\nYour last answer was refused: {e}\nAnswer again."
         if ops:
-            _ready(record, doc, result, ops)
+            _ready(record, projects.revision(root, project_id, record["base_revision"]), result, ops)
             record["activity"].append(f"Checked {len(ops)} operation(s)")
         else:  # nothing to apply: it must not look like a proposal
             record.update(state="failed", error=f"Nothing was changed. {record['summary']}".strip())
@@ -542,17 +554,21 @@ def run(root, config, project_id, record):
         _write(root, project_id, record)
 
 
-def decide(root, config, project_id, proposal_id, accept):
-    """Apply a ready proposal as a new revision, or reject it. Returns (proposal, project or None)."""
+def decide(root, config, project_id, proposal_id, accept, over=None):
+    """Apply a ready proposal as a new revision, or reject it. Returns (proposal, project or None).
+    over: the revision the author agreed to put it in place of, when that is not the one it was made from."""
     record = read(root, project_id, proposal_id)
     if record["state"] not in (("ready",) if accept else ("ready", "failed", "working")):
         raise projects.Conflict(f"this proposal is {record['state']}")
     project = None
     if accept:  # a save from base_revision: it is refused if anything was saved since
         project = projects.save(root, config, project_id,
-                                {"base_revision": record["base_revision"], **record["result"]})
+                                {"base_revision": record["base_revision"] if over is None else over, **record["result"]})
     record["state"] = "applied" if accept else "rejected"
     _write(root, project_id, record)
     if not accept and record.get("made"):
-        projects.drop_graphics(root, project_id, record["made"])
+        shown = {c["asset_id"] for r in records(root, project_id) if r["state"] in ("ready", "working")
+                 for source in [read(root, project_id, r["from"]) if r["state"] == "working" and r.get("from") else r]
+                 if source["result"] for c in projects.track(source["result"], "layers")}  # a suggestion made from this one
+        projects.drop_graphics(root, project_id, [i for i in record["made"] if i not in shown])
     return record, project

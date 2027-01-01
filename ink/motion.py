@@ -526,7 +526,7 @@ def run(root, config, project_id, record, tell=lambda share: None):
 
 
 def _run(root, config, project_id, record, note, tell, made):
-    who, doc = record["who"], projects.revision(root, project_id, record["base_revision"])
+    who, doc = record["who"], proposals.ground(root, project_id, record)
     assets = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
     for a in proposals._used(root, project_id, doc):
         if a["kind"] != "image" and words.cached(root, project_id, a) is None:
@@ -830,7 +830,8 @@ FOLLOW = editor.FOLLOW
 
 AGAIN = """The author has seen the video made from this plan. What they asked for is new: do exactly that and leave the rest as it
 is. Send the whole JSON again. For a shot that stays as it was write only {"keep": its number}, counted from 1; add a field to
-it to change just that field, such as {"keep": 3, "place": "over"}."""
+it to change just that field, such as {"keep": 3, "place": "over"}. Words that were cut before are not in the list and cannot come back: when they ask for
+those, say so in "say"."""
 
 REVIEW = """The pictures are stills of the video this plan makes. Look at them as the demanding senior editor who has to
 sign it off, one graphic after the other:

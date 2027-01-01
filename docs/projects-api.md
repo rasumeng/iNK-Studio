@@ -264,7 +264,7 @@ differences:
 | `POST /api/projects/{id}/proposals` | `{base_revision, who, request, model?}` asks Claude or Codex | the proposal, `working` |
 | `POST /api/projects/{id}/proposals` | `{base_revision, ops, summary?}` | the proposal, `ready` |
 | `GET /api/projects/{id}/proposals` and `/{proposalId}` | | proposals, newest first, or one |
-| `POST …/{proposalId}/apply` | | `{proposal, project}`: a new revision |
+| `POST …/{proposalId}/apply` | nothing, or `{base_revision}`: the revision to put it in place of, when the timeline changed since it was made | `{proposal, project}`: a new revision |
 | `POST …/{proposalId}/reject` | | `{proposal, project: null}` |
 
 `who` is `claude` or `codex`; the installed ones and their models are in `GET /api/editors`.
@@ -302,7 +302,8 @@ second halves made by earlier splits. Each result is checked like a save.
 
 ### Animated edit
 
-`POST …/proposals` with `{base_revision, who, animate: true, request?, model?}`. The editor cuts pauses and passages,
+`POST …/proposals` with `{base_revision, who, animate: true, request?, model?, from?}`. `from` is the id of a `ready` proposal of
+the same revision: the editor changes that suggestion, which stays as it is, and leaves a new one (also without `animate`). The editor cuts pauses and passages,
 turns on captions when there are none, zooms, and draws graphics (see Layers) timed to the words. For up to 3 minutes
 of video with speech. It is `working` for several minutes; the worker makes nothing else meanwhile.
 
@@ -318,11 +319,11 @@ of video with speech. It is `working` for several minutes; the worker makes noth
 
 ## Timeline strip, words, pauses and cancel
 
-`capabilities` has `strip: {frames: 40}`, `words`, `pauses` and `cancel`. All under `/api/projects/{id}`.
+`capabilities` has `strip: {frames: 20, steps: [250, 500, …]}`, `words`, `pauses` and `cancel`. All under `/api/projects/{id}`.
 
 | Call | Body | Answer |
 | --- | --- | --- |
-| `GET /assets/{aid}/strip` | | one JPEG, 40 equal tiles in a row; tile i is the video at `duration_ms * (i + 0.5) / 40`. 404 if not a video |
+| `GET /assets/{aid}/strip?every_ms=500&part=3` | | one JPEG, 20 equal tiles in a row; tile i is the video at `every_ms * (part * 20 + i + 0.5)`. `every_ms` is one of `steps`. 404 if not a video, or past its end |
 | `GET /assets/{aid}/words` | | `{state, error, words}` |
 | `POST /assets/{aid}/words` | | starts listening; the same object |
 | `PUT /assets/{aid}/words` | `{i, text}` | the same object. `text: null` undoes the correction |
