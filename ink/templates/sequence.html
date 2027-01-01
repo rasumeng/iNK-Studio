@@ -7,11 +7,13 @@
   html, body { margin: 0; background: transparent; }
   #canvas { position: relative; overflow: hidden; width: 100vw; height: 100vh; container-type: inline-size; }
   #picture { position: absolute; inset: 0; width: 100%; height: 100%; }
+  /* Captions are in this font in every style (ink/style.py). */
+  @font-face { font-family: "Bricolage Grotesque"; src: url("../fonts/BricolageGrotesque.woff2"); font-weight: 200 800; font-display: block; }
   #title { position: absolute; left: 6%; right: 6%; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere;
     font: 500 1em/1.08 "EB Garamond", Georgia, serif; text-shadow: 0 1px 10px #0005; transform: translateY(-50%); }
   /* Captions: what is heard, low enough to leave the face, above the buttons a phone puts over an upright video. */
   #caption { position: absolute; left: 8%; right: 8%; bottom: 10%; text-align: center; text-wrap: balance; color: #fff;
-    font: 600 calc(6.4vmin * var(--size, 1))/1.25 system-ui, "Segoe UI", sans-serif; text-shadow: 0 0 .3em #000, 0 .06em .12em #000; }
+    font: 600 calc(6.4vmin * var(--size, 1))/1.25 "Bricolage Grotesque", system-ui, sans-serif; text-shadow: 0 0 .3em #000, 0 .06em .12em #000; }
   @media (orientation: portrait) { #caption { bottom: 26%; } }
   #caption.Punchy { font-size: calc(9.1vmin * var(--size, 1)); font-weight: 800; text-transform: uppercase; }
   #caption.Highlight { font-size: calc(7.4vmin * var(--size, 1)); font-weight: 800; }

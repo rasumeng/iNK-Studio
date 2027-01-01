@@ -101,6 +101,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   Each graphic becomes a silent video asset (`source.type` `graphic`, its code in `<project>/graphics/`) and a layer. The code is a model's: it runs
   only in paint.py's closed browser, never on the page. Words in graphics that nobody said are listed. Words it thinks were misheard are only
   asked about (`misheard`): the captions change when the author says so. Not hashed, so tune the guide freely
+- `ink/style.py`: the author's saved style (fonts by job, colours, caption colours, motion, habits; `<jobs>/style.json` over
+  the built-in "Calm"). The animated edit of a project follows it and its graphics are held to it. Captions of projects
+  are in Bricolage Grotesque in every style
 - `ink/framing.py`: where the speaker is in a project's video (`fit` `follow`), with `ink/frame.py`
 - `ink/proposals.py`: edit operations Claude or Codex propose for a project, applied only by the author. No operation from a
   model may carry text. Only what `SENDS` lists leaves the laptop

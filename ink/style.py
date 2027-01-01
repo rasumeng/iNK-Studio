@@ -1,0 +1,109 @@
+"""The author's saved style: what every animated edit looks like, whoever the AI is.
+
+Fonts by job, colours, the captions' colours, how things move, and a few habits. The studio gives these to the editor and
+holds its graphics to them, so one video looks like the next. <jobs>/style.json may change any part of it; without that
+file, or when it cannot be used, the studio's "Calm" style is the one. Captions are in Bricolage Grotesque in every style:
+sequence.html, motion.html and web/workspace.css name it."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+from ink import editor
+
+FILE = "style.json"  # in the jobs folder
+CALM = {
+    "name": "Calm",
+    "colors": {"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF"},
+    "fonts": {"headline": "Instrument Serif", "text": "Bricolage Grotesque", "note": "Caveat"},
+    "captions": {"color": "#ffffff", "mark": "#ffb83d"},
+    "motion": {"enter": 0.45, "exit": 0.3, "ease": "cubic-bezier(.16,1,.3,1)"},
+    "habits": ["One large line in the headline font per graphic, at most.",
+               "The note font is a short aside of a few words, at most twice in a video.",
+               "The accent colour marks the one thing that matters in a picture, nothing else."],
+}
+
+
+# A colour written as #hex, and not an id that happens to look like one: #add{ }, url(#fade), querySelector("#bed").
+NAMED_COLOUR = re.compile(r"""(?<!url\()(?<!href=["'])(?<!Selector\(["'])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})"""
+                          r"""(?![0-9a-zA-Z_-])(?![^;{}()<'"]*\{)""")
+
+
+def load(root):
+    try:
+        return _clean(json.loads((Path(root) / FILE).read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:  # a damaged style must not stop an edit
+        print(f"{FILE} was not used: {e}", file=sys.stderr)
+    return _clean({})
+
+
+def _clean(given):
+    """CALM with the parts given put over it, checked: the values end up in the CSS of the graphics."""
+    if not isinstance(given, dict) or set(given) - set(CALM):
+        raise ValueError(f"a style has only: {', '.join(CALM)}")
+    style = {}
+    for key, usual in CALM.items():
+        value = given.get(key, usual)
+        if isinstance(usual, dict):
+            if not isinstance(value, dict) or set(value) - set(usual):
+                raise ValueError(f"{key} has only: {', '.join(usual)}")
+            value = {**usual, **value}
+        style[key] = value
+    colours = [*style["colors"].values(), *style["captions"].values()]
+    if not all(isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in colours):
+        raise ValueError("a colour is written like #1A2B3C")
+    if not all(f in list(editor.FONTS) for f in style["fonts"].values()):
+        raise ValueError(f"a font is one of: {', '.join(editor.FONTS)}")
+    motion = style["motion"]
+    if not all(type(motion[k]) in (int, float) and 0.1 <= motion[k] <= 1.5 for k in ("enter", "exit")):
+        raise ValueError("enter and exit are 0.1 to 1.5 seconds")
+    if not isinstance(motion["ease"], str) or not re.fullmatch(r"cubic-bezier\([0-9., -]+\)", motion["ease"]):
+        raise ValueError("ease is a cubic-bezier(...)")
+    habits = style["habits"]
+    if not isinstance(habits, list) or len(habits) > 20 or not all(isinstance(h, str) and len(h) <= 200 for h in habits):
+        raise ValueError("habits is a list of up to 20 short sentences")
+    style["name"] = str(style["name"])[:40]
+    return style
+
+
+def theme(style):
+    """What a graphic plan calls its theme."""
+    return {**style["colors"], "display": style["fonts"]["headline"], "body": style["fonts"]["text"],
+            "note": style["fonts"]["note"]}
+
+
+def told(style):
+    """The part of the editor's instructions that is the author's style."""
+    colours, fonts, motion = style["colors"], style["fonts"], style["motion"]
+    return f"""# The author's style
+Every video of theirs looks like this, so you choose no colours and no fonts. Use only these, by their names:
+- var(--display), {fonts['headline']}: the opening title and the one big line.
+- var(--body), {fonts['text']}: labels, numbers and everything else. The captions are in it too.
+- var(--note), {fonts['note']}: a short handwritten aside.
+- var(--back) {colours['back']} behind, var(--ink) {colours['ink']} for lines and text, var(--accent) {colours['accent']} for what
+  matters, var(--second) {colours['second']} for the other side of a comparison. var(--on-accent) for text on the accent.
+- Things arrive over var(--enter) ({motion['enter']}s) and leave over var(--exit) ({motion['exit']}s), eased with var(--ease).
+  Write no cubic-bezier of your own.
+{chr(10).join('- ' + h for h in style['habits'])}"""
+
+
+def strays(code, style):
+    """What in a graphic's code is not of the style, as sentences for the editor."""
+    out = []
+    known = {c.lower() for c in style["colors"].values()} | {"#000000", "#ffffff", "#111111"}
+    for found in re.findall(NAMED_COLOUR, code):
+        digits = found[1:] if len(found) > 5 else "".join(d * 2 for d in found[1:])
+        if f"#{digits[:6]}".lower() not in known:
+            out.append(f"the colour {found} is not in the style")
+    if re.search(r"\b(?:rgb|hsl)a?\(\s*(?!0\s*[, ]\s*0\s*[, ]\s*0|255\s*[, ]\s*255\s*[, ]\s*255)[0-9]", code):
+        out.append("a colour written as rgb or hsl is not in the style")
+    if "cubic-bezier(" in code:
+        out.append("use var(--ease) instead of your own cubic-bezier")
+    families = re.findall(r"font(?:-family)?\s*:\s*([^;}\"<]*(?:[\"'][^;}]*)?)", code)
+    if any(re.search("|".join(map(re.escape, editor.FONTS)) + r"|Arial|Helvetica|system-ui|Georgia|Impact", f, re.I)
+           for f in families):
+        out.append("name fonts only as var(--display), var(--body) or var(--note)")
+    return list(dict.fromkeys(out))

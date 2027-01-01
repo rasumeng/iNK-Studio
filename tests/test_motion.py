@@ -10,13 +10,13 @@ from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F4
 from test_sequence import _pixel, _render, _video, _wait
 from test_server import client  # noqa: F401
 
-from ink import helper, motion, projects, recording
+from ink import helper, motion, projects, recording, style
 from ink.reel import find_ffmpeg
 
 HEARD = {"words": [["Pelicans", 0.1], ["carry", 0.4], ["carry", 0.7], ["buckets.", 1.0], ["Gulls", 1.4], ["laugh.", 1.7]], "quiet": []}
 BOX = {"css": ".a{position:absolute;left:300px;top:300px;width:480px;height:200px;background:#ff0000;animation:in .1s var(--w1) both}"
               "@keyframes in{from{opacity:0}}", "html": "<div class='a'></div>"}
-PLAN = {"say": "A made-up edit.", "theme": {"back": "#00ff00"}, "drop": [[2, 2, "said twice"]],
+PLAN = {"say": "A made-up edit.", "theme": {"back": "#0000ff"}, "drop": [[2, 2, "said twice"]],
         "shots": [{"from": 0, "to": 3, "place": "top", "idea": "a red box", "captions": False, **BOX}]}
 
 
@@ -51,6 +51,7 @@ def _ask(client, url, revision, **more):
 
 
 def test_an_animated_edit_is_a_proposal_of_cuts_captions_and_layers(client, root, files, editor, tmp_path):
+    (root / "style.json").write_text(json.dumps({"colors": {"back": "#00ff00"}}))  # the author's style, not the plan's theme
     project, video, url = _setup(client, files)
     made = _ask(client, url, 2)
     assert made["state"] == "ready", made["error"]
@@ -195,3 +196,18 @@ def test_a_small_drawing_on_a_full_canvas_is_sent_back(client, files, editor):
     editor[1][:] = [{**PLAN, "shots": [{**PLAN["shots"][0], "place": "away"}]}]
     _ask(client, url, 2)
     assert "leaves most of it empty" in editor[0][1][0]
+
+
+def test_the_saved_style_holds_the_plan_and_its_graphics(root):
+    assert style.load(root)["fonts"]["headline"] == "Instrument Serif"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "style.json").write_text('{"colors": {"back": "red;}"}}')  # cannot be used: the studio's own stays
+    assert style.load(root) == style.load(root / "nowhere")
+    ours = style.load(root)
+    plan = motion.clean({"theme": {"back": "#123456", "display": "Anton"}, "caption_look": {"color": "#ff0000", "mark": "#FFB83D"},
+                         "shots": []}, 5, look=ours)
+    assert plan["theme"] == style.theme(ours) and plan["look"] == {"mark": "#FFB83D"}
+    assert not style.strays(".a{color:var(--ink);font-family:var(--note);box-shadow:0 0 9px rgba(0,0,0,.4);fill:#F6F1E7}"
+                            "#add{left:0}.b{fill:url(#fade)}", ours)
+    found = style.strays(".a{color:#f00;font:700 90px Anton;animation:x 1s cubic-bezier(0,0,1,1)}", ours)
+    assert len(found) == 3

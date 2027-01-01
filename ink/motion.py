@@ -20,7 +20,7 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from ink import clip, editor, frame, helper, paint, projects, proposals, sequence, voice, words
+from ink import clip, editor, frame, helper, paint, projects, proposals, sequence, style, voice, words
 
 PAGE = Path(__file__).parent / "templates" / "motion.html"
 FPS = sequence.FPS
@@ -64,25 +64,15 @@ def _seconds(doc):
 
 # --- the plan ----------------------------------------------------------------------------------------------------
 
-def clean(plan, count, before=None):
+def clean(plan, count, before=None, look=None):
     """The plan, checked, with every part it may leave out filled in. before: the plan it corrects, whose shots it may
-    name with {"keep": number} instead of writing them again."""
+    name with {"keep": number} instead of writing them again. look: the author's style; the plan cannot change it."""
     if not isinstance(plan, dict):
         raise ValueError("the plan must be a JSON object")
     before = before or {}
-    theme = plan.get("theme") or before.get("theme") or {}
-    if not isinstance(theme, dict):
-        raise ValueError("theme must be an object")
-    out = {"say": " ".join(str(plan.get("say") or "").split())[:600], "theme": {},
+    look = look or style.CALM
+    out = {"say": " ".join(str(plan.get("say") or "").split())[:600], "theme": style.theme(look),
            "captions": plan.get("captions", before.get("captions", True)) is not False}
-    for name, usual in editor.COLOURS.items():
-        out["theme"][name] = str(theme.get(name) or usual)
-        if not re.fullmatch(r"#[0-9a-fA-F]{6}", out["theme"][name]):
-            raise ValueError(f"theme.{name} must be a colour like #1A2B3C")
-    for name in ("display", "body"):
-        out["theme"][name] = theme.get(name) or "Bricolage Grotesque"
-        if out["theme"][name] not in list(editor.FONTS):
-            raise ValueError(f"theme.{name} must be one of: {', '.join(editor.FONTS)}")
 
     def word(n, what):
         if type(n) is not int or not 0 <= n < count:
@@ -114,6 +104,8 @@ def clean(plan, count, before=None):
         maybe = " ".join(str(row[1]).split())[:words.MAX_WORD]
         if maybe:
             out["misheard"][word(row[0], "misheard")] = maybe
+    for one in [out["look"], *(p["look"] for p in out["pieces"])]:
+        _keep_colours(one, look)
     if sum(last - first + 1 for first, last in out["drop"]) > count / 2:
         raise ValueError("drop takes out more than half of what is said")
     shots, old = plan.get("shots", before.get("shots", [])), before.get("shots", [])
@@ -146,6 +138,14 @@ def _look(given, what):
     except ValueError as e:
         raise ValueError(f"{what}: {e}".replace("caption_", "")) from None
     return _look_of(look)
+
+
+def _keep_colours(look, ours):
+    """Caption colours the editor chose that are not of the author's style are left out: the style's stay."""
+    allowed = {c.lower() for c in [*ours["colors"].values(), *ours["captions"].values(), "#ffffff", "#111111"]}
+    for key in ("color", "mark"):
+        if key in look and str(look[key]).lower() not in allowed:
+            del look[key]
 
 
 def _look_of(props):
@@ -306,8 +306,9 @@ class Page(paint.Page):
         return self.page.screenshot(**how)
 
 
-def _film(shots, theme, canvas, face=None, safe=None):
+def _film(shots, theme, canvas, face=None, safe=None, motion=None):
     """What start() in motion.html takes."""
+    motion = motion or style.CALM["motion"]
     colours = {k: theme[k] for k in editor.COLOURS}
 
     def near(zoom):  # the camera moves in on the middle of the picture
@@ -315,20 +316,20 @@ def _film(shots, theme, canvas, face=None, safe=None):
         return face and {k: middle[k] + (v - middle[k]) * zoom for k, v in face.items()}
 
     return {"safe": safe,
-            "theme": {**colours, "on-accent": "#111111" if editor._luminance(colours["accent"]) > 0.3 else "#FFFFFF",
-                      **{k: f'"{theme[k]}", {editor.FONTS[theme[k]]}' for k in ("display", "body")}},
+            "motion": motion, "theme": {**colours, "on-accent": "#111111" if editor._luminance(colours["accent"]) > 0.3 else "#FFFFFF",
+                      **{k: f'"{theme[k]}", {editor.FONTS[theme[k]]}' for k in ("display", "body", "note") if k in theme}},
             "shots": [{**{k: s[k] for k in ("n", "place", "length", "words", "html", "css", "js")},
                        "face": near(s["zoom"]), "height": canvas[1] // 2 if s["place"] == "top" else canvas[1]} for s in shots]}
 
 
-def draw(shot, theme, canvas, out):
+def draw(shot, theme, canvas, out, motion=None):
     """Write one graphic as a silent video. Over the picture it is twice as wide: its colours, and how solid they are."""
     alpha, size = shot["place"] == "over", (canvas[0], canvas[1] // 2 if shot["place"] == "top" else canvas[1])
     ending, how = ("png", {"type": "png", "omit_background": True}) if alpha else ("jpg", {"type": "jpeg", "quality": 95})
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as p:
         browser = paint._launch(p)
         try:
-            page = Page(browser, _film([shot], theme, canvas), size)
+            page = Page(browser, _film([shot], theme, canvas, motion=motion), size)
             for n in range(round(shot["length"] * FPS) + 1):  # one more, so that it is never shorter than its layer
                 page.run(f"seek(0, {n / FPS})")
                 (Path(tmp) / f"{n:05}.{ending}").write_bytes(page.see(**how))
@@ -341,11 +342,11 @@ def draw(shot, theme, canvas, out):
                      "-c:v", "libx264", "-preset", "veryfast", "-crf", 16, "-g", FPS, *clip.CLEAN, out)
 
 
-def draw_all(shots, theme, canvas, folder, tell):
+def draw_all(shots, theme, canvas, folder, tell, motion=None):
     """[path] of each graphic, a few at a time."""
     def one(at):
         out = Path(folder) / f"graphic{at}.mp4"
-        draw(shots[at], theme, canvas, out)
+        draw(shots[at], theme, canvas, out, motion)
         return out
 
     done, pool = [], ThreadPoolExecutor(paint._tabs())
@@ -485,7 +486,7 @@ def _caption(root, project_id, doc, seconds):
     return "", None
 
 
-def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, said):
+def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, said, look=None):
     """(sheets of stills of the edited video, what is wrong with it, the words in the graphics that nobody said)."""
     drawn = [s for s in shots if s["html"]]
     moments = [(i, s["length"] * share) for i, s in enumerate(drawn)
@@ -497,7 +498,7 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
     with sync_playwright() as p:
         browser = paint._launch(p)
         try:
-            page = Page(browser, _film(drawn, theme, canvas, face, safe), canvas)
+            page = Page(browser, _film(drawn, theme, canvas, face, safe, (look or style.CALM)["motion"]), canvas)
             for (i, t), at, still in zip(moments, times, unders):
                 shot = drawn[i]
                 text, looks = _caption(root, project_id, doc, at) if shot["captions"] else ("", None)
@@ -521,6 +522,7 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
         finally:
             browser.close()
     wrong += [w for w in map(_rushed, drawn) if w]
+    wrong += [f"graphic {s['n']}: {w}" for s in drawn for w in style.strays(s["html"] + s["css"] + s["js"], look or style.CALM)]
     known, unsaid = {t for w in said for t in editor._tokens(w["word"])}, []
     for shot, texts in zip(drawn, shown):
         new = [t for text in sorted(texts) for t in editor._tokens(text) if t not in known and not t.isdigit()]
@@ -535,7 +537,7 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
 def _before(root, project_id, doc, said):
     """(the plan the graphics on the timeline were drawn from, or None, and the ids of those graphics)."""
     numbers = {tuple(w["key"]): n for n, w in enumerate(said)}
-    shots, theme, ids = [], None, set()
+    shots, ids = [], set()
     for layer, _, _ in sorted(projects.placed(doc), key=lambda row: row[1]):
         code = projects.graphic_code(root, project_id, layer["asset_id"])
         if not code:
@@ -550,8 +552,7 @@ def _before(root, project_id, doc, said):
         for part in ("html", "css", "js"):
             shot[part] = re.sub(r"(--w|\bat\()(\d+)", lambda m: m[1] + moved.get(m[2], m[2]), shot[part])
         shots.append({**shot, "from": first, "to": last, "zoom": 1, "captions": layer.get("captions", True)})
-        theme = code["theme"]
-    return ({"theme": theme, "drop": [], "captions": True, "shots": shots} if shots else None), ids
+    return ({"drop": [], "captions": True, "shots": shots} if shots else None), ids
 
 
 def run(root, config, project_id, record, tell=lambda share: None):
@@ -593,6 +594,7 @@ def _run(root, config, project_id, record, note, tell, made):
         raise ValueError(f"an animated edit is for up to {MAX_SECONDS // 60} minutes of video. Find the best moments under "
                          "Words, open one as its own project, and ask there")
     before, old = _before(root, project_id, doc, said)
+    ours = style.load(root)
     if not before:  # an edit that is there already keeps the cuts the author has now
         doc = proposals.without_pauses(root, config, project_id, doc, assets)
         said = spoken(root, project_id, doc)
@@ -602,6 +604,9 @@ def _run(root, config, project_id, record, note, tell, made):
     talking = [c for c in doc["tracks"][0]["clips"] if c["id"] in {w["clip"] for w in said}]
     props = {**projects.DEFAULT_PROPS, **next((c["props"] for c in talking if c["props"]["captions"] == "On"),
                                               {**talking[0]["props"], **CAPTIONS})}
+    # The style's caption colours, unless the author gave these captions colours of their own.
+    mine = {f"caption_{k}": v for k, v in ours["captions"].items()}
+    props.update({k: v for k, v in mine.items() if props[k] == projects.DEFAULT_PROPS[k]})
     canvas = sequence.SIZES[doc["ratio"]]
     seconds = _seconds(doc)
     times = [seconds * (i + 0.5) / LOOKS for i in range(LOOKS)]
@@ -611,7 +616,7 @@ def _run(root, config, project_id, record, note, tell, made):
     safe, band = _room(canvas, props)
     sheets = paint.sheets(first, [f"{t:.1f} s" for t in times])
     tell(0.12)
-    base = _brief(said, record["request"], canvas, face, safe, band, doc, old,
+    base = _brief(said, record["request"], canvas, face, safe, band, doc, old, ours,
                   _light(root, config, project_id, doc, said))
     changing = f"\n\n# Your plan so far\n{json.dumps(before, ensure_ascii=False)}\n\n{AGAIN}" if before else ""
     spent = {"input": 0, "output": 0, "dollars": None}
@@ -631,7 +636,7 @@ def _run(root, config, project_id, record, note, tell, made):
             answer = answer_of(text, pictures, maker)
             tell(0.13)
             try:
-                return clean(editor.read_answer(answer), len(said), latest)
+                return clean(editor.read_answer(answer), len(said), latest, ours)
             except ValueError as e:
                 if attempt:
                     raise ValueError(f"{helper.NAMES[who]}'s plan could not be used: {e}") from None
@@ -669,7 +674,7 @@ def _run(root, config, project_id, record, note, tell, made):
         try:
             look = {**props, **_props_of(plan["look"])}
             pictures, wrong, unsaid = inspect(root, config, project_id, edited, shots, plan["theme"], canvas, face,
-                                              _room(canvas, look)[0], said)
+                                              _room(canvas, look)[0], said, ours)
         except ValueError as e:  # code that never ends, say: the editor gets the chance to put it right
             if turn == ROUNDS:
                 raise
@@ -694,7 +699,8 @@ def _run(root, config, project_id, record, note, tell, made):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         drawn = [s for s in shots if s["html"]]
         note(f"Drawing {len(drawn)} graphic(s) on this laptop")
-        for shot, path in zip(drawn, draw_all(drawn, plan["theme"], canvas, tmp, lambda share: tell(0.2 + 0.75 * share))):
+        for shot, path in zip(drawn, draw_all(drawn, plan["theme"], canvas, tmp, lambda share: tell(0.2 + 0.75 * share),
+                                          ours["motion"])):
             code = {**{k: shot[k] for k in ("keys", "place", "captions", "idea", "html", "css", "js")}, "theme": plan["theme"],
                     "named": {n: said[int(n)]["key"] for n in shot["words"]}}
             asset = projects.add_graphic(root, project_id, path, f"Graphic {len(layers) + 1}", shot["place"] == "over", code)
@@ -722,7 +728,7 @@ def _run(root, config, project_id, record, note, tell, made):
 
 # --- what the editor is told ------------------------------------------------------------------------------------
 
-def _brief(said, request, canvas, face, safe, band, doc, graphics, light=""):
+def _brief(said, request, canvas, face, safe, band, doc, graphics, ours, light=""):
     width, height = canvas
     lines, line = [], []
     for n, w in enumerate(said):
@@ -744,7 +750,7 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics, light=""):
     for name, value in (("[W]", width), ("[H]", height), ("[HALF]", height // 2), ("[LOW]", safe["bottom"]), ("[HIGH]", safe["top"]),
                         ("[RIGHT]", safe["right"]), ("[SEAM]", round(height * 0.485) - (band[1] - band[0]) - 20)):
         guide = guide.replace(name, str(value))
-    return (f"{guide}\n\n# This video\n{where} Captions take y = {band[0]} to {band[1]}. An \"over\" graphic stays clear of both. When "
+    return (f"{guide}\n\n{style.told(ours)}\n\n# This video\n{where} Captions take y = {band[0]} to {band[1]}. An \"over\" graphic stays clear of both. When "
             f"there is no room for it, use \"top\".{own}{light}\n\n# What the author asked for\n"
             f"{request or 'Nothing special: make the edit you would be proud of.'}\n\n# What is said, as number:word\n" + "\n".join(lines))
 
@@ -756,12 +762,12 @@ EXAMPLE = {
     "html": "<div class='in'><div class='water'></div></div><svg viewBox='0 0 1080 960'><path class='side' "
             "d='M300 230 L370 820 H710 L780 230'/><circle class='hole' cx='722' cy='720' r='30'/></svg>",
     "css": ".in{position:absolute;left:300px;top:230px;width:480px;height:590px;clip-path:polygon(0 0,100% 0,85.4% 100%,14.6% 100%)}"
-           ".water{position:absolute;inset:0;background:var(--second);animation:fill 1.1s cubic-bezier(.16,1,.3,1) var(--w41) both,"
-           "sink 1s cubic-bezier(.4,0,.2,1) var(--w49) forwards}"
+           ".water{position:absolute;inset:0;background:var(--second);animation:fill 1.1s var(--ease) var(--w41) both,"
+           "sink 1s var(--ease) var(--w49) forwards}"
            "@keyframes fill{from{transform:translateY(100%)}to{transform:translateY(14%)}}@keyframes sink{to{transform:translateY(83%)}}"
            "svg{position:absolute;inset:0;width:1080px;height:960px}"
            ".side{fill:none;stroke:var(--ink);stroke-width:18;stroke-linecap:round;stroke-linejoin:round}"
-           ".hole{fill:var(--accent);transform-box:fill-box;transform-origin:center;animation:open .4s cubic-bezier(.16,1,.3,1) var(--w48) both}"
+           ".hole{fill:var(--accent);transform-box:fill-box;transform-origin:center;animation:open .4s var(--ease) var(--w48) both}"
            "@keyframes open{from{transform:scale(0)}to{transform:scale(1)}}"}
 
 GUIDE = f"""You are the senior editor of a short social video ([W] by [H]) of somebody talking. The first pictures are stills of it.
@@ -819,23 +825,21 @@ Go through the talk sentence by sentence, and read each one as it will sound aft
 # Your answer
 Only one JSON object, nothing before or after it:
 {{"say": "two or three plain sentences to the author: what you did and why",
- "theme": {{"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF", "display": font, "body": font}},
  "captions": true, or false only when the author asks for none,
  "drop": [[first word number, last word number, "why"]],
- "caption_look": {{"style": "Highlight", "size": 100, "color": "#FFFFFF", "mark": "#FFD84D"}},
+ "caption_look": {{"style": "Highlight", "size": 100}},
  "caption_pieces": [{{"from": word number, "to": word number, "size": 150, ...}}],
  "misheard": [[word number, "what was probably said"]],
  "shots": [{{"from": first word number, "to": last word number, "place": "top", "captions": true, "zoom": 1,
             "idea": "the picture, and what changes in it on which word number", "html": "...", "css": "...", "js": "..."}}]}}
-Fonts: {", ".join(editor.FONTS)}.
-
 "caption_look" is the look of all captions, and everything in it may be left out: then it stays as it is. "style" is Clean (up
 to 8 words), Punchy (3 words, large capitals) or Highlight (5 words, a box of the colour "mark" behind the word being said).
-"place" is Low, High, or Free with its middle at "x" and "y", in percent of the canvas. The studio has put the captions clear of the
-face: leave "place" out unless you have a reason. "size" is 50 to 200 percent. Choose what
+Their colours come from the author's style: leave them, and when asked for others, say in "say" that the author can
+change them in the editor. "place" is Low, High, or Free with its middle at "x" and "y", in percent of the canvas. The studio
+has put the captions clear of the face: leave "place" out unless you have a reason. "size" is 50 to 200 percent. Choose what
 suits this speaker and the theme, readable first.
 "caption_pieces" sets single captions apart: those words become one caption with a look of its own, in the same fields, or with
-"hide": true none at all. Use it for the two or three lines that carry the video: larger, in the accent colour, or moved to the
+"hide": true none at all. "color" and "mark" may only be colours of the style. Use it for the two or three lines that carry the video: larger, in the accent colour, or moved to the
 empty part of the picture, never over the face. Keep a phrase together, {MOST_WORDS} words at most. Most videos need none to four.
 You never write a caption: they are the words that were heard.
 
@@ -856,9 +860,8 @@ and let nothing that matters happen in it. A jump cut is hidden best well inside
 Write "idea" before the code, in one or two plain sentences, and then draw exactly that.
 
 How the code runs: html goes in <div class="stage">, which fills the canvas, and css applies only to this shot. Behind it
-is the theme's back colour, except in "over". Use var(--back), var(--ink), var(--accent), var(--second), var(--display)
-and var(--body). Time starts at 0 when the shot starts.
-- CSS: use @keyframes with "animation: name 0.5s cubic-bezier(.16,1,.3,1) both". var(--w12) is the moment word 12 is said
+is the theme's back colour, except in "over". The style's colours, fonts and motion are CSS variables. Time starts at 0 when the shot starts.
+- CSS: use @keyframes with "animation: name var(--enter) var(--ease) both". var(--w12) is the moment word 12 is said
   in this shot, so "animation-delay: var(--w12)" lands on that word, and calc(var(--w12) + 0.1s) just after. var(--end) is
   the shot's length. Do not use transitions. A second animation on the same element is "forwards", not "both", or it
   hides the first one while it waits.
@@ -876,7 +879,7 @@ sentence turns."""
 DIRECT = """For this step you are the creative director, and a colleague writes the code. So leave out the JSON and all code, and
 answer in plain text of at most 900 words. Write:
 - the one idea of the video, and the recurring picture that carries it
-- the look: the four colours, the two fonts, the style of drawing
+- the style of drawing, in the colours and fonts of the author's style
 - the passages to drop, by word numbers, and why: every false start and slip of the tongue, but not the lines where the
   speaker gets personal or builds up to something
 - each graphic, by its first and last word number and its place: what exactly is drawn, where, how large, what moves or
