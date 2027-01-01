@@ -73,7 +73,7 @@ STYLES = {
                            blocks=["glow"], motion={"enter": 0.8, "exit": 0.5, "ease": "cubic-bezier(.22,1,.36,1)"},
                            habits=["Slow and quiet: short glowing lines, and few of them.",
                                    "Full-screen pictures of places and things move slowly, never pop."]),
-    "slowed": _preset("Slowed sermon", "One big word at a time on a faded, grainy picture.",
+    "slowed": _preset("Slowed sermon", "One big word at a time on a faded, grainy picture, played a little slower.",
                       ("#0B0B0C", "#F2F0EB", "#E9E4D8", "#A8A29A"), "Anton", ready=True,
                       captions={"style": "Word", "place": "Free", "y": 66},
                       motion={"enter": 0.7, "exit": 0.5, "ease": "cubic-bezier(.22,1,.36,1)"},

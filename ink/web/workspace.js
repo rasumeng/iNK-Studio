@@ -655,6 +655,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     layers().push(l);
     renderCut();
     selectLayer(l);
+    seek(layerStart(state.clips, l) + .001);  // its first picture, not the one just before it
   }
   function picker(title, ...children) {
     const close = button("Close", () => modal.close());
