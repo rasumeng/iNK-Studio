@@ -26,6 +26,7 @@ PAGE = Path(__file__).parent / "templates" / "motion.html"
 FPS = sequence.FPS
 MAX_SECONDS = 180  # of video: a longer one costs a lot and is better told as clips
 MAX_SHOTS = 40
+MOST_WORDS = 14  # in one caption the editor sets apart
 ROUNDS = 2  # times the editor sees its work; the second time only when something measured is still wrong
 LEAD = 0.12  # seconds a graphic starts before its first word
 STAY = 0.8  # seconds a graphic stays after the last thing in it has changed
@@ -96,6 +97,16 @@ def clean(plan, count, before=None):
         if first > last:
             raise ValueError(f"drop: {first} comes after {last}")
         out["drop"].append([first, last])
+    out["look"] = _look(plan.get("caption_look", before.get("look", {})), "caption_look")
+    out["pieces"] = []
+    for row in plan.get("caption_pieces", [{**p, **p["look"]} for p in before.get("pieces", [])]) or []:
+        if not isinstance(row, dict):
+            raise ValueError("caption_pieces must be a list of objects")
+        first, last = word(row.get("from"), "caption_pieces"), word(row.get("to"), "caption_pieces")
+        if first > last or last - first >= MOST_WORDS:
+            raise ValueError(f"caption_pieces: {first} to {last} must be one to {MOST_WORDS} words, in order")
+        out["pieces"].append({"from": first, "to": last, "look": _look(
+            {k: v for k, v in row.items() if k not in ("from", "to", "look")}, f"the caption at word {first}")})
     out["misheard"] = {}
     for row in plan.get("misheard", list(map(list, before.get("misheard", {}).items()))) or []:
         if not isinstance(row, list) or len(row) != 2:
@@ -122,6 +133,27 @@ def clean(plan, count, before=None):
         if after["from"] <= one["to"]:
             raise ValueError(f"the shots at words {one['from']} and {after['from']} overlap")
     return out
+
+
+def _look(given, what):
+    """What the editor may set about captions, by the short names it uses: "size" is caption_size. Never their words."""
+    if not isinstance(given, dict):
+        raise ValueError(f"{what} must be an object")
+    look = {("captions" if k == "hide" else f"caption_{k}"): ("Off" if v else "On") if k == "hide" else v for k, v in given.items()}
+    try:
+        projects._keys(look, projects.CAPTION_PROPS, what)
+        projects._props(look)
+    except ValueError as e:
+        raise ValueError(f"{what}: {e}".replace("caption_", "")) from None
+    return _look_of(look)
+
+
+def _look_of(props):
+    return {("hide" if k == "captions" else k.removeprefix("caption_")): v == "Off" if k == "captions" else v for k, v in props.items()}
+
+
+def _props_of(look):
+    return {("captions" if k == "hide" else f"caption_{k}"): ("Off" if v else "On") if k == "hide" else v for k, v in look.items()}
 
 
 def _shot(shot, i, word):
@@ -356,16 +388,18 @@ def _room(canvas, props):
     """(the area to keep to, top and bottom of the captions), in pixels, as sequence.html lays captions out."""
     width, height = canvas
     small, upright = min(canvas), height > width
-    size = {"Clean": 6.4, "Punchy": 9.1, "Highlight": 7.4}[props["caption_style"]] * small / 100
+    size = {"Clean": 6.4, "Punchy": 9.1, "Highlight": 7.4}[props["caption_style"]] * small / 100 * props["caption_size"] / 100
     tall = round(2.5 * size)  # two lines
     if props["caption_place"] == "High":
         top = round(height * (0.16 if height / width >= 1.25 else 0.08))
+    elif props["caption_place"] == "Free":
+        top = round(height * props["caption_y"] / 100 - tall / 2)
     else:
         top = round(height * (0.74 if upright else 0.9)) - tall
     phone = height / width > 1.5  # a phone puts its own buttons and words over the edges of an upright video
     safe = {"left": 60, "right": width - 60, "top": 200 if phone else 60, "bottom": 1250 if phone else height - 60}
     if props["captions"] == "On":
-        if props["caption_place"] == "High":
+        if top < height / 3:
             safe["top"] = max(safe["top"], top + tall + 20)
         else:
             safe["bottom"] = min(safe["bottom"], top - 20)
@@ -384,18 +418,20 @@ def _rushed(shot):
 
 
 def _caption(root, project_id, doc, seconds):
-    """(words, style and place) of the caption on the timeline at this moment, or ("", "")."""
+    """(words, props) of the caption on the timeline at this moment, or ("", None)."""
     c, at = _moment(doc, seconds)
     if c["props"]["captions"] != "On" or not c["asset_id"]:
-        return "", ""
+        return "", None
     asset = next(a for a in projects._assets(projects._folder(root, project_id)) if a["id"] == c["asset_id"])
     heard = words.corrected(words.cached(root, project_id, asset) or [], words.fixes(root, project_id, asset))
     clips = doc["tracks"][0]["clips"]
     began, ended = words.run(clips, clips.index(c))
-    for line in words.lines(heard, began, ended, c["props"]["caption_style"]):
-        if line["start_ms"] <= at - began < line["end_ms"]:
-            return line["text"], f"{c['props']['caption_style']} {c['props']['caption_place']}"
-    return "", ""
+    pieces = [p for p in projects.track(doc, "captions") if p["asset_id"] == asset["id"]]
+    for line in words.lines(heard, began, ended, c["props"]["caption_style"], pieces):
+        look = {**c["props"], **line["props"]}
+        if line["start_ms"] <= at - began < line["end_ms"] and look["captions"] == "On":
+            return line["text"], look
+    return "", None
 
 
 def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, said):
@@ -413,9 +449,7 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
             page = Page(browser, _film(drawn, theme, canvas, face, safe), canvas)
             for (i, t), at, still in zip(moments, times, unders):
                 shot = drawn[i]
-                text, looks = _caption(root, project_id, doc, at) if shot["captions"] else ("", "")
-                if shot["place"] == "top":
-                    looks = looks.replace("Low", "Seam").replace("High", "Seam")
+                text, looks = _caption(root, project_id, doc, at) if shot["captions"] else ("", None)
                 page.page.evaluate("a => under(...a)", [f"data:image/jpeg;base64,{base64.b64encode(still).decode()}",
                                                         shot["place"] == "top", text, looks])
                 try:
@@ -512,7 +546,8 @@ def _run(root, config, project_id, record, note, tell, made):
         raise ValueError(f"an animated edit is for up to {MAX_SECONDS // 60} minutes of video: this one is "
                          f"{_seconds(doc) / 60:.1f} minutes after its pauses are cut")
     talking = [c for c in doc["tracks"][0]["clips"] if c["id"] in {w["clip"] for w in said}]
-    props = next((c["props"] for c in talking if c["props"]["captions"] == "On"), {**talking[0]["props"], **CAPTIONS})
+    props = {**projects.DEFAULT_PROPS, **next((c["props"] for c in talking if c["props"]["captions"] == "On"),
+                                              {**talking[0]["props"], **CAPTIONS})}
     canvas = sequence.SIZES[doc["ratio"]]
     seconds = _seconds(doc)
     times = [seconds * (i + 0.5) / LOOKS for i in range(LOOKS)]
@@ -556,11 +591,18 @@ def _run(root, config, project_id, record, note, tell, made):
     def built(plan):
         """(the document with the plan's cuts, zooms and captions, its shots with their times)."""
         cut = _without(doc, said, plan["drop"], assets)
+        if cut is not doc:
+            cut = {**doc, **proposals.settled(root, config, project_id, doc, cut, assets)}
         if plan["captions"]:
             cut = copy.deepcopy(cut)
             for c in cut["tracks"][0]["clips"]:
                 if assets.get(c["asset_id"], {}).get("kind") in ("video", "audio"):
-                    c["props"].update({k: props[k] for k in CAPTIONS})
+                    c["props"].update({k: props[k] for k in projects.CAPTION_PROPS})
+                    c["props"].update(_props_of(plan["look"]))
+            cut = proposals.with_pieces(cut, [
+                {"asset_id": said[p["from"]]["key"][0], "from_ms": said[p["from"]]["source"], "to_ms": said[p["to"]]["source"] + 1,
+                 "props": _props_of(p["look"])} for p in plan["pieces"]
+                if said[p["from"]]["key"][0] == said[p["to"]]["key"][0] and said[p["from"]]["source"] <= said[p["to"]]["source"]])
         shots = _timed(plan, said, spoken(root, project_id, cut), _seconds(cut))
         return _zoomed(cut, shots, assets), shots
 
@@ -569,7 +611,9 @@ def _run(root, config, project_id, record, note, tell, made):
         edited, shots = built(plan)
         broken = False
         try:
-            pictures, wrong, unsaid = inspect(root, config, project_id, edited, shots, plan["theme"], canvas, face, safe, said)
+            look = {**props, **_props_of(plan["look"])}
+            pictures, wrong, unsaid = inspect(root, config, project_id, edited, shots, plan["theme"], canvas, face,
+                                              _room(canvas, look)[0], said)
         except ValueError as e:  # code that never ends, say: the editor gets the chance to put it right
             if turn == ROUNDS:
                 raise
@@ -626,7 +670,8 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics):
     width, height = canvas
     lines, line = [], []
     for n, w in enumerate(said):
-        line.append(f"{n}:{w['word']}")
+        jump = n and said[n - 1]["clip"] != w["clip"]
+        line.append(f"{'‖ ' if jump else ''}{n}:{w['word']}")
         if w["word"][-1:] in ".!?" or n + 1 == len(said) or said[n + 1]["at"] - w["at"] > 1.2:
             lines.append(f"[{said[n - len(line) + 1]['at']:.1f}s] " + " ".join(line))
             line = []
@@ -634,6 +679,11 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics):
              "No face was found by the studio: look at the pictures to see what must stay in view.")
     taken = [f"{start / 1000:.1f} to {end / 1000:.1f} s" for layer, start, end in projects.placed(doc) if layer["asset_id"] not in graphics]
     own = f"\nThe author put pictures of their own over the video at {', '.join(taken)}: leave those moments to them." if taken else ""
+    for piece in projects.track(doc, "captions"):
+        inside = [n for n, w in enumerate(said) if w["key"][0] == piece["asset_id"] and piece["from_ms"] <= w["source"] < piece["to_ms"]]
+        if inside:
+            own += (f"\nThe caption of words {inside[0]} to {inside[-1]} is set apart already: {json.dumps(_look_of(piece['props']))}"
+                    + (", in the author's own wording." if piece.get("text") else "."))
     guide = GUIDE
     for name, value in (("[W]", width), ("[H]", height), ("[HALF]", height // 2), ("[LOW]", safe["bottom"]), ("[HIGH]", safe["top"]),
                         ("[RIGHT]", safe["right"]), ("[SEAM]", round(height * 0.485) - (band[1] - band[0]) - 20)):
@@ -694,6 +744,10 @@ Go through the talk sentence by sentence, and read each one as it will sound aft
   reason people watch. When you are not sure, leave it in.
 - Never cut inside a sentence so that it says something else, and do not leave scraps shorter than a second between two
   cuts. The studio already cuts pauses and ums.
+- Every cut makes the speaker jump, and many of them make a video restless. Cut a whole sentence or phrase rather than a word
+  here and there, and leave a small stumble in when it is over in a moment. ‖ in the list of words is where the picture jumps
+  already. A jump under an "away" graphic is not seen, and one where a "top" or a zoom begins or ends looks meant: start or end
+  shots there when the words allow it.
 - The ending closes the thought. When the last words only announce something that the video does not show ("and the verse
   is ..."), cut them, and end on the last strong line. Nothing that has to be read arrives in the last second and a half.
 
@@ -712,10 +766,21 @@ Only one JSON object, nothing before or after it:
  "theme": {{"back": "#14130F", "ink": "#F6F1E7", "accent": "#FFB83D", "second": "#6FA8FF", "display": font, "body": font}},
  "captions": true, or false only when the author asks for none,
  "drop": [[first word number, last word number, "why"]],
+ "caption_look": {{"style": "Highlight", "place": "Low", "size": 100, "color": "#FFFFFF", "mark": "#FFD84D"}},
+ "caption_pieces": [{{"from": word number, "to": word number, "size": 150, ...}}],
  "misheard": [[word number, "what was probably said"]],
  "shots": [{{"from": first word number, "to": last word number, "place": "top", "captions": true, "zoom": 1,
             "idea": "the picture, and what changes in it on which word number", "html": "...", "css": "...", "js": "..."}}]}}
 Fonts: {", ".join(editor.FONTS)}.
+
+"caption_look" is the look of all captions, and everything in it may be left out: then it stays as it is. "style" is Clean (up
+to 8 words), Punchy (3 words, large capitals) or Highlight (5 words, a box of the colour "mark" behind the word being said).
+"place" is Low, High, or Free with its middle at "x" and "y", in percent of the canvas. "size" is 50 to 200 percent. Choose what
+suits this speaker and the theme, readable first.
+"caption_pieces" sets single captions apart: those words become one caption with a look of its own, in the same fields, or with
+"hide": true none at all. Use it for the two or three lines that carry the video: larger, in the accent colour, or moved to the
+empty part of the picture, never over the face. Keep a phrase together, {MOST_WORDS} words at most. Most videos need none to four.
+You never write a caption: they are the words that were heard.
 
 "misheard": a speech model wrote the words down, so a few may be wrong. List each word that makes no sense where it stands
 but sounds like one that does, or a number that is a verse or a time ("713" for "7:13"), with what was probably said in its

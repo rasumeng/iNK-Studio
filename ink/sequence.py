@@ -25,9 +25,11 @@ FPS, RATE = 30, 48000
 SIZES = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:5": (1080, 1350)}
 KINDS = {"preview": (0.5, "veryfast", 26), "export": (1, "veryfast", 18)}  # (size, x264 preset, quality)
 LOUD, MOST_GAIN = -16, 20  # LUFS of a finished video, and the most dB a quiet one is raised
-SOFT = 0.012  # seconds the sound takes to come and go at a cut, which would click otherwise
+SOFT = 0.012  # seconds the sound takes to come and go, which would click otherwise
+ACROSS = 0.05  # seconds the sound before a jump cut runs on under what comes after it
+BLEND = 4  # frames the picture before a "Soft" cut takes to go
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 5  # part of a render's id: a new number draws everything again
+DRAWN = 6  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
@@ -241,33 +243,35 @@ def render(root, config, project_id, record, tell=lambda share: None):
                 pass
 
 
-def _captions(page, tmp, n, lines, seconds, style="Clean", place="Low", splits=()):
+def _captions(page, tmp, n, lines, seconds, props, splits=()):
     """A list ffmpeg reads as one track: each caption for as long as it shows, and a clear picture between.
 
     splits are the (start, end) ms of "Top" layers: captions sit just above the seam of the two pictures exactly then."""
     clear = tmp / f"clear{n}.png"
-    page.evaluate("() => drawCaption([])")
+    page.evaluate("p => drawCaption([], p)", props)
     page.screenshot(path=clear, omit_background=True)
-    states = []  # (words, the one being said, start ms, end ms): Highlight has a picture for each word
+    states = []  # (words, its props, the one being said, start ms, end ms): Highlight has a picture for each word
     for line in lines:
-        said = [w["text"] for w in line["words"]]
-        if style != "Highlight":
-            states.append((said, None, line["start_ms"], line["end_ms"]))
+        said, look = [w["text"] for w in line["words"]], {**props, **line["props"]}
+        if look["captions"] == "Off":
+            continue
+        if look["caption_style"] != "Highlight":
+            states.append((said, look, None, line["start_ms"], line["end_ms"]))
             continue
         ends = [w["start_ms"] for w in line["words"][1:]] + [line["end_ms"]]
-        states += [(said, k, w["start_ms"], ends[k]) for k, w in enumerate(line["words"])]
+        states += [(said, look, k, w["start_ms"], ends[k]) for k, w in enumerate(line["words"])]
     edges = sorted({ms for split in splits for ms in split})
     placed = []
-    for said, now, begins, stops in states:
+    for said, look, now, begins, stops in states:
         cuts = [begins, *(ms for ms in edges if begins < ms < stops), stops]
-        placed += [(said, now, a, b, "Seam" if any(x <= a < y for x, y in splits) else place) for a, b in zip(cuts, cuts[1:])]
+        placed += [(said, look, now, a, b, any(x <= a < y for x, y in splits)) for a, b in zip(cuts, cuts[1:])]
     shown, at = [], 0.0
-    for i, (said, now, begins, stops, where) in enumerate(placed):
+    for i, (said, look, now, begins, stops, seam) in enumerate(placed):
         start, end = max(at, begins / 1000), min(seconds, stops / 1000)
         if end <= start:
             continue
         picture = tmp / f"caption{n}-{i}.png"
-        page.evaluate("a => drawCaption(...a)", [said, style, where, now])
+        page.evaluate("a => drawCaption(...a)", [said, look, seam, now])
         page.screenshot(path=picture, omit_background=True)
         if start > at:
             shown.append((clear, start - at))
@@ -314,7 +318,9 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
     _, preset, quality = KINDS[record["kind"]]
     width, height = record["width"], record["height"]
     clips, frames = _clips(doc), _frames(_clips(doc))
-    total, done, segments = sum(frames), 0, []
+    total, done, segments, pieces = sum(frames), 0, [], {}
+    for piece in projects.track(doc, "captions"):
+        pieces.setdefault(piece["asset_id"], []).append(piece)
     with sync_playwright() as p:
         browser = p.chromium.launch()
         try:
@@ -323,6 +329,11 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                                     device_scale_factor=2 * record.get("size", KINDS[record["kind"]][0]))
             page.goto(TEMPLATE.resolve().as_uri())
             layers = _layers(browser, tmp, doc, sources, width, height)
+            def jumps(n):
+                """Whether clip n goes on somewhere else in the recording of the clip before it."""
+                return (0 < n < len(clips) and clips[n]["asset_id"] and clips[n - 1]["asset_id"] == clips[n]["asset_id"]
+                        and clips[n - 1]["out_ms"] != clips[n]["in_ms"] and frames[n - 1] and frames[n])
+
             for n, (c, count) in enumerate(zip(clips, frames)):
                 if not count:
                     continue
@@ -346,11 +357,10 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                     early = c["in_ms"] - began  # _captions leaves out what is before and after this clip
                     lines = [{**line, "start_ms": line["start_ms"] - early, "end_ms": line["end_ms"] - early,
                               "words": [{**w, "start_ms": w["start_ms"] - early} for w in line["words"]]}
-                             for line in words.lines(heard[asset["id"]], began, ended, props["caption_style"])]
+                             for line in words.lines(heard[asset["id"]], began, ended, props["caption_style"], pieces.get(asset["id"], ()))]
                     splits = [((one["first"] - done) * 1000 / FPS, (one["last"] - done) * 1000 / FPS)
                               for one in layers if one["place"] == "Top"]
-                    spoken = lines and _captions(page, tmp, n, lines, count / FPS,
-                                                 props["caption_style"], props["caption_place"], splits)
+                    spoken = lines and _captions(page, tmp, n, lines, count / FPS, props, splits)
                 follow = None
                 if props["fit"] == "follow" and asset["id"] in looks:
                     start = c["in_ms"] / 1000
@@ -369,7 +379,7 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
                                                      (clips[n + 1] if n + 1 < len(clips) else None, "in_ms", "out_ms"))]
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
                          lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow,
-                         over, ends)
+                         over, ends, (clips[n - 1], looks) if jumps(n) else None, jumps(n + 1))
                 segments.append(segment)
                 done += count
         finally:
@@ -444,12 +454,29 @@ def _colours(p):
     return out
 
 
+def _framed(props, wide, high, width, height, fix, matrix, follow):
+    """The filters that lay a recording out on the canvas with the look of its clip."""
+    fit = (min if props["fit"] == "contain" else max)(width / wide, height / high) * props["scale"] / 100
+    w, h = max(1, round(wide * fit)), max(1, round(high * fit))
+    convert = f":in_color_matrix={matrix}" if matrix else ""
+    across = ""  # ffmpeg centres the crop unless told where
+    if follow:
+        w, h = w + w % 2, h + h % 2
+        across = f":x='{frame.crop(follow)}'"
+    # start_time: a seek can land just after a frame, and the gap before the next one would show the background
+    return (f"fps={FPS}:start_time=0,{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},"
+            f"crop={min(w, width)}:{min(h, height)}{across}")
+
+
 def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None,
-             follow=None, over=(), ends=(False, False)):
-    """ends: whether the sound begins and stops here, rather than running on from and into the clips beside it."""
+             follow=None, over=(), ends=(False, False), left=None, jumps=False):
+    """ends: whether the sound begins and stops here, rather than running on from and into the clips beside it.
+    left: (the clip before, where the speaker is) at a jump cut: its sound, and its picture when the cut is soft, run on
+    for a moment under this one. jumps: whether the next cut is one too, and so takes care of the end of this sound."""
     seconds, start = count / FPS, c["in_ms"] / 1000
     safe = ["-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file"]
     inputs, graph, source = [], [], None
+    base = "base"
 
     def add(*args):
         inputs.append(args)
@@ -461,27 +488,32 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
         if not has_sound:
             sound = None
     if still:
-        base = add("-loop", 1, "-framerate", FPS, "-i", still)
-        graph.append(f"[{base}:v]format=rgb24,crop={width}:{height}:0:0[base]")
+        picture = add("-loop", 1, "-framerate", FPS, "-i", still)
+        graph.append(f"[{picture}:v]format=rgb24,crop={width}:{height}:0:0[base]")
     else:
-        fit = (min if props["fit"] == "contain" else max)(width / wide, height / high) * props["scale"] / 100
-        w, h = max(1, round(wide * fit)), max(1, round(high * fit))
-        convert = f":in_color_matrix={matrix}" if matrix else ""
-        across = ""  # ffmpeg centres the crop unless told where
-        if follow:
-            w, h = w + w % 2, h + h % 2
-            across = f":x='{frame.crop(follow)}'"
         graph.append(f"color=c=0x{props['background'][1:]}:s={width}x{height}:r={FPS},format=rgb24[back]")
-        # start_time: a seek can land just after a frame, and the gap before the next one would show the background
-        graph.append(f"[{source}:v:0]fps={FPS}:start_time=0,{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},"
-                     f"crop={min(w, width)}:{min(h, height)}{across}[pic]")
+        shown = _framed(props, wide, high, width, height, fix, matrix, follow)
+        graph.append(f"[{source}:v:0]{shown}[pic]")
         graph.append("[back][pic]overlay=(W-w)/2:(H-h)/2:format=rgb[base]")
-    last = "base"
+        if left and props["join"] == "Soft" and left[0]["out_ms"] < c["in_ms"]:  # so there is more of it to show
+            before, looks = left
+            theirs = {**projects.DEFAULT_PROPS, **before["props"]}
+            went = before["out_ms"] / 1000
+            move = theirs["fit"] == "follow" and looks.get(before["asset_id"])
+            move = frame.from_here(frame.camera(move, (width, height)), went, went + BLEND / FPS) if move else None
+            old = add("-ss", went, "-t", (BLEND + 1) / FPS, *safe, "-i", path)
+            graph.append(f"color=c=0x{theirs['background'][1:]}:s={width}x{height}:r={FPS}:d={BLEND / FPS},format=rgb24[behind]")
+            graph.append(f"[{old}:v:0]{_framed(theirs, wide, high, width, height, fix, matrix, move)}[gone]")
+            graph.append(f"[behind][gone]overlay=(W-w)/2:(H-h)/2:format=rgb,format=gbrap,"
+                         f"colorchannelmixer=aa={BLEND / (BLEND + 1)},fade=t=out:s=0:n={BLEND + 1}:alpha=1[going]")
+            graph.append(f"[base][going]overlay=0:0:format=rgb:eof_action=pass:enable='lt(n,{BLEND})'[blended]")
+            base = "blended"
+    last = base
     split = "+".join(f"between(n,{first},{first + frames - 1})"
                      for one, first, frames, _ in over if one["place"] == "Top")
     if split:  # the picture moves down under a "Top" layer, on the layer's own frames, and loses its bottom
         down = round(projects.SPLIT * height)
-        graph.append(f"[base]pad={width}:{height + down}:0:{down}:color=0x{props['background'][1:]},"
+        graph.append(f"[{last}]pad={width}:{height + down}:0:{down}:color=0x{props['background'][1:]},"
                      f"crop={width}:{height}:0:'if({split},0,{down})':exact=1[split]")
         last = "split"
     for k, (one, first, frames, shown) in enumerate(over):
@@ -528,7 +560,7 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
             if props["motion"] == "Rise":
                 y = f"'{rise}*(1-max(0,min(1,min(t/{f},({seconds}-t)/{f}))))'"
         graph.append(f"[{layer}:v]format=rgba{fade}[words]")
-        graph.append(f"[base][words]overlay=0:{y}:format=rgb[named]")
+        graph.append(f"[{last}][words]overlay=0:{y}:format=rgb[named]")
         last = "named"
     if spoken:
         layer = add("-f", "concat", "-safe", 0, "-i", spoken)
@@ -542,10 +574,17 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
     graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]")
     samples = count * RATE // FPS
     if sound:
-        graph.append(f"[{source}:a:0]aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
-                     f"volume={props['volume'] / 100},apad,atrim=end_sample={samples}"
-                     + (f",afade=t=in:d={SOFT}" if ends[0] else "")
-                     + (f",afade=t=out:st={max(0, seconds - SOFT)}:d={SOFT}" if ends[1] else "") + "[a]")
+        heard = f"aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,volume="
+        graph.append(f"[{source}:a:0]{heard}{props['volume'] / 100},apad,atrim=end_sample={samples}"
+                     + (f",afade=t=in:d={ACROSS if left else SOFT}" if ends[0] else "")
+                     + (f",afade=t=out:st={max(0, seconds - SOFT)}:d={SOFT}" if ends[1] and not jumps else "") + "[own]")
+        if left:
+            theirs = {**projects.DEFAULT_PROPS, **left[0]["props"]}
+            old = add("-ss", left[0]["out_ms"] / 1000, "-t", ACROSS, *safe, "-i", path)
+            graph.append(f"[{old}:a:0]{heard}{theirs['volume'] / 100},afade=t=out:d={ACROSS},apad,atrim=end_sample={samples}[tail]")
+            graph.append("[own][tail]amix=inputs=2:duration=first:normalize=0[a]")
+        else:
+            graph.append("[own]anull[a]")
     else:
         graph.append(f"anullsrc=r={RATE}:cl=stereo,atrim=end_sample={samples}[a]")
     recording._run([*(a for one in inputs for a in one), "-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]",

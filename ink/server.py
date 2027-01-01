@@ -29,7 +29,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 26  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 27  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1417,10 +1417,10 @@ def create_app(config=None, run=None, token=None, pairing=None):
                     lambda tell: framing.start(root, config, project_id, asset, tell))
         return _framing_view(project_id, asset, ratio)
 
-    @app.get("/api/projects/{project_id}/assets/{asset_id}/captions")
-    def project_captions(project_id: str, asset_id: str, in_ms: int, out_ms: int, style: str = "Clean"):
+    @app.post("/api/projects/{project_id}/assets/{asset_id}/captions")
+    def project_captions(project_id: str, asset_id: str, payload: dict = Body(...)):
         asset, name = _words_of(project_id, asset_id)
-        return _project(words.stretch, root, project_id, asset, dict(worker.progress.get(name, {})), in_ms, out_ms, style)
+        return _project(words.stretch, root, project_id, asset, dict(worker.progress.get(name, {})), payload)
 
     def _moments_view(project_id, asset):
         name = f"moments:{project_id}:{asset['id']}"
