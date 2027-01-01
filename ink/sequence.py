@@ -17,7 +17,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from ink import clip, frame, framing, jobs, projects, recording, voice, words
+from ink import clip, cutout, frame, framing, jobs, projects, recording, voice, words
 from ink.reel import find_ffmpeg
 
 TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
@@ -137,7 +137,8 @@ def prepare(root, config, project_id, number, kind, own_audio=(), mark=False):
     silenced = sorted(sounds - set(own)) if kind == "export" else []
     captioned = {c["asset_id"] for c in clips if c["asset_id"] and c["props"].get("captions") == "On"}
     fixed = {i: f for i in sorted(captioned) if (f := words.fixes(root, project_id, sources[i][0]))}
-    drawn = [DRAWN, number, own, *([fixed] if fixed else []), *(["mark"] if mark else [])]  # corrected words make another video
+    cut = any(c.get("behind") for c, _, _ in projects.placed(doc)) and cutout.model_path()  # without the model it is another video
+    drawn = [DRAWN, number, own, *([fixed] if fixed else []), *(["mark"] if mark else []), *(["cut"] if cut else [])]  # corrected words make another video
     render_id = f"{kind}-" + hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:16]
     size = KINDS[kind][0]
     width, height = (int(n * size) // 2 * 2 for n in SIZES[doc["ratio"]])  # x264 takes only even sizes
@@ -241,7 +242,7 @@ def render(root, config, project_id, record, tell=lambda share: None):
         looks = _looks(root, config, project_id, doc, sources, tell)
         side = _side(root, config, project_id, doc) if record.get("mark") else None
         with tempfile.TemporaryDirectory(dir=folder / "renders", prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
-            made = _draw(Path(tmp), doc, sources, record, tell, heard, looks, side)
+            made = _draw(Path(tmp), doc, sources, record, tell, heard, looks, side, folder)
             tell(0.99)  # the last chance to cancel before the video is there
             jobs.replace(made, out)
             if not _record(folder, record["id"]).is_file():  # removed in that instant
@@ -316,7 +317,7 @@ def _layers(browser, tmp, doc, sources, width, height):
         one = {"box": box, "place": c["place"], "ease": eased[n],
                "first": (start * FPS + 500) // 1000, "last": (end * FPS + 500) // 1000,  # as _frames rounds
                "path": path, "still": None, "start": c["in_ms"] / 1000,
-               "alpha": asset.get("alpha", False), "captions": c.get("captions", True)}
+               "alpha": asset.get("alpha", False), "captions": c.get("captions", True), "behind": c.get("behind", False)}
         if asset["kind"] == "image":  # Chromium turns it as its EXIF says, as the editor does
             page = browser.new_page(viewport={"width": box[2], "height": box[3]})
             page.goto(TEMPLATE.resolve().as_uri())
@@ -336,7 +337,7 @@ def _layers(browser, tmp, doc, sources, width, height):
     return out
 
 
-def _draw(tmp, doc, sources, record, tell, heard, looks, side=None):
+def _draw(tmp, doc, sources, record, tell, heard, looks, side=None, folder=None):
     _, preset, quality = KINDS[record["kind"]]
     width, height = record["width"], record["height"]
     clips, frames = _clips(doc), _frames(_clips(doc))
@@ -351,6 +352,7 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None):
                                     device_scale_factor=2 * record.get("size", KINDS[record["kind"]][0]))
             page.goto(TEMPLATE.resolve().as_uri())
             layers = _layers(browser, tmp, doc, sources, width, height)
+            cuts = cutout.model_path() if any(one["behind"] for one in layers) else None
             mark = tmp / "mark.png" if side else None
             if mark:
                 page.evaluate("side => drawMark(side)", side)
@@ -400,13 +402,24 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None):
                     a, b = max(one["first"], done), min(one["last"], done + count)
                     if a < b:
                         over.append((one, a - done, b - a, a - one["first"]))
+                masks = {}
+                if cuts and asset["kind"] == "video":
+                    for k, (one, first, lasts, _) in enumerate(over):
+                        if one["behind"]:
+                            try:  # without a cut-out the graphic is in front, as any other
+                                masks[k] = cutout.mask(folder, asset, path, c["in_ms"] / 1000, first, lasts, _look(path),
+                                                       lambda share, done=done: tell(done / total * 0.95))
+                            except Cancelled:
+                                raise
+                            except Exception as e:
+                                print(f"The speaker was not cut out: {e}", file=sys.stderr)
                 segment = tmp / f"{n:04}.mkv"
                 ends = [not (beside and beside["asset_id"] == c["asset_id"] and beside[theirs] == c[ours])
                         for beside, theirs, ours in ((clips[n - 1] if n else None, "out_ms", "in_ms"),
                                                      (clips[n + 1] if n + 1 < len(clips) else None, "in_ms", "out_ms"))]
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
                          lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow,
-                         over, ends, (clips[n - 1], looks) if jumps(n) else None, jumps(n + 1), mark)
+                         over, ends, (clips[n - 1], looks) if jumps(n) else None, jumps(n + 1), mark, masks, doc.get("style") == "collage")
                 segments.append(segment)
                 done += count
         finally:
@@ -481,8 +494,8 @@ def _colours(p):
     return out
 
 
-def _framed(props, wide, high, width, height, fix, matrix, follow):
-    """The filters that lay a recording out on the canvas with the look of its clip."""
+def _framed(props, wide, high, width, height, fix, matrix, follow, mask=False):
+    """The filters that lay a recording out on the canvas with the look of its clip, or the mask of it in the same place."""
     fit = (min if props["fit"] == "contain" else max)(width / wide, height / high) * props["scale"] / 100
     w, h = max(1, round(wide * fit)), max(1, round(high * fit))
     convert = f":in_color_matrix={matrix}" if matrix else ""
@@ -491,7 +504,8 @@ def _framed(props, wide, high, width, height, fix, matrix, follow):
         w, h = w + w % 2, h + h % 2
         across = f":x='{frame.crop(follow)}'"
     # start_time: a seek can land just after a frame, and the gap before the next one would show the background
-    return (f"fps={FPS}:start_time=0,{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},"
+    return ((f"scale={w}:{h},setsar=1,format=gbrp," if mask else
+             f"fps={FPS}:start_time=0,{fix}scale={w}:{h}{convert},setsar=1,format=gbrp{_colours(props)},") +
             f"crop={min(w, width)}:{min(h, height)}{across}")
 
 
@@ -509,10 +523,12 @@ def _there(one, began, n="n"):
 
 
 def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None,
-             follow=None, over=(), ends=(False, False), left=None, jumps=False, mark=None):
+             follow=None, over=(), ends=(False, False), left=None, jumps=False, mark=None, masks={}, edge=False):
     """ends: whether the sound begins and stops here, rather than running on from and into the clips beside it.
     left: (the clip before, where the speaker is) at a jump cut: its sound, and its picture when the cut is soft, run on
-    for a moment under this one. jumps: whether the next cut is one too, and so takes care of the end of this sound."""
+    for a moment under this one. jumps: whether the next cut is one too, and so takes care of the end of this sound.
+    masks: {index in over: a mask of the speaker on exactly its frames}, for a layer they stand in front of. edge: cut out
+    of paper, with a white border."""
     seconds, start = count / FPS, c["in_ms"] / 1000
     safe = ["-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file"]
     inputs, graph, source = [], [], None
@@ -559,6 +575,9 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
         graph.append(f"[{last}]pad={width}:{height + down}:0:{down}:color=0x{props['background'][1:]},"
                      f"crop={width}:{height}:0:'{down}*(1-{split})':exact=1[split]")
         last = "split"
+    if masks:
+        graph.append(f"[{last}]split={len(masks) + 1}[plain]" + "".join(f"[speaker{k}]" for k in masks))
+        last = "plain"
     for k, (one, first, frames, shown) in enumerate(over):
         x, y, w, h = one["box"]
         if one["place"] == "Top":
@@ -600,6 +619,31 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
         graph.append(f"[{last}][layer{k}]overlay={x}:{y}:format=rgb:enable='between(n,{first},{first + frames - 1})'"
                      f"[under{k}]")
         last = f"under{k}"
+        if k in masks:  # the speaker again, on top of it: laid out as the picture was, outline and all
+            i = add(*safe, "-i", masks[k])
+            graph.append(f"color=c=black:s={width}x{height}:r={FPS},format=gbrp[dark{k}]")
+            graph.append(f"[{i}:v]setpts=PTS-STARTPTS+{first}/{FPS}/TB,"
+                         f"{_framed(props, wide, high, width, height, fix, matrix, follow, mask=True)}[cut{k}]")
+            graph.append(f"[dark{k}][cut{k}]overlay=(W-w)/2:(H-h)/2:format=rgb[outline{k}]")
+            if split:
+                graph.append(f"[outline{k}]pad={width}:{height + down}:0:{down}:color=black,"
+                             f"crop={width}:{height}:0:'{down}*(1-{split})':exact=1[moved{k}]")
+            grey = f"[{'moved' if split else 'outline'}{k}]format=gbrp,extractplanes=g"
+            shows = f"overlay=0:0:format=rgb:enable='between(n,{first},{first + frames - 1})'"
+            if edge:  # blurred and hardened again, the outline grows by about the blur
+                blur = height / 200
+                graph.append(f"{grey},split[grey{k}][wider{k}]")
+                graph.append(f"[wider{k}]gblur=sigma={blur:.1f},lut=y='clip((val-10)*8,0,255)'[border{k}]")
+                graph.append(f"color=c=0xFBF8F1:s={width}x{height}:r={FPS},format=gbrp[paper{k}]")
+                graph.append(f"[paper{k}][border{k}]alphamerge[sheet{k}]")
+                graph.append(f"[{last}][sheet{k}]{shows}[lined{k}]")
+                last = f"lined{k}"
+            else:
+                graph.append(f"{grey}[grey{k}]")
+            graph.append(f"[speaker{k}]format=gbrp[whole{k}]")
+            graph.append(f"[whole{k}][grey{k}]alphamerge[front{k}]")
+            graph.append(f"[{last}][front{k}]{shows}[stood{k}]")
+            last = f"stood{k}"
     if title:
         layer = add("-loop", 1, "-framerate", FPS, "-i", title)
         fade, y = "", "0"

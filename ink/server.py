@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, editor, frame, framing, helper, jobs, live, llm, moments, motion, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
+from ink import buffer, clip, cutout, editor, frame, framing, helper, jobs, live, llm, moments, motion, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
@@ -1303,7 +1303,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
 
     @app.get("/api/projects/capabilities")
     def project_capabilities():
-        return projects.capabilities()
+        return {**projects.capabilities(), "stock": bool(config.get("pixabay_key"))}
 
     @app.get("/api/projects")
     def project_list():
@@ -1352,6 +1352,20 @@ def create_app(config=None, run=None, token=None, pairing=None):
                     return Response(status_code=499)
             return await run_in_threadpool(
                 lambda: _project(projects.import_asset, root, config, project_id, path, name, changed=True))
+
+    @app.post("/api/projects/{project_id}/assets/stock")
+    def project_stock(project_id: str, payload: dict = Body(...)):
+        """Download one search result into the project, with the page it came from."""
+        _project(projects.revisions, root, project_id)
+        kind, chosen = payload.get("kind"), payload.get("id")
+        try:
+            data, page = stock.fetch(kind, chosen if type(chosen) is int else None)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        with tempfile.TemporaryDirectory(dir=root, prefix=".upload-", ignore_cleanup_errors=True) as tmp:
+            path = Path(tmp) / "asset"
+            path.write_bytes(data)
+            return _project(projects.import_asset, root, config, project_id, path, f"Pixabay {kind} {chosen}", page, changed=True)
 
     @app.post("/api/projects/{project_id}/assets/reference")
     def project_reference(project_id: str, payload: dict = Body(...)):
@@ -1416,6 +1430,40 @@ def create_app(config=None, run=None, token=None, pairing=None):
         worker.task(f"framing:{project_id}:{asset_id}",
                     lambda tell: framing.start(root, config, project_id, asset, tell))
         return _framing_view(project_id, asset, ratio)
+
+    def _cutout_view(project_id, asset_id, start, end):
+        asset = _words_of(project_id, asset_id)[0]
+        getting = dict(worker.progress.get("cutout:model", {}))
+        busy = getting.get("state") in ("queued", "running", "error") and not cutout.model_path()
+        name = f"cutout:{project_id}:{asset_id}:{start}:{end}"
+        return asset, name, _project(cutout.view, root, project_id, asset, start, end,
+                                     getting if busy else dict(worker.progress.get(name, {})))
+
+    @app.post("/api/cutout/model")
+    def cutout_model():
+        """Get the model that cuts people out, because the author pressed the button for it."""
+        if not frame.installed():
+            raise HTTPException(400, framing.MISSING)
+        if not cutout.model_path():
+            worker.task("cutout:model", cutout.fetch)
+        return {"ok": True}
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/cutout")
+    def project_cutout(project_id: str, asset_id: str, from_ms: int, to_ms: int):
+        return _cutout_view(project_id, asset_id, from_ms, to_ms)[2]
+
+    @app.post("/api/projects/{project_id}/assets/{asset_id}/cutout")
+    def project_cut_out(project_id: str, asset_id: str, from_ms: int, to_ms: int):
+        asset, name, before = _cutout_view(project_id, asset_id, from_ms, to_ms)
+        if isinstance(before, Response) or before["state"] in ("ready", "missing") or not cutout.model_path():
+            return before
+        worker.task(name, lambda tell: cutout.start(root, config, project_id, asset, from_ms, to_ms, tell))
+        return _cutout_view(project_id, asset_id, from_ms, to_ms)[2]
+
+    @app.get("/api/projects/{project_id}/assets/{asset_id}/cutout/video")
+    def project_cutout_video(project_id: str, asset_id: str, from_ms: int, to_ms: int):
+        found = _project(cutout.shown, root, project_id, _words_of(project_id, asset_id)[0], from_ms, to_ms)
+        return FileResponse(found, media_type="video/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.post("/api/projects/{project_id}/assets/{asset_id}/captions")
     def project_captions(project_id: str, asset_id: str, payload: dict = Body(...)):
