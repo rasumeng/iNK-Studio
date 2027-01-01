@@ -174,3 +174,16 @@ def test_captions_sit_on_the_seam_exactly_while_a_top_layer_shows(client, tmp_pa
     assert white(0.7, 0.5)
     assert white(1.4, 0.11) and not white(1.4, 0.5)  # the same line, after the layer has gone
     assert white(2.8, 0.11) and not white(2.8, 0.5)  # the next one is where the clip says
+
+
+def test_the_slowed_style_plays_everything_slower_but_the_song(client, files, tmp_path):
+    project = _new(client, ratio="1:1")
+    video, song = (_import(client, project, files[k]).json() for k in ("video", "audio"))
+    tracks = [*_clips(project, _clip(video, 0, 2000)), {"kind": "music", "clips": [{"asset_id": song["id"], "in_ms": 0, "volume": 20}]}]
+    for cut in (tracks, tracks[:1]):
+        project = _save(client, project, style="slowed", tracks=cut).json()
+        view = _render(client, project, "preview")
+        assert view["state"] == "done" and view["duration_ms"] == 2500, view["error"]
+        made = _video(client, view, tmp_path)
+        assert _frames(made) == 60 and abs(projects.inspect(made)["duration_ms"] - 2500) < 60
+        assert abs(len(_heard(made)) / 2 / 48000 - 2.5) < 0.05

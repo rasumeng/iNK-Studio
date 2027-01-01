@@ -128,6 +128,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const length = clip => (clip.out_ms - clip.in_ms) / 1000;
   const offset = index => state.clips.slice(0, index).reduce((sum, c) => sum + length(c), 0);
   const total = () => offset(state.clips.length);
+  // A style may play the whole video slower. The timeline keeps its own times, so words and graphics stay in time.
+  const speed = () => limits.styles?.find(s => s.id === state.style)?.speed || 1;
+  // About what GRADES in style.py does to the footage in an export, without the grain.
+  const grades = { documentary:" saturate(.8) contrast(1.08)", slowed:" saturate(.35) contrast(1.08)",
+    camcorder:" saturate(.75) contrast(.92) brightness(1.05) sepia(.15)" };
+  const colours = p => "brightness(" + p.brightness + "%) contrast(" + p.contrast + "%) saturate(" + p.saturation + "%)" +
+    (grades[state.style] || "");
   const notice = el("div", { class: "ws-note", role: "status" });
   const canvas = el("div", { class: "ws-canvas" });
   const title = el("div", { class: "ws-title" });
@@ -596,7 +603,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     return limits.music && state.music?.clips[0];
   }
   function songLength() {
-    return Math.min(total(), (asset(song()).duration_ms - song().in_ms) / 1000);
+    return Math.min(total(), (asset(song()).duration_ms - song().in_ms) / 1000 * speed());  // a song is never slowed
   }
   function selectMusic() {
     state.cue = null;
@@ -633,6 +640,104 @@ function workspaceScreen(project, limits, previewOnly = false) {
     renderCut();
     tracks.focus();
   }
+  function putOver(item, duration = 4000) {
+    const over = limits.places && anchor(state.time);
+    if (!over || layers().length >= limits.max_layers || item.kind === "video" && item.duration_ms < 500) {
+      showBin();
+      notice.textContent = "Added to the library only. " + (!over ? "Add a recording first to put media over it." :
+        layers().length >= limits.max_layers ? "The timeline has too many layers." : "The clip is too short.");
+      return;
+    }
+    remember();
+    state.layers ??= { id:"t_" + crypto.randomUUID().replaceAll("-", ""), kind:"layers", clips:[] };
+    const l = { id:newClipId(), asset_id:item.id, over, in_ms:0, place:"Full" };
+    l.out_ms = Math.min(maxLength(l), Math.max(500, duration));
+    layers().push(l);
+    renderCut();
+    selectLayer(l);
+  }
+  function picker(title, ...children) {
+    const close = button("Close", () => modal.close());
+    const modal = el("dialog", { class:"ws-output ws-picker", "aria-label":title },
+      row(el("h3", { text:title }), close), ...children);
+    modal.onclose = () => modal.remove();
+    root.append(modal);
+    modal.showModal();
+    return modal;
+  }
+  function findStock(suggestion) {
+    pause();
+    const words = el("input", { type:"search", maxlength:100, "aria-label":"Search words",
+      placeholder:"Search Pixabay", value:suggestion?.words.slice(0,100) });
+    const kind = el("select", { "aria-label":"Media type" },
+      el("option", { value:"picture", text:"Pictures" }), el("option", { value:"clip", text:"Clips" }));
+    kind.value = suggestion?.kind || "picture";
+    const form = el("form", { class:"ws-row" }, words, kind, el("button", { class:"primary", text:"Search" }));
+    const results = el("div", { class:"ws-stock" }), status = el("p", { role:"status", tabindex:-1 });
+    const more = button("More", () => search(page + 1));
+    more.hidden = true;
+    const modal = picker("Find free pictures and clips", form, hint("Only your search words are sent to Pixabay."),
+      status, results, more);
+    words.focus();
+    let page = 0, downloading = false;
+    modal.oncancel = e => { if (downloading) e.preventDefault(); };
+    function lock(value) {
+      if (value) status.focus({ preventScroll:true });
+      for (const control of modal.querySelectorAll("input,select,button"))
+        control.disabled = value && (downloading || control !== modal.querySelector("button"));
+    }
+    function reset() {
+      results.replaceChildren();
+      more.hidden = true;
+      status.textContent = "";
+    }
+    form.oninput = reset;
+    form.onsubmit = e => { e.preventDefault(); search(1); };
+    async function search(next) {
+      if (next === 1) reset();
+      if (!words.value.trim()) { status.textContent = "Enter search words first."; words.focus(); return; }
+      status.textContent = "Searching…";
+      lock(true);
+      try {
+        const data = await api("/api/stock/search", { signal:life.signal,
+          json:{ kind:kind.value, words:words.value.trim(), page:next } });
+        if (!modal.open) return;
+        page = next;
+        let first;
+        for (const hit of data.hits) {
+          const pick = button("", () => download(hit));
+          pick.append(el("img", { src:hit.preview, alt:hit.alt || "Pixabay " + hit.kind,
+            loading:"lazy", referrerpolicy:"no-referrer" }));
+          if (hit.kind === "clip") pick.append(el("span", { text:hit.seconds + "s" }));
+          results.append(pick);
+          first ??= pick;
+        }
+        more.hidden = !data.more;
+        status.textContent = results.childElementCount ? "" : "No matches. Try other words.";
+        first?.focus();
+      } catch (error) { status.textContent = error.message; }
+      finally { lock(false); }
+    }
+    async function download({ kind, id }) {
+      if (downloading) return;
+      downloading = true;
+      status.textContent = "Downloading… This can take a few seconds.";
+      lock(true);
+      status.scrollIntoView({ block:"nearest" });
+      let item;
+      try {
+        item = await api(basePath + "/assets/stock", { json:{ kind, id }, signal:life.signal });
+      } catch (error) {
+        status.textContent = error.message;
+        downloading = false;
+        lock(false);
+        return;
+      }
+      state.assets.push(item);
+      modal.close();
+      putOver(item, suggestion && suggestion.end_ms - suggestion.start_ms);
+    }
+  }
   function showBin() {
     const over = limits.places && anchor(state.time);
     const items = state.assets.filter(item => !graphic(item)).map(item => {
@@ -659,15 +764,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         return row(choose, add, music);
       }
       if (!limits.places || !["video","image"].includes(item.kind)) return row(choose, add);
-      const put = button("Over", () => {
-        remember();
-        state.layers ??= { id:"t_" + crypto.randomUUID().replaceAll("-", ""), kind:"layers", clips:[] };
-        const l = { id:newClipId(), asset_id:item.id, over:anchor(state.time), in_ms:0,
-          out_ms:item.kind === "image" ? 4000 : Math.min(4000, item.duration_ms), place:"Full" };
-        layers().push(l);
-        renderCut();
-        selectLayer(l);
-      });
+      const put = button("Over", () => putOver(item));
       put.disabled = add.disabled || !over || item.kind === "video" && item.duration_ms < 500 || layers().length >= limits.max_layers;
       put.title = "Put over the video";
       put.setAttribute("aria-label", "Over: put " + item.name + " over the video");
@@ -677,7 +774,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const videos = shelf.map(v => button(v.name, () => ingest([{ name:v.name, reference:{ video:v.id } }])));
     const reason = limits.places && !over && state.assets.some(a => !graphic(a) && ["image","video"].includes(a.kind))
       ? [hint("Add a recording first to put media over it.")] : [];
-    bin.replaceChildren(hint("Imports copy files to the studio."), ...reason, ...items, ...recordings,
+    const stock = limits.stock ? [button("Find free pictures and clips", () => findStock())] : [];
+    bin.replaceChildren(hint("Imports copy files to the studio."), ...stock, ...reason, ...items, ...recordings,
       el("h3", { text:"From your folders" }), ...videos, button("+ Title card", addCard));
   }
   let shelf = [], jobs = [];
@@ -763,7 +861,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (!playing) return;
     const clip = selected(), start = offset(state.selected);
     const timed = ["video","audio"].includes(loaded.kind);
-    const time = timed ? start + Math.max(0, media.currentTime - clip.in_ms / 1000) : state.time + (now - lastTick) / 1000;
+    const time = timed ? start + Math.max(0, media.currentTime - clip.in_ms / 1000) : state.time + (now - lastTick) / 1000 * speed();
     lastTick = now;
     if ((timed ? media.currentTime >= clip.out_ms / 1000 : time >= start + length(clip)) || (timed && media.ended)) {
       const next = state.clips[state.selected + 1];
@@ -972,7 +1070,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       node.style.setProperty("--magnify", p.scale / 100);
       const ms = s.c.in_ms + (Math.max(time, s.from) - s.at) * 1000;
       if (follow) node.style.setProperty("--speaker", speakerX(frames.get(frameUrl(s.c)), ms) * 100 + "%");
-      node.style.filter = "brightness(" + p.brightness + "%) contrast(" + p.contrast + "%) saturate(" + p.saturation + "%)" +
+      node.style.filter = colours(p) +
         (state.style === "collage" ? " " + paper : "");
       const now = s.from <= time;
       if (node.hidden === now) node.hidden = !now;
@@ -982,7 +1080,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       const late = target - video.currentTime;
       if (Math.abs(late) > (playing && now ? .2 : .0001)) video.currentTime = target;
       // a seek for every small drift would stutter, and a drift shows as a double edge
-      video.playbackRate = playing ? 1 + Math.max(-.2, Math.min(.2, late * 4)) : 1;
+      video.playbackRate = speed() * (playing ? 1 + Math.max(-.2, Math.min(.2, late * 4)) : 1);
       if (playing && now && video.paused) video.play().catch(() => {});
       if (!playing || !now) video.pause();
     }
@@ -1034,6 +1132,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       const video = node.decoder || node;
       if (video.localName !== "video") continue;
       const target = l.in_ms/1000 + Math.max(0,time-start);
+      if (video.playbackRate !== speed()) video.defaultPlaybackRate = video.playbackRate = speed();
       if (Math.abs(video.currentTime-target) > (playing ? .15 : .0001)) video.currentTime = target;
       if (playing && !node.hidden && video.paused) video.play().catch(error => {
         if (error.name !== "AbortError") notice.textContent = "Could not play " + item.name;
@@ -1054,9 +1153,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
       soundtrack.dataset.id = clip.asset_id;
       soundtrack.src = asset(clip).url;
     }
-    const remaining = songLength() - state.time;
+    const remaining = (songLength() - state.time) / speed();
     if (remaining <= 0) { soundtrack.pause(); return; }
-    const target = state.time + clip.in_ms / 1000;
+    const target = state.time / speed() + clip.in_ms / 1000;
     if (Math.abs(soundtrack.currentTime - target) > (playing ? .2 : .001)) soundtrack.currentTime = target;
     soundtrack.volume = clip.volume / 100 * Math.min(1, remaining * 1000 / limits.music.fade_ms);
     if (playing && soundtrack.paused && !soundtrack.error) soundtrack.play().catch(error => {
@@ -1080,7 +1179,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (schedule.length || players.size) syncLayers(state.time);
     if (stands.length || speakers.size) syncSpeakers(state.time);
     const c = selected(), t = state.time - offset(state.selected);
-    readout.textContent = clock(state.time) + " / " + clock(total());
+    readout.textContent = clock(state.time) + " / " + clock(total()) + (speed() < 1 ? " · slowed to " + clock(total() / speed()) : "");
     if (previewOnly) ruler.value = state.time;
     tracks.style.setProperty("--head-number", total() ? state.time / total() : 0);
     removeClip.disabled = !c && !state.musicSelected;
@@ -1157,7 +1256,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     caption.dataset.style = c.props.caption_style || "Clean";
     caption.dataset.place = c.props.caption_place || "Low";
     if (previewOnly && limits.words && c.props.captions === "On") fetchLines(c);
-    picture.style.filter = "brightness(" + c.props.brightness + "%) contrast(" + c.props.contrast + "%) saturate(" + c.props.saturation + "%)";
+    picture.style.filter = colours(c.props);
+    canvas.dataset.look = state.style || "";
+    for (const video of [media, spare]) video.defaultPlaybackRate = video.playbackRate = speed();
     canvas.style.backgroundColor = c.props.background;
     title.textContent = c.props.text;
     title.style.color = c.props.color; title.style.fontSize = c.props.size + "cqw"; title.style.top = c.props.y + "%";
@@ -1783,6 +1884,48 @@ function workspaceScreen(project, limits, previewOnly = false) {
     };
     return el("label", {}, row(label, output), control);
   }
+  function swatch(id) {
+    return el("span", { class:"ws-swatch", "data-style":id, "aria-hidden":"true" }, el("i"));
+  }
+  function chooseStyle() {
+    const group = el("div", { class:"ws-styles", role:"radiogroup", "aria-label":"Style" });
+    for (const style of limits.styles) {
+      const current = style.id === state.style;
+      const card = button("", () => {
+        if (!current) {
+          remember();
+          state.style = style.id;
+          renderCut();
+        }
+        modal.close();
+        styleButton.focus();
+      });
+      card.setAttribute("role", "radio");
+      card.setAttribute("aria-checked", String(current));
+      card.disabled = style.ready === false;
+      card.tabIndex = -1;
+      card.append(swatch(style.id), el("b", { text:style.name }), el("span", { text:style.about }));
+      if (style.needs.includes("stock")) card.append(el("small", { text:"Works best with pictures you add from Pixabay." }));
+      if (style.needs.includes("cutout")) card.append(el("small", { text:"Cuts you out of the background on this laptop." }));
+      if (card.disabled) card.append(el("b", { text:"Not ready yet" }));
+      group.append(card);
+    }
+    const choices = [...group.querySelectorAll("button:enabled")];
+    const selected = group.querySelector("[aria-checked=true]:enabled") || choices[0];
+    if (selected) selected.tabIndex = 0;
+    group.onkeydown = e => {
+      const step = { ArrowRight:1, ArrowDown:1, ArrowLeft:-1, ArrowUp:-1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const next = choices[(choices.indexOf(e.target) + step + choices.length) % choices.length];
+      e.target.tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    };
+    const modal = picker("Choose a style", group);
+    selected?.focus();
+  }
+  const styleButton = button("", chooseStyle, "ws-style-button");
   function timelineAssistant() {
     const url = basePath + "/proposals";
     const { signal } = life;
@@ -1821,7 +1964,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
       models(); update();
     }).catch(error => { message.textContent = error.message; });
 
+    if (limits.styles?.length) panel.prepend(styleButton, hint("The next animated edit follows this style."));
     function update() {
+      if (limits.styles?.length && styleButton.dataset.style !== state.style) {
+        styleButton.dataset.style = state.style;
+        styleButton.replaceChildren(swatch(state.style), limits.styles.find(s => s.id === state.style)?.name || "Choose a style");
+      }
       const blocked = busy || !!remoteRevision;
       animated = limits.graphics && mode.selectedIndex === 0;
       const changing = animated && layers().some(l => graphic(asset(l)));
@@ -1989,6 +2137,19 @@ function workspaceScreen(project, limits, previewOnly = false) {
           row(apply, button("Reject", () => decide(p, "reject"))));
         if (p.who !== "studio") card.append(refineBox(p));
         if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => p.who === "studio" ? pauses() : retry(p)));
+      }
+      if (limits.stock && ["ready","applied"].includes(p.state) && p.stock?.length) {
+        card.append(el("strong", { text:"Pictures that would fit" }));
+        if (p.state === "ready") card.append(hint("Apply the edit first, then pick."));
+        for (const idea of p.stock) {
+          const time = idea.start_ms / 1000;
+          const pick = button(clock(Math.floor(time)).split(".")[0] + " · " + idea.words, () => {
+            seek(time);
+            findStock(idea);
+          });
+          pick.disabled = p.state !== "applied";
+          card.append(pick);
+        }
       }
       if (["ready","applied"].includes(p.state) && p.misheard?.length) {
         card.append(el("strong", { text:"Did you say this?" }), ...p.misheard.map(word => {
@@ -2212,6 +2373,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
         renderCut();
       };
       inspector.append(el("h3", { text:asset(layer).name }));
+      const page = asset(layer).source?.page;
+      if (typeof page === "string" && page.startsWith("https://pixabay.com/"))
+        inspector.append(el("a", { text:"From Pixabay", href:page, target:"_blank", rel:"noopener noreferrer" }));
       if (graphic(asset(layer))) {
         const hide = el("input", { type:"checkbox" });
         hide.checked = layer.captions === false;

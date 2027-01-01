@@ -47,6 +47,13 @@ def grade(chosen):
     return GRADES.get(chosen, "")
 
 
+SPEEDS = {"slowed": 0.8}  # the whole video plays at this speed, words and graphics with it: 30 pictures a second become 24
+
+
+def speed(chosen):
+    return SPEEDS.get(chosen, 1)
+
+
 # The styles the author can choose for a project. "ready" is whether its own look can be made yet.
 STYLES = {
     "calm": {**CALM, "about": "Your own: serif titles, warm amber, quiet movement.", "ready": True, "needs": []},
@@ -104,7 +111,7 @@ def captioned(props, style):
 
 def listed():
     """What the page needs to offer the styles."""
-    return [{"id": i, **{k: s[k] for k in ("name", "about", "needs", "ready")}} for i, s in STYLES.items()]
+    return [{"id": i, **{k: s[k] for k in ("name", "about", "needs", "ready")}, "speed": speed(i)} for i, s in STYLES.items()]
 
 
 def load(root, chosen="calm"):

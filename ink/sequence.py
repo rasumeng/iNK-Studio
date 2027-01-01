@@ -143,7 +143,7 @@ def prepare(root, config, project_id, number, kind, own_audio=(), mark=False):
     size = KINDS[kind][0]
     width, height = (int(n * size) // 2 * 2 for n in SIZES[doc["ratio"]])  # x264 takes only even sizes
     record = {"id": render_id, "kind": kind, "revision": number, "own_audio": own, "mark": mark, "silenced": silenced,
-              "width": width, "height": height, "duration_ms": round(sum(_frames(clips)) * 1000 / FPS), "fixes": fixed, "error": None}
+              "width": width, "height": height, "duration_ms": round(sum(_frames(clips)) * 1000 / FPS / style.speed(doc.get("style", "calm"))), "fixes": fixed, "error": None}
     path = _record(projects._folder(root, project_id), render_id)
     path.parent.mkdir(exist_ok=True)
     jobs._write(path, jobs._dump(record))
@@ -429,22 +429,28 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None, folder=None)
     listed = tmp / "segments.txt"
     listed.write_text("".join(f"file '{s.name}'\n" for s in segments), "utf-8")
     video = tmp / "video.mp4"
-    music, mix = [], ["-map", "0:a"]
+    # Everything above is at the usual speed, so the words and graphics stay in time; a song is not slowed.
+    speed = style.speed(doc.get("style", "calm"))
+    lasts = total / FPS / speed
+    spoken, slower = ("[0:a]", "") if speed == 1 else (
+        "[slow]", f"[0:a]atempo={speed},apad,atrim=end_sample={round(lasts * RATE)}[slow]")
+    music, mix = [], ["-filter_complex", f"{slower};[slow]anull[a]", "-map", "[a]"] if slower else ["-map", "0:a"]
     for song in projects.track(doc, "music"):
         if song["asset_id"] in record["silenced"]:
             continue
         asset, path = sources[song["asset_id"]]
-        stop = min(total / FPS, (asset["duration_ms"] - song["in_ms"]) / 1000)  # it does not loop
+        stop = min(lasts, (asset["duration_ms"] - song["in_ms"]) / 1000)  # it does not loop
         fade = min(projects.SONG_FADE_MS / 1000, stop)
         music = ["-ss", song["in_ms"] / 1000, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file",
                  "-i", path]
-        mix = ["-filter_complex", f"[1:a:0]aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
+        mix = ["-filter_complex", f"{slower + ';' if slower else ''}[1:a:0]aresample={RATE}:async=1:first_pts=0,aformat=channel_layouts=stereo,"
                f"volume={song['volume'] / 100},atrim=end={stop},afade=t=out:st={stop - fade}:d={fade},apad,"
-               f"atrim=end_sample={total * RATE // FPS}[song];"
-               "[0:a][song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "[a]"]  # the speech stays as loud
+               f"atrim=end_sample={round(lasts * RATE)}[song];"
+               f"{spoken}[song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "[a]"]  # the speech stays as loud
     if "size" not in record:  # stills have no sound to even out
         mix = _evened(["-f", "concat", "-i", listed, *music], mix)
-    clip._ffmpeg("-f", "concat", "-i", listed, *music, "-map", "0:v", *mix, "-c:v", "copy", "-c:a", "aac",
+    clip._ffmpeg("-f", "concat", "-i", listed, *music, "-map", "0:v", *mix, "-c:v", "copy",
+                 *(["-bsf:v", f"setts=ts=TS/{speed}:duration=DURATION/{speed}"] if slower else []), "-c:a", "aac",
                  "-b:a", "192k", *clip.CLEAN, video)
     return video
 
