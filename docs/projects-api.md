@@ -76,8 +76,18 @@ fills the lower half. It is a cut, on the layer's own frames. Titles do not move
 two overlapping `Top` layers count once. On those same frames captions are centred on the seam, at 50% of the height,
 whatever `caption_place` says. An older studio has no `split`: nothing moves.
 
-Extract copies the layers whose `over` is inside the stretch, with their assets. No proposal operation touches layers;
-pause cutting, proposals and restore keep them.
+`captions: false` on a layer hides the captions on exactly the frames where it shows; a caption running across the
+edge is cut there. Only `false` is stored (`true` or nothing is the default).
+
+**Graphics.** A graphic is a moving picture drawn by code on the laptop (capabilities: `"graphics": true`). It is a
+silent video asset with `source: {"type": "graphic"}` and is only ever a layer: a save refuses it on the sequence and
+as `over`. Every asset has `alpha` (true only for a see-through graphic). The file of an `alpha` graphic is twice as
+wide as `width`: the left half holds the colours premultiplied by alpha (over black), the right half the alpha as grey.
+A player shows the left half and takes its opacity from the right; `thumb` and `strip` show the left half only. One
+that no saved revision uses may be removed.
+
+Extract copies the layers whose `over` is inside the stretch, with their assets (graphics with their code). No proposal operation touches layers, only an
+animated edit does; pause cutting, proposals and restore keep them.
 
 ### Music: one song under the video
 
@@ -182,7 +192,8 @@ given an asset. It does not say which. Fetch the open project again and compare 
 
 ## Storage
 
-`<jobs>/.projects/<id>/`: `revisions/000001.json …` (the highest number is the project), `assets.json`, `media/`.
+`<jobs>/.projects/<id>/`: `revisions/000001.json …` (the highest number is the project), `assets.json`, `media/`,
+and `graphics/<asset id>.json` (the code each graphic was drawn from).
 It is outside the repo, inside the folder `INK_JOBS_DIR` and `jobs_dir` already choose, and has no `job.json`, so
 jobs, the queue, the vault and notifications never see it. There is nothing to migrate: no job or vault item is read
 differently or written to.
@@ -280,6 +291,21 @@ second halves made by earlier splits. Each result is checked like a save.
 - Words are heard on the laptop by the speech model the first time a request or a captioned render needs them, and
   kept in `<project>/words/<asset id>.json`. A ten-minute video takes a few minutes. The author's corrections are what is sent.
 - It uses the author's own Claude Code or Codex sign-in, without tools, and one refused answer is asked for again.
+
+### Animated edit
+
+`POST …/proposals` with `{base_revision, who, animate: true, request?, model?}`. The editor cuts pauses and passages,
+turns on captions when there are none, zooms, and draws graphics (see Layers) timed to the words. For up to 3 minutes
+of video with speech. It is `working` for several minutes; the worker makes nothing else meanwhile.
+
+- More fields: `animate`, `share` (0–1 while working), `graphics: [{start_ms, end_ms, idea}]`, `unsaid` (words in the
+  graphics that nobody said). `ops` is empty: `result` is the whole new timeline.
+- `result` uses assets that `GET /api/projects/{id}` lists as soon as the proposal is `ready`. Reject removes those no
+  saved revision uses, and stops an edit that is still working.
+- With graphics on the timeline already, the editor gets its own plan back with the request, and the author's cuts stay.
+- The graphics are a model's code and run only in the closed browser on the laptop; the page gets videos.
+- What is sent: the request, the words heard, small stills with and without the graphics, and its earlier graphics. Two to four
+  questions are asked, more when the model is "Both".
 
 ## Timeline strip, words, pauses and cancel
 

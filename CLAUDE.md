@@ -93,6 +93,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/sequence.py`, `ink/templates/sequence.html`: preview and export of a saved project. An export leaves sound files
   silent unless the author says each is their own reading. Never approved, sent or put in the vault. Not hashed:
   raise `DRAWN` to draw renders again
+- `ink/motion.py`, `ink/templates/motion.html`: the animated edit of a project, the same idea as `ink/editor.py` for the timeline.
+  Each graphic becomes a silent video asset (`source.type` `graphic`, its code in `<project>/graphics/`) and a layer. The code is a model's: it runs
+  only in paint.py's closed browser, never on the page. Words in graphics that nobody said are listed. Not hashed, so tune the guide freely
 - `ink/framing.py`: where the speaker is in a project's video (`fit` `follow`), with `ink/frame.py`
 - `ink/proposals.py`: edit operations Claude or Codex propose for a project, applied only by the author. No operation from a
   model may carry text. Only what `SENDS` lists leaves the laptop

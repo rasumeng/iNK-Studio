@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>motion</title>
+<style>
+  @font-face { font-family: "EB Garamond"; src: url("/fonts/EBGaramond.ttf"); font-weight: 400 800; }
+  @font-face { font-family: "EB Garamond"; src: url("/fonts/EBGaramond-Italic.ttf"); font-weight: 400 800; font-style: italic; }
+  @font-face { font-family: "Bricolage Grotesque"; src: url("/fonts/BricolageGrotesque.woff2"); font-weight: 200 800; }
+  @font-face { font-family: "Instrument Serif"; src: url("/fonts/InstrumentSerif.woff2"); }
+  @font-face { font-family: "Instrument Serif"; src: url("/fonts/InstrumentSerif-Italic.woff2"); font-style: italic; }
+  @font-face { font-family: "Anton"; src: url("/fonts/Anton.woff2"); }
+  @font-face { font-family: "JetBrains Mono"; src: url("/fonts/JetBrainsMono.woff2"); font-weight: 100 800; }
+  @font-face { font-family: "Caveat"; src: url("/fonts/Caveat.woff2"); font-weight: 400 700; }
+
+  html, body { margin: 0; background: transparent; }
+  #film { position: relative; overflow: hidden; width: 100vw; height: 100vh; }
+  #under { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #under.down { translate: 0 25%; }  /* projects.SPLIT: how far the picture moves down under a "Top" layer */
+  .art { position: absolute; left: 0; top: 0; width: 100%; overflow: hidden; visibility: hidden; }
+  /* As in sequence.html, so that what is measured here is what the video shows. */
+  #caption { position: absolute; margin: 0; left: 8%; right: 8%; bottom: 10%; text-align: center; color: #fff;
+    font: 600 5.2vmin/1.25 system-ui, "Segoe UI", sans-serif; text-shadow: 0 0 .3em #000, 0 .06em .12em #000; }
+  @media (orientation: portrait) { #caption { bottom: 26%; } }
+  #caption.Punchy { font-size: 9.1vmin; font-weight: 800; text-transform: uppercase; }
+  #caption.Highlight { font-size: 6.76vmin; font-weight: 800; }
+  #caption.High { bottom: auto; top: 8%; }
+  @media (max-aspect-ratio: 4/5) { #caption.High { top: 16%; } }
+  #caption.Seam { bottom: auto; top: 50%; transform: translateY(-50%); }
+</style>
+</head>
+<body>
+<div id="film"><img id="under" alt="" hidden><div id="arts"></div><p id="caption"></p></div>
+<script>
+  /* Draws one frame of a graphic that Claude or Codex wrote for a timeline, alone to make its file, or over a still of
+     the video to check it. Every frame is worked out from the time alone, so it always looks the same.
+     The graphics are code from a model. This page is only ever opened by ink/motion.py, in a browser with no network
+     and no files; it is never sent to the phone. Grown from graphics.html, which finished posts are hashed with. */
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const inOut = (u) => { u = clamp(u); return u < 0.5 ? 4 * u ** 3 : 1 - (2 - 2 * u) ** 3 / 2; };
+  const LEAVE = 0.18;  // seconds a graphic over the picture takes to fade at its end
+
+  /* What the graphics may use, besides plain CSS animations. */
+  const lib = {
+    clamp, inOut,
+    out: (u) => 1 - (1 - clamp(u)) ** 3,
+    back: (u) => { u = clamp(u) - 1; return 1 + 2.2 * u ** 3 + 1.2 * u ** 2; },
+    lerp: (a, b, u) => a + (b - a) * u,
+    part: (t, from, seconds) => clamp((t - from) / seconds),
+    random: (i, k = 1) => { const v = Math.sin(i * 127.1 * k + k * 311.7) * 43758.5453; return v - Math.floor(v); },
+  };
+  // Nothing in a graphic may depend on the real clock or on chance.
+  let clock = 0, seed = 0;
+  Math.random = () => lib.random(++seed, 3);
+  Date.now = () => Math.round(clock * 1000);
+  performance.now = () => clock * 1000;
+  window.setTimeout = window.setInterval = window.requestAnimationFrame = () => 0;
+
+  const $ = (id) => document.getElementById(id);
+  let film, arts = [], errors = [], W, H;
+  const complain = (i, e) => { const text = `graphic ${film.shots[i].n}: ${e?.message || e}`; if (!errors.includes(text)) errors.push(text); };
+
+  /* data: {"theme", "shots": [{n, place, height, length, words, html, css, js, face}], "safe"}; sizes in pixels. */
+  function start(data) {
+    film = data;
+    W = innerWidth;
+    H = innerHeight;
+    for (const [name, value] of Object.entries(film.theme)) $("film").style.setProperty("--" + name, value);
+    arts = film.shots.map((shot, i) => {
+      const host = document.createElement("div");
+      host.className = "art";
+      host.style.height = shot.height + "px";
+      if (shot.place !== "over") host.style.background = film.theme.back;
+      for (const [n, at] of Object.entries(shot.words)) host.style.setProperty("--w" + n, at + "s");
+      host.style.setProperty("--end", shot.length + "s");
+      $("arts").append(host);
+      const root = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style"), body = document.createElement("div");
+      style.textContent = "*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}"
+        + ".stage{position:absolute;inset:0;color:var(--ink);font-family:var(--body)}" + shot.css;
+      body.className = "stage";
+      body.innerHTML = shot.html;
+      root.append(style, body);
+      let draw = null;
+      if (shot.js) try {
+        draw = new Function("root", "at", "lib", "seconds", shot.js + "\n;return typeof draw === 'function' ? draw : null")(
+          body, (n) => shot.words[n] ?? 0, lib, shot.length);
+      } catch (e) { complain(i, e); }
+      return { shot, host, root, body, draw, moving: new Set() };
+    });
+  }
+
+  /* Show graphic i, or none with -1, t seconds after it begins. */
+  function seek(i, t) {
+    clock = t;
+    seed = 0;
+    arts.forEach((art, k) => { art.host.style.visibility = k === i ? "visible" : "hidden"; });
+    if (i < 0) return;
+    const { shot, host, root, body, draw, moving } = arts[i];
+    host.style.opacity = shot.place === "over" ? clamp((shot.length - t) / LEAVE) : 1;
+    try {
+      for (const a of root.getAnimations()) moving.add(a);
+      for (const a of moving) { a.pause(); a.currentTime = t * 1000; }
+      for (const svg of root.querySelectorAll("svg")) { svg.pauseAnimations(); svg.setCurrentTime(t); }
+      if (draw) draw(t, body);
+    } catch (e) { complain(i, e); }
+  }
+
+  /* The still of the video and the caption a graphic is checked over. */
+  async function under(url, down, words, looks) {
+    const img = $("under");
+    img.src = url;
+    img.hidden = false;
+    img.className = down ? "down" : "";
+    $("film").style.background = "#000";
+    $("caption").className = looks;
+    $("caption").replaceChildren();
+    if (words) { const span = document.createElement("span"); span.textContent = words; $("caption").append(span); }
+    await img.decode();
+  }
+
+  /* Where the letters are, without the empty space a font keeps above and below them: with big type that is a lot. */
+  const pen = document.createElement("canvas").getContext("2d");
+  function letters(node, text, holder) {
+    const range = document.createRange(), style = getComputedStyle(holder);
+    range.selectNodeContents(node);
+    const r = range.getBoundingClientRect(), line = range.getClientRects()[0];
+    pen.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const m = pen.measureText(style.textTransform === "uppercase" ? text.toUpperCase() : text);
+    const scale = line ? line.height / (m.fontBoundingBoxAscent + m.fontBoundingBoxDescent) : 0;
+    return { left: r.left, right: r.right, width: r.width,
+      top: r.top + scale * Math.max(0, m.fontBoundingBoxAscent - m.actualBoundingBoxAscent),
+      bottom: r.bottom - scale * Math.max(0, m.fontBoundingBoxDescent - m.actualBoundingBoxDescent) };
+  }
+
+  /* The part of an element that shows: its box, cut by everything around it that hides what sticks out. */
+  function shown(e, body) {
+    let r = e.getBoundingClientRect(), box = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+    for (let up = e.parentElement; up && up !== body; up = up.parentElement) {
+      if (getComputedStyle(up).overflow === "visible") continue;
+      r = up.getBoundingClientRect();
+      box = { left: Math.max(box.left, r.left), right: Math.min(box.right, r.right), top: Math.max(box.top, r.top), bottom: Math.min(box.bottom, r.bottom) };
+    }
+    return box;
+  }
+  const across = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top));
+  const area = (r) => (r.right - r.left) * (r.bottom - r.top);
+  const tokens = (text) => text.toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}']+/gu) || [];
+
+  /* How much of an element can be seen, from 0 to 1. */
+  function strength(e, body) {
+    let seen = 1;
+    for (; e && e !== body; e = e.parentElement) {
+      const style = getComputedStyle(e);
+      seen *= style.visibility === "hidden" || style.display === "none" ? 0 : +style.opacity;
+    }
+    return seen;
+  }
+
+  /* Whether an element itself paints something: a filled or outlined shape, a coloured or framed box, a canvas. */
+  function paints(e) {
+    const s = getComputedStyle(e), clear = (c) => c === "none" || /^rgba\(.*, 0\)$|\/ 0\)$/.test(c);
+    if (e.namespaceURI.endsWith("/svg"))
+      return e instanceof SVGGeometryElement && !e.closest("defs,clipPath,mask,pattern,marker,symbol")
+        && (!clear(s.fill) && +s.fillOpacity > 0.1 || !clear(s.stroke) && +s.strokeOpacity > 0.1);
+    return e.tagName === "CANVAS" || !clear(s.backgroundColor) || s.backgroundImage !== "none" || parseFloat(s.borderTopWidth) + parseFloat(s.borderLeftWidth) > 0;
+  }
+
+  /* What a careful editor would notice in the frame on screen: words or drawings cut off, too small, on the face, in the
+     way of the phone's buttons, on top of each other, or saying the same as the captions. */
+  function look(i) {
+    const { shot, body } = arts[i], found = [], said = [], caption = $("caption").firstChild?.getBoundingClientRect();
+    const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), face = shot.place === "over" ? shot.face : null;
+    const safe = { ...film.safe, bottom: Math.min(film.safe.bottom, shot.height - 20) }, texts = [];
+    let drawings = 0;
+    while (walk.nextNode()) {
+      const text = walk.currentNode.data.trim(), holder = walk.currentNode.parentElement;
+      if (!text || holder.closest("style,script,title")) continue;
+      said.push(text);
+      if (strength(holder, body) < 0.5) continue;
+      const r = letters(walk.currentNode, text, holder), name = `"${text.slice(0, 40)}"`;
+      if (!r.width) continue;
+      if (r.left < 30 || r.right > W - 30 || r.top < 30 || r.bottom > shot.height - 8) found.push(`${name} runs off the picture`);
+      else if (caption && r.bottom > caption.top + 6 && r.top < caption.bottom - 6 && r.right > caption.left && r.left < caption.right)
+        found.push(`${name} is under the captions`);
+      else if (r.left < safe.left - 8 || r.right > safe.right + 8 || r.top < safe.top - 8 || r.bottom > safe.bottom + 8)
+        found.push(`${name} is outside the area to keep to`);
+      if (face && across(r, face) > 0.05 * area(r)) found.push(`${name} is on the speaker's face`);
+      if (parseFloat(getComputedStyle(holder).fontSize) < 26 && !holder.closest("svg")) found.push(`${name} is too small to read on a phone`);
+      for (const other of texts)
+        if (across(r, other.r) > 0.25 * Math.min(area(r), area(other.r))) found.push(`${name} and ${other.name} are on top of each other`);
+      texts.push({ r, name, text });
+    }
+    for (const e of body.querySelectorAll("*")) {
+      if (e.closest("style,script") || !paints(e) || strength(e, body) < 0.3) continue;
+      const r = shown(e, body), wide = r.right - r.left, high = r.bottom - r.top;
+      if (wide < 0 || high < 0 || wide + high < 24) continue;
+      if (wide > 0.9 * W && high > 0.5 * shot.height && shot.place !== "over") continue;  // the ground everything stands on
+      drawings++;
+      const name = `the <${e.tagName.toLowerCase()}${e.getAttribute("class") ? "." + e.getAttribute("class").split(" ")[0] : ""}> drawing`;
+      if (face && across(r, face) > 0.08 * area(face)) found.push(`${name} is on the speaker's face`);
+      // A ground line or a wall may leave the picture. Of anything else most has to be inside.
+      const box = { left: r.left, top: r.top, right: r.right + 1, bottom: r.bottom + 1 };
+      if (wide < 0.8 * W && across(box, safe) < 0.6 * area(box)) found.push(`${name} is outside the area to keep to`);
+    }
+    if (caption) {
+      const line = tokens($("caption").textContent), words = new Set(texts.flatMap((t) => tokens(t.text)));
+      if (line.length > 2 && line.filter((w) => words.has(w)).length >= 0.75 * line.length)
+        found.push(`the graphic says the same words as the caption "${$("caption").textContent.slice(0, 40)}": draw something instead, or set "captions" to false`);
+    }
+    return { found: [...new Set(found)].slice(0, 6), said, words: texts.length, drawings };
+  }
+</script>
+</body>
+</html>

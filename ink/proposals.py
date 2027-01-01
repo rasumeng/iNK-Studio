@@ -30,6 +30,10 @@ SENDS = ["your request", "the timeline: clip order, times, look settings and the
          "the words heard in the videos and sounds on the timeline, and when each starts",
          f"up to {STILLS} small still frames from the videos on the timeline"]
 
+ANIMATE_SENDS = ["your request", "the words heard in the videos and sounds on the timeline",
+                 "small still frames of the video, without and with the graphics",
+                 "the graphics it drew before, when it changes them"]
+
 PROMPT = """You edit a short video as a timeline. Answer with one JSON object and nothing else:
 {"summary": "one or two plain sentences on what you changed and why", "ops": [...]}
 
@@ -44,6 +48,8 @@ Operations, applied in order ("clip" and "after" are clip ids; "after": null mea
   {"op":"set_ratio","ratio":"16:9" | "9:16" | "1:1" | "4:5"}
 props you may set, with their ranges: %s
 Never write, change or remove the text on a clip: it is the author's own wording, and there is no operation for it.
+You cannot make titles, graphics or animations here, and a plain card without text is only an empty colour, so never add one
+for them: do the rest, and say in the summary that "Animated edit" makes those.
 For subtitles or captions, set the props "captions" to "On" on the clips: the studio shows the words that were heard,
 timed to the speech. A file's "words" are [word, start ms in that file]; use them to find what is said where.
 You cannot hear the sound or watch the video move: you have those words and a few still frames. If the request needs
@@ -156,7 +162,7 @@ def view(record, progress):
     state = record["state"]
     if state == "working" and progress.get("state") not in ("queued", "running"):
         state = "interrupted"
-    return {**record, "state": state}
+    return {**record, "state": state, "share": progress.get("share") if state == "working" else None}
 
 
 def _start(root, project_id, base, **fields):
@@ -191,16 +197,20 @@ def propose(root, project_id, payload):
 
 
 def prepare(root, project_id, payload):
-    """Record that the author asked Claude or Codex. Nothing is sent until run."""
-    projects._keys(payload, ("base_revision", "who", "request", "model"), "a request")
+    """Record that the author asked Claude or Codex. Nothing is sent until run, or motion.run for an animated edit."""
+    projects._keys(payload, ("base_revision", "who", "request", "model", "animate"), "a request")
+    animate = payload.get("animate", False)
+    if type(animate) is not bool:
+        raise ValueError("animate is true or false")
     who = payload.get("who")
     if who not in WHO:
         raise ValueError(f"who is one of: {', '.join(WHO)}")
-    request = projects._text(payload.get("request"), "request", MAX_REQUEST).strip()
-    if not request:
+    request = projects._text(payload.get("request", ""), "request", MAX_REQUEST).strip()
+    if not request and not animate:
         raise ValueError("say what should change")
     record, doc = _start(root, project_id, _base(payload), who=who, request=request,
-                         model=payload.get("model") or "", sent={"to": helper.NAMES[who], "what": SENDS})
+                         model=payload.get("model") or "", sent={"to": helper.NAMES[who], "what": ANIMATE_SENDS if animate else SENDS},
+                         animate=animate)
     if not doc["tracks"][0]["clips"]:
         raise ValueError("there is nothing to edit: add a clip and save")
     _write(root, project_id, record)
@@ -271,25 +281,39 @@ def _pause_ops(clips, spoken):
     return ops
 
 
+def _quieter(root, config, project_id, doc, tell=lambda: None):
+    """The operations that cut long pauses, ums and restarts out of every spoken video clip."""
+    spoken, clips = {}, doc["tracks"][0]["clips"]
+    long = sum(c["out_ms"] - c["in_ms"] for c in clips) / 1000 > clip.LONG  # a short part of a long talk is a short video
+    for a in _used(root, project_id, doc):
+        if a["kind"] != "video":
+            continue
+        tell()
+        said = words.heard(root, config, project_id, a, quiet=True)
+        cuts = clip.find_cuts({"words": [[w, at / 1000] for w, at in said["words"]], "quiet": said["quiet"]},
+                              a["duration_ms"] / 1000, "clean" if long else "punchy", calm=long)
+        spoken[a["id"]] = (said, _tight(cuts, said["quiet"]))
+    return _pause_ops(clips, spoken)
+
+
+def without_pauses(root, config, project_id, doc, assets):
+    """The document with its pauses, ums and restarts cut, or as it was when there are none."""
+    ops = _quieter(root, config, project_id, doc)
+    return {**doc, **apply_ops(doc, ops, assets, from_model=False, most=3 * projects.MAX_CLIPS)} if ops else doc
+
+
 def pauses(root, config, project_id, record):
     """Cut long pauses, ums and restarts out of every spoken video clip, as a proposal. No model is asked."""
     record = copy.deepcopy(record)
     try:
         doc = projects.revision(root, project_id, record["base_revision"])
         assets = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
-        spoken, clips = {}, doc["tracks"][0]["clips"]
-        long = sum(c["out_ms"] - c["in_ms"] for c in clips) / 1000 > clip.LONG  # a short part of a long talk is a short video
-        for a in _used(root, project_id, doc):
-            if a["kind"] != "video":
-                continue
+
+        def listening():
             record["activity"].append("Listening to a video on this laptop")
             _write(root, project_id, record)
-            said = words.heard(root, config, project_id, a, quiet=True)
-            seconds = a["duration_ms"] / 1000
-            cuts = clip.find_cuts({"words": [[w, at / 1000] for w, at in said["words"]], "quiet": said["quiet"]},
-                                  seconds, "clean" if long else "punchy", calm=long)
-            spoken[a["id"]] = (said, _tight(cuts, said["quiet"]))
-        ops = _pause_ops(doc["tracks"][0]["clips"], spoken)
+
+        ops = _quieter(root, config, project_id, doc, listening)
         if not ops:
             raise ValueError("there are no long pauses, ums or restarts to cut in any spoken video clip")
         result = apply_ops(doc, ops, assets, from_model=False, most=3 * projects.MAX_CLIPS)
@@ -366,7 +390,7 @@ def material(root, project_id, doc, request, shown=()):
     files = []
     music = {c["asset_id"] for c in projects.track(doc, "music")} - used  # nothing about the music is sent
     for a in projects._assets(projects._folder(root, project_id)):
-        if a["id"] in music:
+        if a["id"] in music or a["source"]["type"] == "graphic":
             continue
         heard = words.cached(root, project_id, a) if a["id"] in used else None
         if heard:
@@ -448,4 +472,6 @@ def decide(root, config, project_id, proposal_id, accept):
                                 {"base_revision": record["base_revision"], **record["result"]})
     record["state"] = "applied" if accept else "rejected"
     _write(root, project_id, record)
+    if not accept and record.get("made"):
+        projects.drop_graphics(root, project_id, record["made"])
     return record, project

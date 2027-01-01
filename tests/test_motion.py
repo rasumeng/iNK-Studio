@@ -1,0 +1,125 @@
+"""The animated edit of a timeline, with made-up words and media and an editor whose answers are written here."""
+
+import json
+
+import pytest
+
+from test_jobs import cfg, fakes, root  # noqa: F401  (fixtures)
+from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F401
+from test_sequence import _pixel, _render, _video, _wait
+from test_server import client  # noqa: F401
+
+from ink import helper, motion, projects, recording
+
+HEARD = {"words": [["Pelicans", 0.1], ["carry", 0.4], ["carry", 0.7], ["buckets.", 1.0], ["Gulls", 1.4], ["laugh.", 1.7]], "quiet": []}
+BOX = {"css": ".a{position:absolute;left:300px;top:300px;width:480px;height:200px;background:#ff0000;animation:in .1s var(--w1) both}"
+              "@keyframes in{from{opacity:0}}", "html": "<div class='a'></div>"}
+PLAN = {"say": "A made-up edit.", "theme": {"back": "#00ff00"}, "drop": [[2, 2, "said twice"]],
+        "shots": [{"from": 0, "to": 3, "place": "top", "idea": "a red box", "captions": False, **BOX}]}
+
+
+@pytest.fixture
+def editor(monkeypatch):
+    """Answers in order, the last one again and again; what it was asked is kept."""
+    asked, answers = [], [PLAN]
+
+    def ask(who, prompt, pictures, config, model=""):
+        asked.append((prompt, len(pictures), model))
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        return answer if isinstance(answer, tuple) else (json.dumps(answer), {"input": 10, "output": 5, "dollars": 0.1})
+
+    monkeypatch.setattr(helper, "ask", ask)
+    monkeypatch.setattr(helper, "installed", lambda config=None: [{"id": "claude", "name": "Claude"}])
+    monkeypatch.setattr(recording, "hear", lambda path, info, tell=None: HEARD)
+    return asked, answers
+
+
+def _setup(client, files):
+    project = _new(client, ratio="9:16")
+    video = _import(client, project, files["video"]).json()
+    saved = _save(client, project, ratio="9:16", tracks=_clips(project, _clip(video, 0, 2000, fit="cover"))).json()
+    return saved, video, f"/api/projects/{project['id']}"
+
+
+def _ask(client, url, revision, **more):
+    made = client.post(f"{url}/proposals", json={"base_revision": revision, "who": "claude", "animate": True, **more})
+    assert made.status_code == 200, made.text
+    _wait(client)
+    return client.get(f"{url}/proposals/{made.json()['id']}").json()
+
+
+def test_an_animated_edit_is_a_proposal_of_cuts_captions_and_layers(client, root, files, editor, tmp_path):
+    project, video, url = _setup(client, files)
+    made = _ask(client, url, 2)
+    assert made["state"] == "ready", made["error"]
+    assert client.get(url).json()["revision"] == 2  # nothing changed yet
+    clips = made["result"]["tracks"][0]["clips"]
+    assert sum(c["out_ms"] - c["in_ms"] for c in clips) == 1700  # the word said twice is gone
+    assert all(c["props"]["captions"] == "On" for c in clips)
+    [layer] = made["result"]["tracks"][1]["clips"]
+    assert layer["place"] == "Top" and layer["captions"] is False and layer["over"]["asset_id"] == video["id"]
+    assert made["graphics"][0]["idea"] == "a red box" and made["unsaid"] == [] and made["usage"]["dollars"]
+    assert "Pelicans" in editor[0][0][0] and video["name"] not in editor[0][0][0]
+
+    done = client.post(f"{url}/proposals/{made['id']}/apply").json()["project"]
+    view = _render(client, done, "preview")
+    assert view["state"] == "done", view["error"]
+    out = _video(client, view, tmp_path)
+    red, green = _pixel(out, 0.9, 270, 200), _pixel(out, 0.9, 40, 200)
+    assert red[0] > 200 and red[1] < 60 and green[1] > 200 and green[0] < 60  # the graphic, and the theme behind it
+    assert client.get(f"{url}/assets/{layer['asset_id']}/media").status_code == 200
+
+    # asked again, the editor gets its own plan back and may keep what is good
+    editor[1][:] = [{"say": "Kept.", "shots": [{"keep": 1, "captions": True}]}]
+    again = _ask(client, url, done["revision"], request="Show the captions")
+    assert again["state"] == "ready", again["error"]
+    assert "Your plan so far" in editor[0][-2][0] and "var(--w1)" in editor[0][-2][0]
+    [changed] = again["result"]["tracks"][1]["clips"]
+    assert "captions" not in changed and changed["asset_id"] != layer["asset_id"]
+    assert client.post(f"{url}/proposals/{again['id']}/reject").status_code == 200
+    ids = [a["id"] for a in client.get(url).json()["assets"]]
+    assert changed["asset_id"] not in ids and layer["asset_id"] in ids  # a refused graphic leaves nothing behind
+
+
+def test_a_wrong_plan_is_sent_back_once_and_then_changes_nothing(client, files, editor):
+    _, _, url = _setup(client, files)
+    editor[1][:] = [{"shots": [{"from": 0, "to": 99, **BOX}]}]
+    made = _ask(client, url, 2)
+    assert made["state"] == "failed" and made["error"].startswith("Nothing was changed: ") and "no word 99" in made["error"]
+    assert len(editor[0]) == 2 and "could not be used" in editor[0][1][0]
+
+
+def test_code_that_never_ends_is_stopped(client, files, editor):
+    _, video, url = _setup(client, files)
+    editor[1][:] = [{"shots": [{"from": 0, "to": 3, "html": "<p></p>", "js": "function draw(t) { while (true) {} }"}]}]
+    made = _ask(client, url, 2)
+    assert made["state"] == "failed" and "does not end" in made["error"]
+    assert [a["id"] for a in client.get(url).json()["assets"]] == [video["id"]]
+
+
+def test_what_cannot_be_animated_says_so(client, files, editor, monkeypatch):
+    _, _, url = _setup(client, files)
+    monkeypatch.setattr(motion, "MAX_SECONDS", 1)
+    assert "minutes of video" in _ask(client, url, 2)["error"]
+    monkeypatch.setattr(recording, "hear", lambda *a, **k: {"words": [], "quiet": []})
+    _, _, other = _setup(client, files)
+    assert "no words were heard" in _ask(client, other, 2)["error"]
+    assert client.post(f"{url}/proposals", json={"base_revision": 2, "who": "claude"}).status_code == 400  # a quick change needs a request
+
+
+def test_words_keep_their_numbers_through_cuts_and_zooms():
+    def part(i, a, b):
+        return {"id": f"c_{i}", "asset_id": "a", "in_ms": a, "out_ms": b, "props": dict(projects.DEFAULT_PROPS)}
+
+    doc = {"tracks": [{"kind": "sequence", "clips": [part(1, 0, 4000), part(2, 5000, 9000)]}]}
+    out = motion._zoomed(doc, [{"zoom": 1.2, "start": 3, "end": 5}], {"a": {"kind": "video"}})
+    assert [(c["in_ms"], c["out_ms"], c["props"]["scale"]) for c in out["tracks"][0]["clips"]] == [
+        (0, 3000, 100), (3000, 4000, 120), (5000, 6000, 120), (6000, 9000, 100)]
+    assert motion._moment(doc, 4.5)[1] == 5500
+
+    plan = motion.clean({"shots": [{"from": 1, "to": 2, **BOX}, {"from": 3, "to": 3, "zoom": 1.2}]}, 5)
+    said = [{"key": ["a", i, 0]} for i in range(5)]
+    now = [{"key": ["a", i, 0], "at": at} for i, at in ((0, 0.0), (1, 1.0), (3, 2.0), (4, 3.0))]  # word 2 was cut
+    one, two = motion._timed(plan, said, now, 4)
+    assert (one["start"], one["end"]) == (pytest.approx(0.867, abs=0.01), pytest.approx(1.867, abs=0.02))
+    assert list(one["words"]) == ["1"] and two["start"] == one["end"]

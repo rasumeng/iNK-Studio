@@ -79,7 +79,7 @@ def capabilities():
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
-            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True,
+            "strip": {"frames": STRIP}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True, "graphics": True,
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -180,6 +180,8 @@ def _clip(given, assets, used):
     asset_id, start, end = given.get("asset_id"), given.get("in_ms"), given.get("out_ms")
     if asset_id is not None and (not isinstance(asset_id, str) or asset_id not in assets):
         raise ValueError("a clip names an asset that is not in this project")
+    if asset_id and assets[asset_id]["source"]["type"] == "graphic":
+        raise ValueError("a graphic is a layer")
     most = (assets[asset_id]["duration_ms"] if asset_id else None) or LONGEST_STILL
     if type(start) is not int or type(end) is not int or not 0 <= start <= end - SHORTEST or end > most:
         raise ValueError(f"in_ms and out_ms are whole milliseconds: 0 <= in_ms, at least {SHORTEST} apart, "
@@ -194,7 +196,7 @@ def _layer(given, assets, used):
         found = assets.get(of) if isinstance(of, str) else None
         return found if found and found["kind"] in kinds else None
 
-    _keys(given, ("id", "asset_id", "over", "in_ms", "out_ms", "place"), "a layer")
+    _keys(given, ("id", "asset_id", "over", "in_ms", "out_ms", "place", "captions"), "a layer")
     shown = asset(given.get("asset_id"), ("video", "image"))
     if not shown:
         raise ValueError("a layer shows a video or picture of this project")
@@ -208,11 +210,17 @@ def _layer(given, assets, used):
     under, at = asset(over.get("asset_id"), ("video", "audio")), over.get("at_ms")
     if not under or type(at) is not int or not 0 <= at <= under["duration_ms"]:
         raise ValueError("over names a video or sound of this project and a time in it, in whole milliseconds")
+    if under["source"]["type"] == "graphic":
+        raise ValueError("a graphic is a layer")
+    captions = given.get("captions", True)
+    if type(captions) is not bool:
+        raise ValueError("captions is true or false")
     place = given.get("place", "Full")
     if not isinstance(place, str) or place not in PLACES:
         raise ValueError(f"place must be one of: {', '.join(PLACES)}")
     return {"id": _id(given.get("id"), "c", used), "asset_id": shown["id"],
-            "over": {"asset_id": under["id"], "at_ms": at}, "in_ms": start, "out_ms": end, "place": place}
+            "over": {"asset_id": under["id"], "at_ms": at}, "in_ms": start, "out_ms": end, "place": place,
+            **({} if captions else {"captions": False})}  # stored only when false: an old project saves unchanged
 
 
 def _song(given, assets, used):
@@ -335,13 +343,16 @@ def extract(root, config, project_id, payload):
         _commit(made, doc)
         jobs._write(made / "assets.json", jobs._dump(taken))
         for one in taken:
-            at = _media(root, config, source, one) if one["source"]["type"] == "import" else None
+            at = _media(root, config, source, one) if one["source"]["type"] in ("import", "graphic") else None
             if at:  # a layer's file that is missing stays missing
                 (made / "media").mkdir(exist_ok=True)
                 try:
                     os.link(at, made / "media" / one["file"])
                 except OSError:
                     shutil.copyfile(at, made / "media" / one["file"])
+            if one["source"]["type"] == "graphic" and (source / "graphics" / f"{one['id']}.json").is_file():
+                (made / "graphics").mkdir(exist_ok=True)
+                shutil.copyfile(source / "graphics" / f"{one['id']}.json", made / "graphics" / f"{one['id']}.json")
         (made / "words").mkdir()
         for kept in (source / "words").glob(f"{asset['id']}.*"):  # heard, corrected, moments: nothing is heard twice
             shutil.copyfile(kept, made / "words" / kept.name)
@@ -475,6 +486,56 @@ def import_asset(root, config, project_id, uploaded, name):
     return asset_view(root, config, project_id, asset)
 
 
+def add_graphic(root, project_id, path, name, alpha, code):
+    """Keep a graphic drawn on the laptop, which is moved into the project, and the code it was drawn from.
+
+    With alpha the file is twice as wide as the picture: premultiplied colours on the left, the alpha as grey on the right."""
+    folder = _folder(root, project_id)
+    about, asset_id = inspect(path), _new_id("a")
+    ending = about.pop("ending")
+    if alpha:
+        about["width"] //= 2
+    asset = {"id": asset_id, "name": _text(name, "name", 200), **about, "bytes": Path(path).stat().st_size,
+             "source": {"type": "graphic"}, "file": f"{asset_id}.{ending}", "alpha": bool(alpha)}
+    for held in ("media", "graphics"):
+        (folder / held).mkdir(exist_ok=True)
+    jobs._write(folder / "graphics" / f"{asset_id}.json", jobs._dump(code))
+    shutil.move(path, folder / "media" / asset["file"])  # it may have been drawn on another drive
+    _add(folder, asset)
+    return asset_view(root, None, project_id, asset)
+
+
+def graphic_code(root, project_id, asset_id):
+    """What a graphic was drawn from, or None."""
+    folder = _folder(root, project_id)
+    if not any(a["id"] == asset_id and a["source"]["type"] == "graphic" for a in _assets(folder)):
+        return None  # never a path made from what was asked
+    path = folder / "graphics" / f"{asset_id}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def drop_graphics(root, project_id, ids):
+    """Remove those of these graphics that no saved revision shows. Other ids are ignored."""
+    folder = _folder(root, project_id)
+    with lock:
+        try:  # a revision that cannot be read might use any of them
+            used = {c["asset_id"] for n in _numbers(folder) for c in track(_read(folder, n), "layers")}
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        assets = _assets(folder)
+        gone = [a for a in assets if a["id"] in ids and a["source"]["type"] == "graphic" and a["id"] not in used]
+        if not gone:
+            return
+        jobs._write(folder / "assets.json", jobs._dump([a for a in assets if a not in gone]))
+        for a in gone:
+            for path in (folder / "media" / a["file"], folder / "graphics" / f"{a['id']}.json",
+                         *(folder / "thumbs").glob(f"{a['id']}-*")):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:  # Windows, while it is being served: the record is gone, so nothing shows it
+                    pass
+
+
 def reference(root, config, project_id, payload):
     """Use a recording the studio already has, without copying it: {"job": slug} or {"video": shelf id}."""
     folder = _folder(root, project_id)
@@ -510,7 +571,7 @@ def _media(root, config, folder, asset):
     """Where an asset's file is now, or None if it is gone, changed, or no longer the studio's to show."""
     try:
         kind = asset["source"]["type"]
-        if kind == "import":
+        if kind in ("import", "graphic"):
             path = folder / "media" / asset["file"]
         elif kind == "job":
             job = jobs.job_folder(root, asset["source"]["slug"])
@@ -533,7 +594,7 @@ def asset_view(root, config, project_id, asset):
     """What the editor may know of an asset: never where its file is on the laptop."""
     there = _media(root, config, _folder(root, project_id), asset)
     shown = ("id", "name", "kind", "mime", "bytes", "duration_ms", "width", "height", "source")
-    return {**{k: asset[k] for k in shown}, "status": "ok" if there else "missing",
+    return {**{k: asset[k] for k in shown}, "alpha": bool(asset.get("alpha")), "status": "ok" if there else "missing",
             "url": f"/api/projects/{project_id}/assets/{asset['id']}/media"}
 
 
@@ -557,10 +618,10 @@ def _video(root, config, project_id, asset_id):
     return folder, asset, path
 
 
-def _small(path, seconds):
-    """The frame at this time as a small JPEG."""
+def _small(path, seconds, alpha=False):
+    """The frame at this time as a small JPEG. Of a graphic with alpha only the colour half is shown."""
     return clip._ffmpeg("-ss", seconds, "-format_whitelist", voice.FORMATS, "-protocol_whitelist", "file", "-i", path,
-                        "-map", "0:v:0", "-frames:v", 1, "-vf", "scale=-2:96", "-f", "image2pipe", "-c:v", "mjpeg",
+                        "-map", "0:v:0", "-frames:v", 1, "-vf", ("crop=iw/2:ih:0:0," if alpha else "") + "scale=-2:96", "-f", "image2pipe", "-c:v", "mjpeg",
                         "-q:v", 5, "-pix_fmt", "yuvj420p", "-")
 
 
@@ -570,7 +631,7 @@ def thumb(root, config, project_id, asset_id, at_ms):
     second = max(0, min(at_ms, asset["duration_ms"] - 100)) // 1000
     out = folder / "thumbs" / f"{asset['id']}-{second}.jpg"
     if not out.is_file():
-        picture = _small(path, second)
+        picture = _small(path, second, asset.get("alpha"))
         out.parent.mkdir(exist_ok=True)
         jobs.replace(_temporary(out, picture), out)
     return out
@@ -585,7 +646,7 @@ def strip(root, config, project_id, asset_id):
 
     def frame(i):
         try:
-            return _small(path, asset["duration_ms"] * (2 * i + 1) / (2 * STRIP) / 1000)
+            return _small(path, asset["duration_ms"] * (2 * i + 1) / (2 * STRIP) / 1000, asset.get("alpha"))
         except RuntimeError:
             return b""
 
