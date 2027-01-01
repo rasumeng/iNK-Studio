@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ink import clip, jobs, recording, voice
+from ink import clip, jobs, recording, style, voice
 
 SCHEMA = 1
 TIMEBASE = 1000  # stored ticks per second
@@ -88,7 +88,7 @@ def capabilities():
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
             "strip": {"frames": STRIP, "steps": STEPS}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True, "graphics": True,
-            "ease": EASE / clip.FPS, "mark": True,
+            "ease": EASE / clip.FPS, "mark": True, "styles": style.listed(),
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -324,7 +324,10 @@ def _document(given, assets):
             raise ValueError(f"the {kind} track holds up to {most}")
         out.append({"id": _id(after.get("id"), "t", used), "kind": kind,
                     "clips": [check(c, assets, used) for c in held]})
-    return {"name": name, "ratio": given["ratio"], "tracks": out}
+    chosen = given.get("style")
+    if chosen is not None and chosen not in list(style.STYLES):
+        raise ValueError(f"style must be one of: {', '.join(style.STYLES)}")
+    return {"name": name, "ratio": given["ratio"], "tracks": out, **({"style": chosen} if chosen else {})}
 
 
 def _view(root, config, project_id, doc, assets):
@@ -363,6 +366,9 @@ def extract(root, config, project_id, payload):
     doc = {"schema": SCHEMA, "id": _new_id("p"), "revision": 1, "timebase": TIMEBASE, "saved_at": _now(),
            **_document({"name": payload.get("name", "Untitled sequence"), "ratio": payload.get("ratio", "16:9"),
                         "tracks": [{"kind": "sequence", "clips": [wanted]}]}, {asset["id"]: asset})}
+    chosen = _latest(source).get("style")
+    if chosen:
+        doc["style"] = chosen
     path = _media(root, config, source, asset)
     if not path:
         raise Conflict("that media is missing: it was moved, changed, deleted or is on a drive that is not there")
@@ -430,7 +436,8 @@ def _replace_latest(folder, base, make):
         raise Conflict("the project was saved somewhere else since you opened it", current["revision"])
     assets = _assets(folder)
     changed = make({a["id"]: a for a in assets})
-    if all(current[k] == changed[k] for k in changed):
+    # A project that never chose a style has the calm one.
+    if all(current.get(k, "calm" if k == "style" else None) == changed[k] for k in changed):
         return current, assets
     doc = {**current, **changed, "revision": base + 1, "saved_at": _now()}
     _commit(folder, doc)
@@ -438,7 +445,7 @@ def _replace_latest(folder, base, make):
 
 
 def save(root, config, project_id, payload):
-    _keys(payload, ("base_revision", "name", "ratio", "tracks"), "a save")
+    _keys(payload, ("base_revision", "name", "ratio", "tracks", "style"), "a save")
     folder = _folder(root, project_id)
     with lock:
         doc, assets = _replace_latest(folder, payload.get("base_revision"), lambda known: _document(payload, known))
@@ -466,7 +473,8 @@ def restore(root, config, project_id, number, base):
     """An old revision's content as a new revision. History is never rewritten."""
     old, folder = revision(root, project_id, number), _folder(root, project_id)
     with lock:
-        doc, assets = _replace_latest(folder, base, lambda known: {k: old[k] for k in ("name", "ratio", "tracks")})
+        doc, assets = _replace_latest(folder, base, lambda known: {**{k: old[k] for k in ("name", "ratio", "tracks")},
+                                                              "style": old.get("style", "calm")})
     return _view(root, config, project_id, doc, assets)
 
 

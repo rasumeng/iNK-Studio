@@ -594,7 +594,7 @@ def _run(root, config, project_id, record, note, tell, made):
         raise ValueError(f"an animated edit is for up to {MAX_SECONDS // 60} minutes of video. Find the best moments under "
                          "Words, open one as its own project, and ask there")
     before, old = _before(root, project_id, doc, said)
-    ours = style.load(root)
+    ours = style.load(root, doc.get("style", "calm"))
     if not before:  # an edit that is there already keeps the cuts the author has now
         doc = proposals.without_pauses(root, config, project_id, doc, assets)
         said = spoken(root, project_id, doc)
