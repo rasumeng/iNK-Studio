@@ -104,6 +104,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/style.py`: the author's saved style (fonts by job, colours, caption colours, motion, habits; `<jobs>/style.json` over
   the built-in "Calm") and the other styles a project may choose (`style` in the project, `capabilities.styles`). The
   animated edit follows it and its graphics are held to it. Captions of projects are in Bricolage Grotesque in every style
+- `ink/blocks.py`: ready-made shots of the styles (highlighted page, verse card, notebook card, torn paper, glowing line,
+  huge word). The AI editor names one and the word numbers, the studio writes the code, so the words are the said ones.
+  A style also sets how captions look and may grade the footage (`style.GRADES`, drawn in `ink/sequence.py`)
 - `ink/framing.py`: where the speaker is in a project's video (`fit` `follow`), with `ink/frame.py`
 - `ink/proposals.py`: edit operations Claude or Codex propose for a project, applied only by the author. No operation from a
   model may carry text. Only what `SENDS` lists leaves the laptop

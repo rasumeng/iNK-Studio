@@ -17,7 +17,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from ink import clip, cutout, frame, framing, jobs, projects, recording, voice, words
+from ink import clip, cutout, frame, framing, jobs, projects, recording, style, voice, words
 from ink.reel import find_ffmpeg
 
 TEMPLATE = Path(__file__).parent / "templates" / "sequence.html"
@@ -204,7 +204,8 @@ def stills(root, config, project_id, doc, times_ms, size=0.5):
             start = max(0, min(start, most - 67))
         props = {**projects.DEFAULT_PROPS, **c["props"], "text": "", "captions": "Off"}
         pieces.append({"asset_id": c["asset_id"], "in_ms": start, "out_ms": start + 67, "props": props})
-    short = {"ratio": doc["ratio"], "tracks": [{"kind": "sequence", "clips": pieces}]}
+    short = {"ratio": doc["ratio"], "style": doc.get("style", "calm"),
+             "tracks": [{"kind": "sequence", "clips": pieces}]}
     sources = _sources(root, config, project_id, short)
     width, height = (int(n * size) // 2 * 2 for n in SIZES[doc["ratio"]])
     record = {"kind": "export", "size": size, "width": width, "height": height,
@@ -419,7 +420,8 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None, folder=None)
                                                      (clips[n + 1] if n + 1 < len(clips) else None, "in_ms", "out_ms"))]
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
                          lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow,
-                         over, ends, (clips[n - 1], looks) if jumps(n) else None, jumps(n + 1), mark, masks, doc.get("style") == "collage")
+                         over, ends, (clips[n - 1], looks) if jumps(n) else None, jumps(n + 1), mark,
+                         style.grade(doc.get("style", "calm")), masks, doc.get("style") == "collage")
                 segments.append(segment)
                 done += count
         finally:
@@ -523,7 +525,7 @@ def _there(one, began, n="n"):
 
 
 def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None,
-             follow=None, over=(), ends=(False, False), left=None, jumps=False, mark=None, masks={}, edge=False):
+             follow=None, over=(), ends=(False, False), left=None, jumps=False, mark=None, grade="", masks={}, edge=False):
     """ends: whether the sound begins and stops here, rather than running on from and into the clips beside it.
     left: (the clip before, where the speaker is) at a jump cut: its sound, and its picture when the cut is soft, run on
     for a moment under this one. jumps: whether the next cut is one too, and so takes care of the end of this sound.
@@ -564,6 +566,9 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
                          f"colorchannelmixer=aa={BLEND / (BLEND + 1)},fade=t=out:s=0:n={BLEND + 1}:alpha=1[going]")
             graph.append(f"[base][going]overlay=0:0:format=rgb:eof_action=pass:enable='lt(n,{BLEND})'[blended]")
             base = "blended"
+    if grade:  # the style's look on the footage, under the graphics and the words
+        graph.append(f"[{base}]{grade},format=rgb24[graded]")
+        base = "graded"
     last = base
     split = ""
     for one, first, frames, shown in over:

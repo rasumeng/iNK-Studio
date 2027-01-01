@@ -148,6 +148,7 @@
 .ws-canvas.portrait .ws-caption[data-place=High] {top:16%}
 .ws-caption[data-style=Punchy] {font-size:calc(9.1cqmin * var(--size,1));font-weight:800;text-transform:uppercase}
 .ws-caption[data-style=Highlight] {font-size:calc(7.4cqmin * var(--size,1));font-weight:800}
+.ws-caption[data-style=Word] {font-size:calc(12cqmin * var(--size,1));font-weight:800;text-transform:uppercase}
 .ws-caption .now {color:#131315;background:var(--mark,#FFD84D);border-radius:.18em;padding:0 .14em;text-shadow:none}
 .ws-caption-options:not([hidden]) {display:grid;gap:9px}
 .ws-canvas:has(.ws-caption:not([hidden])) .ws-title {visibility:hidden}
