@@ -29,7 +29,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 27  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 28  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1368,8 +1368,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
         return FileResponse(found, media_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
 
     @app.get("/api/projects/{project_id}/assets/{asset_id}/strip")
-    def project_strip(project_id: str, asset_id: str):
-        found = _project(projects.strip, root, config, project_id, asset_id)
+    def project_strip(project_id: str, asset_id: str, every_ms: int, part: int):
+        found = _project(projects.strip, root, config, project_id, asset_id, every_ms, part)
         return FileResponse(found, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     def _words_of(project_id, asset_id):

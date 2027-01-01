@@ -479,6 +479,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     clearTimeout(timer);
     timer = setTimeout(() => refresh(), 200);
   };
+  root.working = () => state.dirty || saving || busy || dragging || playing;
   root.canLeave = () => {
     if (saving || busy || dragging) { notice.textContent = "Wait for the current request to finish."; return false; }
     return !state.dirty || confirm("Leave without saving this project?");
@@ -1406,11 +1407,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (!life.signal.aborted) notice.textContent = error.message;
     }
   }
-  // Keep one strip per source across trims, splits and undo, even with the HTTP cache disabled.
+  // Keep the strips of a source across trims, splits and undo, even with the HTTP cache disabled.
   const strips = new Map();
-  function stripFor(id) {
-    if (!strips.has(id)) {
-      const request = fetch(basePath + "/assets/" + enc(id) + "/strip", { signal: life.signal })
+  function stripFor(id, every, part) {
+    const key = [id, every, part].join(":");
+    if (!strips.has(key)) {
+      const request = fetch(basePath + "/assets/" + enc(id) + "/strip?every_ms=" + every + "&part=" + part, { signal: life.signal })
         .then(response => {
           if (!response.ok) throw new Error("Could not load the video strip.");
           return response.blob();
@@ -1420,10 +1422,35 @@ function workspaceScreen(project, limits, previewOnly = false) {
           if (!life.signal.aborted) notice.textContent = error.message;
           return null;
         });
-      strips.set(id, request);
+      strips.set(key, request);
     }
-    return strips.get(id);
+    return strips.get(key);
   }
+  // Whole frames side by side, each from its own moment of the recording, and only where the timeline is in view.
+  function fillFilms() {
+    const view = scroll.getBoundingClientRect();
+    for (const film of tracks.querySelectorAll(".ws-film")) {
+      const c = state.clips[film.parentElement.dataset.index], item = c && asset(c), box = film.getBoundingClientRect();
+      if (!item || !box.width) continue;
+      const { frames, steps } = limits.strip;
+      const wide = Math.max(8, Math.round(box.height * (item.width / item.height || 1)));
+      const shows = (c.out_ms - c.in_ms) * wide / box.width;  // ms of the clip one frame stands for
+      const every = steps.findLast(s => s <= shows) || steps[0];
+      const first = Math.max(0, Math.floor((view.left - box.left) / wide) - 4);
+      const last = Math.min(Math.ceil(box.width / wide), Math.ceil((view.right - box.left) / wide) + 4);
+      const tiles = [];
+      for (let k = first; k < last; k++) {
+        const at = Math.min(c.in_ms + (k + .5) * shows, c.out_ms, item.duration_ms - 1);
+        const n = Math.floor(at / every), tile = el("span");
+        tile.style.cssText = "left:" + k * wide + "px;width:" + wide + "px;background-size:" + frames * wide + "px 100%;background-position:-" + n % frames * wide + "px 0";
+        stripFor(item.id, every, Math.floor(n / frames)).then(url => { if (url) tile.style.backgroundImage = 'url("' + url + '")'; });
+        tiles.push(tile);
+      }
+      film.replaceChildren(...tiles);
+    }
+  }
+  let filling;
+  scroll.addEventListener("scroll", () => { cancelAnimationFrame(filling); filling = requestAnimationFrame(fillFilms); });
   function handles(segment) {
     for (const edge of ["in_ms","out_ms"]) segment.append(el("span", { "data-edge":edge, title:"Trim " + edge.split("_")[0] }));
   }
@@ -1488,15 +1515,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       segment.title = item.name + " · " + clock(length(c));
       segment.setAttribute("aria-label", segment.title);
       segment.setAttribute("aria-pressed", String(!state.musicSelected && !activeLayer() && index === state.selected));
-      const frames = limits.strip?.frames;
-      if (item.kind === "video" && frames && item.status !== "missing") {
-        const film = el("span", { class:"ws-film" });
-        stripFor(item.id).then(url => {
-          if (url && !life.signal.aborted) film.style.backgroundImage = 'url("' + url + '")';
-        });
-        film.style.width = item.duration_ms / (c.out_ms - c.in_ms) * 100 + "%";
-        film.style.left = -c.in_ms / (c.out_ms - c.in_ms) * 100 + "%";
-        segment.append(film);
+      if (item.kind === "video" && limits.strip?.steps && item.status !== "missing") {
+        segment.append(el("span", { class:"ws-film" }));
       } else if (item.kind === "image") segment.style.backgroundImage = 'url("' + item.url + '")';
       const marks = (c.props.text ? "T · " : "") + (c.props.volume === 0 ? "Muted · " : "");
       if (pixels * length(c) / seconds > 60) segment.append(el("span", { class:"ws-label", text:marks + item.name }));
@@ -1512,6 +1532,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       subs.append(slot);
 
     }
+    fillFilms();
     if (limits.words && state.clips.some(c => c.props.captions === "On")) { tracks.append(subs); if (limits.captions) drawLane(); }
     if (focused?.layer) [...overlays.children].find(b => b.dataset.layer === focused.layer)?.focus({ preventScroll:true });
     if (focusIndex !== undefined) lane.children[state.selected]?.focus({ preventScroll:true });

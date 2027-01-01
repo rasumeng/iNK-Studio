@@ -40,7 +40,7 @@ function el(tag, attrs, ...kids) {
 class NotPaired extends Error {}
 class Offline extends Error {}
 // Bump together with API_VERSION in ink/server.py whenever the page needs something new from the laptop.
-const API_VERSION = 27;
+const API_VERSION = 28;
 let serverOutdated = false;
 
 async function api(path, options = {}) {
@@ -1826,11 +1826,23 @@ function outdatedScreen() {
   ];
 }
 
+// A page left open over an update asks the laptop for things the old way, so it loads again once nothing would be lost.
+let catching;
+function catchUp(api) {
+  clearTimeout(catching);
+  if (sessionStorage.getItem("caughtUp") === String(api)) return;  // it did, and is still old: do not go round in circles
+  const typing = document.activeElement?.matches("input,textarea,select") || [...document.querySelectorAll("textarea")].some(t => t.value);
+  if (typing || document.querySelector("dialog[open]") || editingDraft() || view.querySelector(".workspace")?.working?.())
+    catching = setTimeout(() => catchUp(api), 3000);
+  else { sessionStorage.setItem("caughtUp", api); location.reload(); }
+}
+
 async function checkServer() {
   try {
     const res = await fetch("/api/health", { credentials: "same-origin", cache: "no-store" });
     const body = await res.json();
     serverOutdated = (body.api || 1) < API_VERSION;
+    if (body.api > API_VERSION) catchUp(body.api);
   } catch { /* offline is reported by the screens themselves */ }
 }
 
