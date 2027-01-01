@@ -138,6 +138,64 @@ def prepare(root, config, project_id, number, kind, own_audio=()):
     return record
 
 
+def _looks(root, config, project_id, doc, sources, tell):
+    """{asset id: where the speaker is} for the videos whose clips follow them."""
+    looks = {}
+    for c in _clips(doc):
+        asset, path = sources[c["asset_id"]] if c["asset_id"] else (None, None)
+        if (asset and asset["kind"] == "video" and c["props"].get("fit") == "follow" and asset["id"] not in looks
+                and projects.wider(path, doc["ratio"])):
+            try:  # without the speaker the middle is drawn
+                looks[asset["id"]] = framing.find(root, config, project_id, asset, tell=lambda _: tell(0))
+            except Cancelled:
+                raise
+            except Exception as e:
+                print(f"The speaker was not looked for: {e}", file=sys.stderr)
+    return looks
+
+
+def stills(root, config, project_id, doc, times_ms, size=0.5):
+    """A JPEG for each time on the timeline of doc: the sequence clips alone, laid out as an export does.
+
+    Each moment becomes a clip of two frames, drawn as any video is; its first frame is the answer."""
+    if not times_ms:
+        return []
+    clips = _clips(doc)
+    if not clips:
+        raise ValueError("there is nothing to draw: add a clip")
+    folder = projects._folder(root, project_id)
+    assets = {a["id"]: a for a in projects._assets(folder)}
+    total = sum(c["out_ms"] - c["in_ms"] for c in clips)
+    pieces = []
+    for ms in times_ms:
+        at = max(0, min(int(ms), total - 1000 // FPS))
+        for c in clips:
+            if at < c["out_ms"] - c["in_ms"]:
+                break
+            at -= c["out_ms"] - c["in_ms"]
+        most = assets[c["asset_id"]]["duration_ms"] if c["asset_id"] else None
+        start = c["in_ms"] + at
+        if most:
+            start = max(0, min(start, most - 67))
+        props = {**projects.DEFAULT_PROPS, **c["props"], "text": "", "captions": "Off"}
+        pieces.append({"asset_id": c["asset_id"], "in_ms": start, "out_ms": start + 67, "props": props})
+    short = {"ratio": doc["ratio"], "tracks": [{"kind": "sequence", "clips": pieces}]}
+    sources = _sources(root, config, project_id, short)
+    width, height = (int(n * size) // 2 * 2 for n in SIZES[doc["ratio"]])
+    record = {"kind": "export", "size": size, "width": width, "height": height,
+              "silenced": [i for i, (a, _) in sources.items() if a["kind"] == "audio"]}
+    (folder / "renders").mkdir(exist_ok=True)
+    # not ".tmp-": a render that starts meanwhile removes those
+    with tempfile.TemporaryDirectory(dir=folder / "renders", prefix=".stills-", ignore_cleanup_errors=True) as tmp:
+        looks = _looks(root, config, project_id, short, sources, lambda _: None)
+        video = _draw(Path(tmp), short, sources, record, lambda _: None, {}, looks)
+        # JPEG is bt601 at full range
+        clip._ffmpeg("-i", video, "-vf", "scale=in_color_matrix=bt709:out_color_matrix=bt601:out_range=pc,format=yuvj420p",
+                     "-q:v", 3, "-start_number", 0, Path(tmp) / "%d.jpg")
+        firsts = [sum(_frames(pieces)[:i]) for i in range(len(pieces))]
+        return [(Path(tmp) / f"{n}.jpg").read_bytes() for n in firsts]
+
+
 def render(root, config, project_id, record, tell=lambda share: None):
     """Draw it. Raises when it cannot, and leaves a reason in the record."""
     folder = projects._folder(root, project_id)
@@ -156,17 +214,7 @@ def render(root, config, project_id, record, tell=lambda share: None):
                     heard[asset["id"]] = words.corrected(said, record.get("fixes", {}).get(asset["id"], {}))
                 except ValueError as e:
                     raise projects.Conflict(f"captions could not be made: {e}") from None
-        looks = {}
-        for c in _clips(doc):
-            asset, path = sources[c["asset_id"]] if c["asset_id"] else (None, None)
-            if (asset and asset["kind"] == "video" and c["props"].get("fit") == "follow" and asset["id"] not in looks
-                    and projects.wider(path, doc["ratio"])):
-                try:  # without the speaker the middle is drawn
-                    looks[asset["id"]] = framing.find(root, config, project_id, asset, tell=lambda _: tell(0))
-                except Cancelled:
-                    raise
-                except Exception as e:
-                    print(f"The speaker was not looked for: {e}", file=sys.stderr)
+        looks = _looks(root, config, project_id, doc, sources, tell)
         with tempfile.TemporaryDirectory(dir=folder / "renders", prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
             made = _draw(Path(tmp), doc, sources, record, tell, heard, looks)
             tell(0.99)  # the last chance to cancel before the video is there
@@ -237,7 +285,8 @@ def _layers(browser, tmp, doc, sources, width, height):
         box = (round(x * width), round(y * height), round(w * width), round(h * height))
         one = {"box": box, "place": c["place"],
                "first": (start * FPS + 500) // 1000, "last": (end * FPS + 500) // 1000,  # as _frames rounds
-               "path": path, "still": None, "start": c["in_ms"] / 1000}
+               "path": path, "still": None, "start": c["in_ms"] / 1000,
+               "alpha": asset.get("alpha", False), "captions": c.get("captions", True)}
         if asset["kind"] == "image":  # Chromium turns it as its EXIF says, as the editor does
             page = browser.new_page(viewport={"width": box[2], "height": box[3]})
             page.goto(TEMPLATE.resolve().as_uri())
@@ -267,7 +316,7 @@ def _draw(tmp, doc, sources, record, tell, heard, looks):
         try:
             full = SIZES[doc["ratio"]]
             page = browser.new_page(viewport={"width": full[0] // 2, "height": full[1] // 2},
-                                    device_scale_factor=2 * KINDS[record["kind"]][0])
+                                    device_scale_factor=2 * record.get("size", KINDS[record["kind"]][0]))
             page.goto(TEMPLATE.resolve().as_uri())
             layers = _layers(browser, tmp, doc, sources, width, height)
             for n, (c, count) in enumerate(zip(clips, frames)):
@@ -421,12 +470,23 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
             if one["ends"] is not None:
                 back = min(back, max(0, int((one["ends"] - one["start"] - 1) * FPS)))
             i = add("-ss", one["start"] + back / FPS, *safe, "-i", one["path"])
+            across_ //= 2 if one["alpha"] else 1
             fit = max(w / across_, h / down_)
             convert = f":in_color_matrix={assumed}" if assumed else ""
+            sized = f"scale={max(w, round(across_ * fit))}:{max(h, round(down_ * fit))}"
             # tpad holds the last frame of a video that ends early
-            graph.append(f"[{i}:v:0]fps={FPS}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=start_frame={shown - back},"
-                         f"setpts=PTS-STARTPTS+{first},{hdr}scale={max(w, round(across_ * fit))}:"
-                         f"{max(h, round(down_ * fit))}{convert},setsar=1,format=gbrp,crop={w}:{h}[layer{k}]")
+            timed = (f"[{i}:v:0]fps={FPS}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=start_frame={shown - back},"
+                     f"setpts=PTS-STARTPTS+{first},")
+            if one["alpha"]:  # the left half is the colour, the right the alpha; as RGB both are full range
+                graph.append(f"{timed}scale=in_color_matrix=bt709:in_range=tv,format=gbrp,split[colour{k}][grey{k}]")
+                graph.append(f"[colour{k}]crop=iw/2:ih:0:0,{sized},setsar=1,format=gbrp,crop={w}:{h}[paint{k}]")
+                graph.append(f"[grey{k}]crop=iw/2:ih:iw/2:0,{sized},setsar=1,format=gbrp,crop={w}:{h},split[by{k}][same{k}]")
+                # Made straight by hand (colour over alpha): whether ffmpeg knows "premultiplied" differs between versions.
+                graph.append(f"[paint{k}][by{k}]blend=all_mode=divide[straight{k}]")
+                graph.append(f"[same{k}]extractplanes=g[mask{k}]")
+                graph.append(f"[straight{k}][mask{k}]alphamerge[layer{k}]")
+            else:
+                graph.append(f"{timed}{hdr}{sized}{convert},setsar=1,format=gbrp,crop={w}:{h}[layer{k}]")
         graph.append(f"[{last}][layer{k}]overlay={x}:{y}:format=rgb:enable='between(n,{first},{first + frames - 1})'"
                      f"[under{k}]")
         last = f"under{k}"
@@ -447,7 +507,11 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
     if spoken:
         layer = add("-f", "concat", "-safe", 0, "-i", spoken)
         graph.append(f"[{layer}:v]fps={FPS},format=rgba[spoken]")
-        graph.append(f"[{last}][spoken]overlay=0:0:format=rgb:eof_action=repeat[heard]")
+        # a layer may hide the captions, on exactly its own frames
+        hidden = "+".join(f"between(n,{first},{first + frames - 1})"
+                          for one, first, frames, _ in over if not one["captions"])
+        hide = f":enable='not({hidden})'" if hidden else ""
+        graph.append(f"[{last}][spoken]overlay=0:0:format=rgb:eof_action=repeat{hide}[heard]")
         last = "heard"
     graph.append(f"[{last}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p[v]")
     samples = count * RATE // FPS

@@ -23,13 +23,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, editor, frame, framing, helper, jobs, live, llm, moments, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
+from ink import buffer, clip, editor, frame, framing, helper, jobs, live, llm, moments, motion, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 24  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 25  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1517,7 +1517,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
             return record
         if asking:
             name = f"proposal:{project_id}:{record['id']}"
-            worker.task(name, lambda tell: proposals.run(root, config, project_id, record))
+            worker.task(name, lambda tell: motion.run(root, config, project_id, record, tell) if record["animate"]
+                        else proposals.run(root, config, project_id, record))
         return _proposal_view(project_id, record)
 
     @app.get("/api/projects/{project_id}/proposals")
@@ -1535,6 +1536,8 @@ def create_app(config=None, run=None, token=None, pairing=None):
 
     @app.post("/api/projects/{project_id}/proposals/{proposal_id}/reject")
     def proposal_reject(project_id: str, proposal_id: str):
+        _project(proposals.read, root, project_id, proposal_id)  # only a proposal there is can be stopped
+        worker.cancel(f"proposal:{project_id}:{proposal_id}")
         out = _project(proposals.decide, root, config, project_id, proposal_id, False, changed=True)
         return out if isinstance(out, Response) else {"proposal": out[0], "project": None}
 

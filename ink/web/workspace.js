@@ -627,7 +627,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   }
   function showBin() {
     const over = limits.places && anchor(state.time);
-    const items = state.assets.map(item => {
+    const items = state.assets.filter(item => !graphic(item)).map(item => {
       const add = button("+", () => appendClip(item));
       add.disabled = item.status === "missing";
       add.setAttribute("aria-label", "Append " + item.name);
@@ -667,7 +667,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     });
     const recordings = jobs.map(job => button(job.title, () => ingest([{ name:job.title, reference:{ job:job.slug } }])));
     const videos = shelf.map(v => button(v.name, () => ingest([{ name:v.name, reference:{ video:v.id } }])));
-    const reason = limits.places && !over && state.assets.some(a => ["image","video"].includes(a.kind))
+    const reason = limits.places && !over && state.assets.some(a => !graphic(a) && ["image","video"].includes(a.kind))
       ? [hint("Add a recording first to put media over it.")] : [];
     bin.replaceChildren(hint("Imports copy files to the studio."), ...reason, ...items, ...recordings,
       el("h3", { text:"From your folders" }), ...videos, button("+ Title card", addCard));
@@ -714,7 +714,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   }
   function pause() {
     soundtrack?.pause();
-    for (const node of players.values()) node.pause?.();
+    for (const node of players.values()) (node.decoder || node).pause?.();
     clearSpare();
     playing = false; cancelAnimationFrame(raf); media.pause(); play.textContent = "Play";
     if (behind) showInspector();
@@ -827,6 +827,62 @@ function workspaceScreen(project, limits, previewOnly = false) {
   }
   const overlay = el("div", { class:"ws-overlay" });
   const players = new Map();
+  const graphic = item => limits.graphics && item.source?.type === "graphic";
+  let warned = false;
+  function alphaPlayer(item) {
+    const surface = el("canvas", { width:item.width, height:item.height });
+    const gl = surface.getContext("webgl", { premultipliedAlpha:true, alpha:true });
+    if (!gl) {
+      if (!warned) notice.textContent = "WebGL is unavailable. Transparent graphics are hidden.";
+      warned = true;
+      return surface;
+    }
+    const program = gl.createProgram();
+    function shader(type, source) {
+      const part = gl.createShader(type);
+      gl.shaderSource(part, source);
+      gl.compileShader(part);
+      gl.attachShader(program, part);
+      gl.deleteShader(part);
+    }
+    shader(gl.VERTEX_SHADER, "attribute vec2 point; varying vec2 uv; void main(){gl_Position=vec4(point,0.,1.); uv=vec2(.25+.25*point.x,.5-.5*point.y);}");
+    shader(gl.FRAGMENT_SHADER, "precision highp float; varying vec2 uv; uniform sampler2D frame; void main(){gl_FragColor=vec4(texture2D(frame,uv).rgb,texture2D(frame,uv+vec2(.5,0.)).r);}");
+    gl.linkProgram(program);
+    gl.useProgram(program);
+    const pos = gl.getAttribLocation(program,"point");
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(pos);
+    gl.vertexAttribPointer(pos,2,gl.FLOAT,false,0,0);
+    gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+    for (const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+    const video = surface.decoder = player();
+    video.muted = true;
+    let frame;
+    function draw() {
+      if (video.readyState < 2 || !surface.decoder) return;
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,video);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    }
+    function refreshFrame() {
+      draw();
+      if (!surface.decoder) return;
+      if (video.requestVideoFrameCallback) frame = video.requestVideoFrameCallback(refreshFrame);
+      else if (!video.paused) frame = requestAnimationFrame(refreshFrame);
+    }
+    video.onloadeddata = video.onseeked = draw;
+    if (video.requestVideoFrameCallback) refreshFrame();
+    else video.onplaying = () => { cancelAnimationFrame(frame); refreshFrame(); };
+    surface.dispose = () => {
+      surface.decoder = null;
+      if (video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frame);
+      else cancelAnimationFrame(frame);
+      release(video);
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    };
+    return surface;
+  }
   let schedule = [];
   function scheduleLayers() {
     schedule = layers().map((l,index) => ({ l, index, start:layerStart(state.clips, l), item:asset(l) }))
@@ -841,6 +897,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (next && videos.length < 2) wanted.push(next);
     for (const [id,node] of players) {
       if (wanted.some(v => v.l.id === id && v.item.url === node.dataset.url)) continue;
+      node.dispose?.();
       if (node.localName === "video") release(node);
       node.remove();
       players.delete(id);
@@ -848,10 +905,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
     for (const {l,start,item,index} of wanted) {
       let node = players.get(l.id);
       if (!node) {
-        node = document.createElement(item.kind === "video" ? "video" : "img");
+        node = graphic(item) && item.alpha ? alphaPlayer(item) : document.createElement(item.kind === "video" ? "video" : "img");
         if (item.kind === "video") node.muted = node.playsInline = true;
         else node.alt = "";
-        node.src = node.dataset.url = item.url;
+        node.dataset.url = item.url;
+        if (node.decoder || node.localName !== "canvas") (node.decoder || node).src = item.url;
         players.set(l.id,node);
         overlay.append(node);
       }
@@ -860,12 +918,14 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (node.dataset.box !== box) node.style.cssText = node.dataset.box = box;
       if (node.hidden !== (time < start)) node.hidden = time < start;
       if (item.kind !== "video") continue;
+      const video = node.decoder || node;
+      if (video.localName !== "video") continue;
       const target = l.in_ms/1000 + Math.max(0,time-start);
-      if (Math.abs(node.currentTime-target) > (playing ? .15 : .0001)) node.currentTime = target;
-      if (playing && !node.hidden && node.paused) node.play().catch(error => {
+      if (Math.abs(video.currentTime-target) > (playing ? .15 : .0001)) video.currentTime = target;
+      if (playing && !node.hidden && video.paused) video.play().catch(error => {
         if (error.name !== "AbortError") notice.textContent = "Could not play " + item.name;
       });
-      if (!playing || node.hidden) node.pause();
+      if (!playing || node.hidden) video.pause();
     }
   }
   let soundtrack;
@@ -919,10 +979,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= ms && ms < l.end_ms);
     const seam = !!(line && topAt(state.time));
     if (caption.classList.contains("ws-seam") !== seam) caption.classList.toggle("ws-seam", seam);
+    const suppressed = limits.graphics && schedule.some(({start,l}) =>
+      l.captions === false && state.time >= start && state.time < start + length(l));
+    caption.hidden = !line || !!suppressed;
     if (line !== shownLine) {
       shownLine = line;
       spoken = null;
-      caption.hidden = !line;
+
       if (line && c.props.caption_style === "Highlight") {
         caption.replaceChildren(...line.words.flatMap(w => [el("span", { text:w.text }), " "]));
       } else caption.textContent = line?.text || "";
@@ -1099,6 +1162,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }
       const block = button("", () => selectLayer(l), "ws-segment");
       block.dataset.layer = l.id;
+      if (graphic(item)) block.classList.add("ws-graphic");
       block.title = item.name;
       block.setAttribute("aria-label", "Layer " + item.name + " at " + clock(start));
       block.setAttribute("aria-pressed", String(l === activeLayer()));
@@ -1322,15 +1386,25 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const progress = el("p", { role: "status" });
     const cards = el("div", { class: "ws-ai" });
     const disclosure = "Sends your request, timeline settings and text, file types and lengths, timed speech and up to 16 stills.";
+    let animated = !!limits.graphics;
+    const mode = el("select", { "aria-label":"Edit type", onchange: update });
+    for (const text of ["Animated edit","Quick change"]) mode.append(el("option", { text }));
+    const description = hint(""), about = hint(""), privacy = hint(disclosure);
+    const originalHint = request.placeholder;
+    const consent = "Sends your request, the words that were heard and small stills of the video, and the graphics when you change them. The video and its sound stay on this laptop.";
+    function explain() {
+      about.textContent = editors.find(e => e.id === who.value)?.models?.find(m => m.id === model.value)?.about || "";
+    }
+    model.onchange = explain;
     const panel = el("div", { class: "ws-ai ws-proposals" },
       el("h3", { text: "Change this timeline" }),
-      row(who, model), el("label", {}, "What should change?", request), hint(disclosure), progress, send, message, cards);
+      limits.graphics ? [mode, description] : [], row(who, model), limits.graphics ? about : [], el("label", {}, "What should change?", request), progress, send, privacy, message, cards);
     let editors = [], records = [], pending = false, serial = 0, poll, shownRevision;
     function models() {
       const editor = editors.find(e => e.id === who.value);
       model.replaceChildren(...(editor?.models || []).map(m => el("option", { value: m.id, text: m.name || m.label || m.id })));
       if (editor?.model) model.value = editor.model;
-      model.hidden = !model.length;
+      model.hidden = !model.length; explain();
     }
     if (!limits.proposals) panel.replaceChildren(message, cards);
     else api("/api/editors", { signal }).then(data => {
@@ -1341,30 +1415,41 @@ function workspaceScreen(project, limits, previewOnly = false) {
 
     function update() {
       const blocked = busy || !!remoteRevision;
-      send.disabled = blocked || pending || !who.value;
+      animated = limits.graphics && mode.selectedIndex === 0;
+      const changing = animated && layers().some(l => graphic(asset(l)));
+      const tooLong = animated && total() > 270;
+      if (limits.graphics) {
+        send.textContent = animated ? changing ? "Change the animated edit" : "Animated edit" : "Ask for changes";
+        description.textContent = animated ? "Cuts the talk, draws moving graphics for what you say and adds captions. Up to 3 minutes of video; takes a few minutes." : "Trims, order, look and captions.";
+        privacy.textContent = animated ? consent : disclosure;
+        request.placeholder = animated ? "Optional: a mood, what to show, or what to change in the last edit." : originalHint;
+      }
+      send.disabled = blocked || pending || !who.value || tooLong || !!(changing && !request.value.trim());
       progress.textContent = blocked ? "Save or resolve changes first." : pending ? "Sending…" :
         !who.value ? "No editor available yet." : "";
+      if (tooLong) progress.textContent = "Too long for an animated edit. Under Words, find the best moments and open one as its own project.";
       for (const b of cards.querySelectorAll("[data-revision]")) {
         b.disabled = blocked || saving || state.dirty || Number(b.dataset.revision) !== state.revision;
       }
     }
     function retry(p) {
-      request.value = p.request;
+      mode.selectedIndex = p.animate ? 0 : 1;
+      request.value = p.request || "";
       if (editors.some(e => e.id === p.who)) {
         who.value = p.who; models();
         if ([...model.options].some(o => o.value === p.model)) model.value = p.model;
       }
       message.textContent = "";
-      request.focus();
+      explain(); update(); request.focus();
     }
     async function ask() {
       const text = request.value.trim();
-      if (!text) return request.focus();
+      if (!text && !animated) return request.focus();
       if (send.disabled || !await flush() || !confirm("Send to " + who.selectedOptions[0].text + " for v" + state.revision +
-        "?\n\n" + disclosure + "\n\nRequest: " + text)) return;
+        "?\n\n" + privacy.textContent + "\n\nRequest: " + text)) return;
       pending = true; update(); message.textContent = "";
       try {
-        const p = await api(url, { signal, json: { base_revision: state.revision, who: who.value, request: text, model: model.value || undefined } });
+        const p = await api(url, { signal, json: { base_revision: state.revision, who: who.value, animate:animated || undefined, request: text, model: model.value || undefined } });
         if (request.value.trim() === text) request.value = "";
         display([p, ...records.filter(r => r.id !== p.id)]);
         list();
@@ -1390,9 +1475,14 @@ function workspaceScreen(project, limits, previewOnly = false) {
         if (panel.isConnected) panel.focus();
       }
     }
-    function look(p) {
+    async function look(p) {
       pause();
-      const player = workspaceScreen({ ...project, assets: state.assets, ...p.result }, limits, true);
+      let assets = state.assets;
+      try {
+        if (p.animate) assets = (await api(basePath, { signal })).assets;
+      } catch (error) { problem(error); return; }
+      if (signal.aborted) return;
+      const player = workspaceScreen({ ...project, ...p.result, assets }, limits, true);
       signal.addEventListener("abort", player.dispose, { once: true });
       const modal = el("dialog", { class: "ws-output ws-look", "aria-label": "Proposed timeline" },
         row(el("h3", { text: "Proposal · read only" }), button("Close", () => modal.close())), player);
@@ -1439,13 +1529,26 @@ function workspaceScreen(project, limits, previewOnly = false) {
         el("strong", { text: (p.sent?.to || EDITORS[p.who] || "Studio") + " · " + p.state }),
         hint(p.request || (p.state === "ready" ? "" : p.summary)));
       if (p.state === "working") card.append(hint(p.activity?.at(-1) || "Working…"));
+      if (limits.graphics && p.animate && p.state === "working") {
+        if (typeof p.share === "number") card.append(el("progress", { max:1, value:p.share, "aria-label":"Animated edit" }));
+        card.append(button("Stop", () => decide(p,"reject")));
+      }
       if (p.state === "failed" || p.state === "interrupted") {
         card.append(hint(p.error || "The request was interrupted."), button("Retry", () => p.who === "studio" ? pauses() : retry(p)));
       }
       if (p.state === "ready") {
         const apply = button("Apply", () => decide(p, "apply"), "primary");
         apply.dataset.revision = p.base_revision;
-        card.append(hint(p.summary), p.who === "studio" ? "" : differences(p.changes), button("Preview", () => look(p)),
+        if (limits.graphics && p.animate) {
+          const drawings = p.graphics || [];
+          const list = el("ul", { class:"ws-ideas" });
+          for (const g of drawings) list.append(el("li", {}, clock(g.start_ms/1000) + " to " + clock(g.end_ms/1000),
+            el("span", { text:g.idea })));
+          apply.className = "";
+          card.append(hint(p.summary), el("strong", { text:drawings.length + (drawings.length === 1 ? " graphic" : " graphics") }), list);
+          if (p.unsaid?.length) card.append(hint("Words in the graphics that were not said: " + p.unsaid.join(", ")));
+          card.append(button("Preview", () => look(p), "primary"), row(apply, button("Reject", () => decide(p,"reject"))));
+        } else card.append(hint(p.summary), p.who === "studio" ? "" : differences(p.changes), button("Preview", () => look(p)),
           row(apply, button("Reject", () => decide(p, "reject"))));
         if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => p.who === "studio" ? pauses() : retry(p)));
       }
@@ -1459,6 +1562,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     function display(items) {
       shownRevision = state.revision;
       records = items;
+      if (limits.graphics && pane === "Clip" && !inspector.contains(document.activeElement) && !signal.aborted) showInspector();
       const focused = cards.contains(document.activeElement);
       cards.replaceChildren(...items.filter(p => p.state !== "rejected").map(cardFor));
       update();
@@ -1476,10 +1580,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
         if (!signal.aborted && mine === serial) message.replaceChildren(error.message, button("Reload proposals", list));
       }
     }
+    request.oninput = update;
     panel.tabIndex = -1;
     signal.addEventListener("abort", () => clearTimeout(poll));
     list();
-    return { panel, list, update, pauses };
+    return { panel, list, update, pauses, fresh:() => shownRevision !== undefined && !records.length };
   }
   const madeProjects = new Map();  // moment -> the project made from it, so a redraw keeps its link
   function showMoments(c) {
@@ -1635,7 +1740,18 @@ function workspaceScreen(project, limits, previewOnly = false) {
         place.append(el("option", { value, text:value === "Top" ? "Top half" : value }));
       place.value = layer.place;
       place.onchange = () => { remember(); layer.place = place.value; renderCut(); };
-      inspector.append(el("h3", { text:asset(layer).name }), el("label", {}, "Place", place));
+      inspector.append(el("h3", { text:asset(layer).name }));
+      if (graphic(asset(layer))) {
+        const hide = el("input", { type:"checkbox" });
+        hide.checked = layer.captions === false;
+        hide.onchange = () => {
+          remember();
+          if (hide.checked) layer.captions = false;
+          else delete layer.captions;
+          renderCut();
+        };
+        inspector.append(el("label", {}, hide, "Hide captions while it shows"), hint("To change what it draws, ask for it under AI."));
+      } else inspector.append(el("label", {}, "Place", place));
       function seconds(label, value, min, max, apply) {
         const input = el("input", { type:"number", step:.001, min:min/1000, max:max/1000, value:value/1000 });
         input.onchange = () => {
@@ -1647,13 +1763,16 @@ function workspaceScreen(project, limits, previewOnly = false) {
         inspector.append(el("label", {}, label, input));
       }
       const duration = layer.out_ms - layer.in_ms;
-      if (asset(layer).kind === "video") seconds("Starts at (seconds)", layer.in_ms, 0, maxLength(layer)-duration,
+      if (!graphic(asset(layer)) && asset(layer).kind === "video") seconds("Starts at (seconds)", layer.in_ms, 0, maxLength(layer)-duration,
         ms => { layer.in_ms = ms; layer.out_ms = ms + duration; });
       seconds("Length (seconds)", duration, 500, maxLength(layer)-layer.in_ms, ms => layer.out_ms = layer.in_ms + ms);
       inspector.append(button("Remove", () => removeLayer(layer)));
       return;
     }
     if (pane === "AI") return inspector.append(assistant.panel);
+    if (limits.graphics && pane === "Clip" && assistant?.fresh() && !layers().some(l => graphic(asset(l))) &&
+        state.clips.some(c => ["audio","video"].includes(asset(c).kind) && !graphic(asset(c))))
+      inspector.append(row(hint("Want it edited for you?"), button("Open AI", () => { pane = "AI"; showInspector(); })));
     if (!c) return inspector.append(hint("Select a clip."));
     inspector.append(el("h3", { text:item.name }));
     const timed = ["audio","video"].includes(item.kind);
