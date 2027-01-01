@@ -34,6 +34,7 @@ SHORTEST_LAYER = 500  # ms
 LONGEST_LAYER_STILL = 60_000  # ms a picture may lie over the sequence
 PLACES = {"Full": (0, 0, 1, 1), "Top": (0, 0, 1, 0.5), "Corner": (0.56, 0.08, 0.38, 0.24)}  # x, y, w, h of the canvas
 SPLIT = 0.25  # of the canvas height: how far the picture moves down under a "Top" layer, so the speaker stays in view
+EASE = 8  # frames a graphic that changes the whole picture takes to come and to go
 TRACKS = ("sequence", "layers", "captions", "music")  # in this order, each at most once
 SONG_VOLUME, SONG_FADE_MS = 20, 1500
 MAX_IMPORT = 2_000_000_000
@@ -87,6 +88,7 @@ def capabilities():
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
             "strip": {"frames": STRIP, "steps": STEPS}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True, "graphics": True,
+            "ease": EASE / clip.FPS, "mark": True,
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -265,6 +267,17 @@ def _piece(given, assets, used):
 def track(doc, kind):
     """The clips of the track of this kind, or none."""
     return next((t["clips"] for t in doc["tracks"] if t["kind"] == kind), [])
+
+
+def eased(doc, assets):
+    """[(whether it comes gently, whether it goes gently)] for each of placed(doc). A "Top" layer slides, and a drawing that
+    fills the screen dissolves. Not where another of them is there too, or at the ends of the video. The page does the same."""
+    layers, total = placed(doc), sum(c["out_ms"] - c["in_ms"] for c in track(doc, "sequence"))
+    whole = [c["place"] == "Top" or c["place"] == "Full" and (a := assets[c["asset_id"]])["source"]["type"] == "graphic" and not a.get("alpha")
+             for c, _, _ in layers]
+    there = [(n, start, end) for n, (_, start, end) in enumerate(layers) if whole[n]]
+    return [(whole[n] and start > 0 and not any(a < start <= b for k, a, b in there if k != n),
+             whole[n] and end < total and not any(a <= end < b for k, a, b in there if k != n)) for n, (_, start, end) in enumerate(layers)]
 
 
 def placed(doc):

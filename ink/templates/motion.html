@@ -116,7 +116,7 @@
 
   /* The still of the video and the caption a graphic is checked over. */
   async function under(url, down, words, p) {
-    const place = !p ? "" : down && p.caption_place !== "Free" ? "Seam" : p.caption_place;
+    const place = !p ? "" : down && !p.stays ? "Seam" : p.caption_place;
     const img = $("under");
     img.src = url;
     img.hidden = false;
@@ -183,6 +183,7 @@
     const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT), face = shot.place === "over" ? shot.face : null;
     const safe = { ...film.safe, bottom: Math.min(film.safe.bottom, shot.height - 20) }, texts = [];
     let drawings = 0;
+    const all = { left: W, top: shot.height, right: 0, bottom: 0 };
     while (walk.nextNode()) {
       const text = walk.currentNode.data.trim(), holder = walk.currentNode.parentElement;
       if (!text || holder.closest("style,script,title")) continue;
@@ -207,6 +208,8 @@
       if (wide < 0 || high < 0 || wide + high < 24) continue;
       if (wide > 0.9 * W && high > 0.5 * shot.height && shot.place !== "over") continue;  // the ground everything stands on
       drawings++;
+      all.left = Math.min(all.left, r.left); all.right = Math.max(all.right, r.right);
+      all.top = Math.min(all.top, r.top); all.bottom = Math.max(all.bottom, r.bottom);
       const name = `the <${e.tagName.toLowerCase()}${e.getAttribute("class") ? "." + e.getAttribute("class").split(" ")[0] : ""}> drawing`;
       if (face && across(r, face) > 0.08 * area(face)) found.push(`${name} is on the speaker's face`);
       // A ground line or a wall may leave the picture. Of anything else most has to be inside.
@@ -218,7 +221,8 @@
       if (line.length > 2 && line.filter((w) => words.has(w)).length >= 0.75 * line.length)
         found.push(`the graphic says the same words as the caption "${$("caption").textContent.slice(0, 40)}": draw something instead, or set "captions" to false`);
     }
-    return { found: [...new Set(found)].slice(0, 6), said, words: texts.length, drawings };
+    return { found: [...new Set(found)].slice(0, 6), said, words: texts.length, drawings,
+      wide: drawings ? (all.right - all.left) / W : 0, high: drawings ? (all.bottom - all.top) / (safe.bottom - safe.top) : 0 };
   }
 </script>
 </body>

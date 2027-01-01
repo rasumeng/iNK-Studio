@@ -29,7 +29,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 28  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 29  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1469,10 +1469,10 @@ def create_app(config=None, run=None, token=None, pairing=None):
     @app.post("/api/projects/{project_id}/renders")
     def project_render(project_id: str, payload: dict = Body(...)):
         """Draw a saved revision: a preview, or an export to download. Nothing is approved or sent."""
-        if set(payload) - {"revision", "kind", "own_audio"}:
-            raise HTTPException(400, "a render takes a revision, a kind and own_audio")
+        if set(payload) - {"revision", "kind", "own_audio", "mark"}:
+            raise HTTPException(400, "a render takes a revision, a kind, own_audio and mark")
         record = _project(sequence.prepare, root, config, project_id, payload.get("revision"), payload.get("kind"),
-                          payload.get("own_audio", []))
+                          payload.get("own_audio", []), payload.get("mark", False))
         if isinstance(record, Response):
             return record
         view = _render_view(project_id, record)

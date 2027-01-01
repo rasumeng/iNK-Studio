@@ -92,7 +92,7 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   `music` under the sound rule above
 - `ink/sequence.py`, `ink/templates/sequence.html`: preview and export of a saved project. An export leaves sound files
   silent unless the author says each is their own reading. Never approved, sent or put in the vault. Not hashed:
-  raise `DRAWN` to draw renders again
+  raise `DRAWN` to draw renders again. An export may carry a small "Edited by iNK Studio" (`mark`), on unless the author unticks it
 - `ink/cuts.py`: moves a cut the studio made in a talk to where the picture and the sound jump the least, never over a word.
   `proposals.settled` uses it for every new pause, um or AI cut
 - The `captions` track of a project holds single captions set apart (look, place, the author's wording); the rest stay automatic.

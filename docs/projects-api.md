@@ -214,7 +214,7 @@ differently or written to.
 
 | Call | Body | Answer |
 | --- | --- | --- |
-| `POST /api/projects/{id}/renders` | `{revision, kind, own_audio?}` | the render |
+| `POST /api/projects/{id}/renders` | `{revision, kind, own_audio?, mark?}` | the render |
 | `GET /api/projects/{id}/renders` | | every kept render, newest first |
 | `GET /api/projects/{id}/renders/{renderId}` | | the render |
 | `GET /api/projects/{id}/renders/{renderId}/video` | | the MP4; `Range` works, `?download=1` saves it |
@@ -230,6 +230,10 @@ differently or written to.
   1080×1080 or 1080×1350, 30 frames a second, H.264 and AAC, with no metadata. It is named `sequence-v4.mp4`.
 - `state`: `queued`, `running` (`share` 0 to 1), `done` (`url` is set), `error`, or `interrupted` (the studio closed
   during it). Posting the same body again retries; when it is done, it answers at once.
+- `mark: true` writes a small "Edited by iNK Studio" at the top of an export (left, or right when the speaker's face is in
+  that corner). Left out, there is none. The page's export window has it ticked until the author unticks it, and remembers that.
+- A `Top` layer slides in and out and a drawing of the studio that fills the screen dissolves, over `capabilities.ease` seconds,
+  except at the ends of the video and where another one is there too (`projects.eased`; `workspace.js` has the same rule).
 - Renders wait in the same line as every other job, one at a time. Each change sends `/api/events`.
 - One finished video of each kind is kept per project. A newer one replaces it.
 - A video can last up to 30 minutes. Errors: 400 (empty, too long, bad `kind` or `own_audio`), 404, 409 (missing media,

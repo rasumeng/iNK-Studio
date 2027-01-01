@@ -192,10 +192,14 @@ def start(root, config, project_id, asset, work=listen):
 QUICK = 0.4  # seconds: a caption on screen for less is only a flash, and so is a gap between two
 MOST = {"Clean": 8, "Punchy": 3, "Highlight": 5}  # words a caption shows at once
 # A line that ends on one of these leaves the reader waiting for the next.
-HANGING = {"a", "an", "the", "to", "of", "in", "on", "at", "for", "with", "from", "and", "but", "or", "if", "that", "it", "is",
+HANGING = {"a", "an", "the", "to", "of", "in", "on", "at", "for", "with", "from", "by", "than", "and", "but", "or", "if", "that", "it", "is",
            "was", "are", "my", "your", "his", "her", "our", "their", "its", "he", "she", "we", "they", "i", "you", "this",
            "not", "so", "because", "as", "be", "can", "like", "thats", "were",
            "didnt", "dont", "doesnt", "cant", "wont", "isnt", "wasnt"}
+
+
+OPENING = {**dict.fromkeys(("and", "but", "or", "so", "because", "that", "which", "who", "when", "where", "while", "if"), 0.5),
+           **dict.fromkeys(("to", "of", "in", "on", "at", "for", "with", "from", "by", "as", "than"), 2.5)}  # a part begins here
 
 
 def run(clips, n):
@@ -261,12 +265,17 @@ def _worded(text, said):
 
 
 def _breaks(said, most):
-    """Where a phrase is divided: lines about as long as each other, that end where the sentence takes a breath."""
+    """Where a phrase is divided: lines about as long as each other, that end where the sentence takes a breath. One more
+    line than it needs is fine when that keeps its parts whole."""
     count = -(-len(said) // most)
-    even = len(said) / count
+    return min((_divided(said, most, len(said) / n, n) for n in (count, count + 1)))[1]
+
+
+def _divided(said, most, even, bad):
     best = [(0, [0])]  # for the first n words: (how bad, the edges)
     for n in range(1, len(said) + 1):
         word = said[n - 1][0]
-        ends = 0 if n == len(said) or word[-1:] in ",;:" else 6 if clip._plain(word) in HANGING else 3
+        ends = (0 if n == len(said) or word[-1:] in ",;:" else 6 if clip._plain(word) in HANGING
+                else OPENING.get(clip._plain(said[n][0]), 3))
         best.append(min((best[a][0] + (n - a - even) ** 2 / 2 + ends, [*best[a][1], n]) for a in range(max(0, n - most), n)))
-    return best[-1][1]
+    return best[-1][0] + bad, best[-1][1]
