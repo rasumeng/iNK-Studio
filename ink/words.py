@@ -132,15 +132,21 @@ def view(root, project_id, asset, progress):
                       for i, ((text, at), (was, _)) in enumerate(zip(shown, words))]}
 
 
-def stretch(root, project_id, asset, progress, in_ms, out_ms, style="Clean"):
-    """The caption lines an export draws for this stretch of the file."""
-    if not 0 <= in_ms < out_ms <= asset["duration_ms"]:
+def stretch(root, project_id, asset, progress, payload):
+    """The caption lines an export draws for this stretch of the file. The page sends its captions set apart, saved or not."""
+    projects._keys(payload, ("in_ms", "out_ms", "style", "pieces"), "a stretch")
+    in_ms, out_ms, style, pieces = (payload.get(k, d) for k, d in (("in_ms", None), ("out_ms", None), ("style", "Clean"), ("pieces", [])))
+    if type(in_ms) is not int or type(out_ms) is not int or not 0 <= in_ms < out_ms <= asset["duration_ms"]:
         raise ValueError("in_ms and out_ms are times in the file, in order")
     if style not in projects.CHOICES["caption_style"]:
         raise ValueError(f"style must be one of: {', '.join(projects.CHOICES['caption_style'])}")
+    if not isinstance(pieces, list) or len(pieces) > projects.MAX_PIECES:
+        raise ValueError(f"pieces is a list of up to {projects.MAX_PIECES}")
+    used = set()
+    pieces = [projects._piece(p, {asset["id"]: asset}, used) for p in pieces]
     state = view(root, project_id, asset, progress)["state"]
     words = cached(root, project_id, asset) or []
-    return {"state": state, "lines": lines(corrected(words, fixes(root, project_id, asset)), in_ms, out_ms, style)}
+    return {"state": state, "lines": lines(corrected(words, fixes(root, project_id, asset)), in_ms, out_ms, style, pieces)}
 
 
 def find_moments(root, config, project_id, asset, tell):
@@ -196,7 +202,7 @@ def run(clips, n):
     """(in_ms, out_ms) of the unbroken stretch of the recording around clip n: a split alone does not end a caption."""
     def joined(a, b):
         return (a["asset_id"] == b["asset_id"] and a["out_ms"] == b["in_ms"]
-                and all(a["props"].get(k) == b["props"].get(k) for k in ("captions", "caption_style", "caption_place")))
+                and all(a["props"].get(k) == b["props"].get(k) for k in projects.CAPTION_PROPS))
 
     first = last = n
     while first and joined(clips[first - 1], clips[first]):
@@ -206,16 +212,52 @@ def run(clips, n):
     return clips[first]["in_ms"], clips[last]["out_ms"]
 
 
-def lines(words, in_ms, out_ms, style="Clean"):
-    """Caption lines for one stretch of a file, counted from its start:
-    [{"text", "start_ms", "end_ms", "words": [{"text", "start_ms"}]}]."""
-    part = (round(in_ms * clip.FPS / 1000), round(out_ms * clip.FPS / 1000))
-    made = _divided(clip.captions([[w, at / 1000] for w, at in words], [part], "clean"), MOST[style],
-                    (part[1] - part[0]) / clip.FPS)
-    return [{"text": " ".join(line["words"]), "start_ms": round(line["times"][0] * 1000),
-             "end_ms": round(line["end"] * 1000),
-             "words": [{"text": w, "start_ms": round(at * 1000)} for w, at in zip(line["words"], line["times"])]}
-            for line in made]
+def lines(words, in_ms, out_ms, style="Clean", pieces=()):
+    """Caption lines for one stretch of a file, counted from its start: [{"text", "start_ms", "end_ms", "from_ms", "to_ms",
+    "piece", "props", "words": [{"text", "start_ms", "at_ms"}]}]. from_ms, to_ms and at_ms are times in the file.
+
+    pieces are the captions set apart (projects._piece) of this file: each is one line, and has a look of its own in
+    "props". One with "captions" "Off" is there too, so that the editor can show it again."""
+    begins, ends = round(in_ms * clip.FPS / 1000), round(out_ms * clip.FPS / 1000)
+    phrases, before = [], None
+    for word, at in words:
+        if not word or not begins <= round((at / 1000 + 0.05) * clip.FPS) < ends:
+            continue
+        piece = next((p for p in pieces if p["from_ms"] <= at < p["to_ms"]), None)
+        said = (word, round(max(0, at * clip.FPS / 1000 - begins) / clip.FPS, 3), at)
+        if (not phrases or piece is not before
+                or piece is None and (phrases[-1][1][-1][0][-1:] in ".!?" or said[1] - phrases[-1][1][-1][1] > 1.2)):
+            phrases.append((piece, []))
+        phrases[-1][1].append(said)
+        before = piece
+    made = []
+    for piece, said in phrases:
+        edges = [0, len(said)] if piece else _breaks(said, MOST[style])
+        made += [(piece, said[a:b]) for a, b in zip(edges, edges[1:])]
+    for i in range(len(made) - 2, -1, -1):  # words said too quickly to read alone are shown with the next ones
+        if made[i][0] is made[i + 1][0] is None and made[i + 1][1][0][1] - made[i][1][0][1] < QUICK:
+            made[i:i + 2] = [(None, made[i][1] + made[i + 1][1])]
+    out, seconds = [], (ends - begins) / clip.FPS
+    for n, (piece, said) in enumerate(made):
+        after = made[n + 1][1][0][1] if n + 1 < len(made) else seconds
+        end = said[-1][1] + 1.2
+        shown = [[w, t, at] for w, t, at in said]
+        if n == 0 and shown[0][1] < QUICK:  # at a cut the next words take over at once, so that captions do not blink
+            shown[0][1] = 0
+        if piece and piece.get("text"):
+            shown = _worded(piece["text"].split(), shown)
+        out.append({"text": " ".join(w for w, _, _ in shown), "start_ms": round(shown[0][1] * 1000),
+                    "end_ms": round((after if after - end < QUICK else end) * 1000),
+                    "from_ms": piece["from_ms"] if piece else said[0][2], "to_ms": piece["to_ms"] if piece else said[-1][2] + 1,
+                    "piece": piece and piece["id"], "props": dict(piece["props"]) if piece else {},
+                    "words": [{"text": w, "start_ms": round(t * 1000), "at_ms": at} for w, t, at in shown]})
+    return out
+
+
+def _worded(text, said):
+    """The author's own wording with the times of the words it stands for, spread evenly when there are more or fewer."""
+    spread = [said[round(k * (len(said) - 1) / max(1, len(text) - 1))] for k in range(len(text))]
+    return [[word, t, at] for word, (_, t, at) in zip(text, spread)]
 
 
 def _breaks(said, most):
@@ -228,29 +270,3 @@ def _breaks(said, most):
         ends = 0 if n == len(said) or word[-1:] in ",;:" else 6 if clip._plain(word) in HANGING else 3
         best.append(min((best[a][0] + (n - a - even) ** 2 / 2 + ends, [*best[a][1], n]) for a in range(max(0, n - most), n)))
     return best[-1][1]
-
-
-def _divided(made, most, seconds):
-    """clip.captions' lines divided again: its phrases are joined, then broken by _breaks."""
-    phrases = []
-    for line in made:
-        said = list(zip(line["words"], line["times"]))
-        if phrases and phrases[-1][-1][0][-1:] not in ".!?" and said[0][1] - phrases[-1][-1][1] <= 1.2:
-            phrases[-1] += said
-        else:
-            phrases.append(said)
-    out = []
-    for phrase in phrases:
-        edges = _breaks(phrase, most)
-        out += [{"words": [w for w, _ in phrase[a:b]], "times": [at for _, at in phrase[a:b]]}
-                for a, b in zip(edges, edges[1:])]
-    for i in range(len(out) - 2, -1, -1):  # words said too quickly to read alone are shown with the next ones
-        if out[i + 1]["times"][0] - out[i]["times"][0] < QUICK:
-            after = out.pop(i + 1)
-            out[i] = {key: out[i][key] + after[key] for key in ("words", "times")}
-    if out and out[0]["times"][0] < QUICK:  # at a cut the next words take over at once, so that captions do not blink
-        out[0]["times"][0] = 0
-    for line, after in zip(out, [*out[1:], None]):
-        end, then = line["times"][-1] + 1.2, after["times"][0] if after else seconds
-        line["end"] = round(then if then - end < QUICK else end, 3)
-    return out

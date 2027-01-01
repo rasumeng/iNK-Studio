@@ -28,23 +28,28 @@ MAX_CLIPS = 500
 SHORTEST = 50  # ms a clip must last
 LONGEST_STILL = 3_600_000  # ms a picture or title card may last
 MAX_LAYERS = 100
+MAX_PIECES = 1000  # captions the author or the AI editor set apart from the rest
+MAX_CAPTION = 200  # characters
 SHORTEST_LAYER = 500  # ms
 LONGEST_LAYER_STILL = 60_000  # ms a picture may lie over the sequence
 PLACES = {"Full": (0, 0, 1, 1), "Top": (0, 0, 1, 0.5), "Corner": (0.56, 0.08, 0.38, 0.24)}  # x, y, w, h of the canvas
 SPLIT = 0.25  # of the canvas height: how far the picture moves down under a "Top" layer, so the speaker stays in view
-TRACKS = ("sequence", "layers", "music")  # in this order, each at most once
+TRACKS = ("sequence", "layers", "captions", "music")  # in this order, each at most once
 SONG_VOLUME, SONG_FADE_MS = 20, 1500
 MAX_IMPORT = 2_000_000_000
 STRIP = 40  # frames in the timeline's strip of a video
 NUMBERS = {  # prop: (default, lowest, highest)
     "volume": (100, 0, 100), "brightness": (100, 0, 200), "contrast": (100, 0, 200), "saturation": (100, 0, 200),
     "scale": (100, 100, 220), "size": (8, 2, 18), "y": (50, 10, 90), "fade_ms": (600, 100, 3000),
+    "caption_x": (50, 15, 85), "caption_y": (70, 5, 95), "caption_size": (100, 50, 200),  # the middle of a "Free" caption, and its size
 }
 CHOICES = {"fit": ("contain", "cover", "follow"), "motion": ("None", "Fade", "Rise"),  # follow keeps the speaker in view
            "captions": ("Off", "On"),  # "On" shows the words heard in the recording
-           "caption_style": ("Clean", "Punchy", "Highlight"), "caption_place": ("Low", "High")}  # the first is the default
-COLORS = {"color": "#ffffff", "background": "#202844"}
+           "caption_style": ("Clean", "Punchy", "Highlight"), "caption_place": ("Low", "High", "Free"),
+           "join": ("Cut", "Soft")}  # Soft: the picture before blends into this clip. The first is the default
+COLORS = {"color": "#ffffff", "background": "#202844", "caption_color": "#ffffff", "caption_mark": "#ffd84d"}
 DEFAULT_PROPS = {**{k: v[0] for k, v in NUMBERS.items()}, **{k: v[0] for k, v in CHOICES.items()}, **COLORS, "text": ""}
+CAPTION_PROPS = [k for k in DEFAULT_PROPS if k.startswith("caption")]  # what one caption may have of its own
 ID = re.compile(r"[tc]_[A-Za-z0-9_-]{8,40}")
 PROJECT_ID = re.compile(r"p_[0-9a-f]{16}")
 TYPES = {  # ffprobe's name for the container: (file ending, type with a picture, type with sound only)
@@ -75,7 +80,7 @@ class Unsupported(ValueError):
 def capabilities():
     return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": list(TRACKS), "max_tracks": len(TRACKS),
             "split": SPLIT, "music": {"volume": {"default": SONG_VOLUME, "min": 0, "max": 100}, "fade_ms": SONG_FADE_MS},
-            "max_layers": MAX_LAYERS, "places": {k: list(v) for k, v in PLACES.items()},
+            "max_layers": MAX_LAYERS, "captions": {"max": MAX_PIECES, "max_text": MAX_CAPTION, "props": CAPTION_PROPS}, "places": {k: list(v) for k, v in PLACES.items()},
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
@@ -237,6 +242,24 @@ def _song(given, assets, used):
     return {"id": _id(given.get("id"), "c", used), "asset_id": asset_id, "in_ms": start, "volume": volume}
 
 
+def _piece(given, assets, used):
+    """A caption set apart: the words said from from_ms to to_ms of a recording, with a look or wording of its own."""
+    _keys(given, ("id", "asset_id", "from_ms", "to_ms", "text", "props"), "a caption")
+    asset_id, start, end = given.get("asset_id"), given.get("from_ms"), given.get("to_ms")
+    asset = assets.get(asset_id) if isinstance(asset_id, str) else None
+    if not asset or asset["kind"] == "image" or asset["source"]["type"] == "graphic":
+        raise ValueError("a caption belongs to a video or sound of this project")
+    if type(start) is not int or type(end) is not int or not 0 <= start < end <= asset["duration_ms"] + 1:
+        raise ValueError("a caption's from_ms and to_ms are whole milliseconds of the recording, in order")
+    props = _keys(given.get("props", {}), CAPTION_PROPS, "a caption's props")
+    _props(props)
+    text = given.get("text")
+    if text is not None:
+        text = " ".join(_text(text, "a caption", MAX_CAPTION).split())
+    return {"id": _id(given.get("id"), "c", used), "asset_id": asset_id, "from_ms": start, "to_ms": end, "props": dict(props),
+            **({"text": text} if text else {})}
+
+
 def track(doc, kind):
     """The clips of the track of this kind, or none."""
     return next((t["clips"] for t in doc["tracks"] if t["kind"] == kind), [])
@@ -266,20 +289,20 @@ def _document(given, assets):
         raise ValueError(f"ratio must be one of: {', '.join(RATIOS)}")
     tracks = given.get("tracks")
     if not isinstance(tracks, list) or not 1 <= len(tracks) <= len(TRACKS):
-        raise ValueError("a project has a sequence track, and may have layers and music tracks after it")
+        raise ValueError("a project has a sequence track, and may have layers, captions and music tracks after it")
     first, used = _keys(tracks[0], ("id", "kind", "clips"), "a track"), set()
     clips = first.get("clips")
     if first.get("kind") != "sequence" or not isinstance(clips, list) or len(clips) > MAX_CLIPS:
         raise ValueError(f"the track is a 'sequence' of up to {MAX_CLIPS} clips")
     out = [{"id": _id(first.get("id"), "t", used), "kind": "sequence",
             "clips": [_clip(c, assets, used) for c in clips]}]
-    rules = {"layers": (_layer, MAX_LAYERS), "music": (_song, 1)}
+    rules = {"layers": (_layer, MAX_LAYERS), "captions": (_piece, MAX_PIECES), "music": (_song, 1)}
     at = 0
     for after in tracks[1:]:
         _keys(after, ("id", "kind", "clips"), "a track")
         kind, held = after.get("kind"), after.get("clips")
         if kind not in TRACKS[at + 1:]:
-            raise ValueError("after the sequence come layers and then music, each at most once")
+            raise ValueError("after the sequence come layers, captions and music, in that order, each at most once")
         at = TRACKS.index(kind)
         check, most = rules[kind]
         if not isinstance(held, list) or len(held) > most:
@@ -334,6 +357,10 @@ def extract(root, config, project_id, payload):
               if c["over"]["asset_id"] == asset["id"] and wanted["in_ms"] <= c["over"]["at_ms"] < wanted["out_ms"]]
     if layers:
         doc["tracks"].append({"id": _new_id("t"), "kind": "layers", "clips": layers})
+    pieces = [c for c in track(_latest(source), "captions")
+              if c["asset_id"] == asset["id"] and c["from_ms"] < wanted["out_ms"] and c["to_ms"] > wanted["in_ms"]]
+    if pieces:
+        doc["tracks"].append({"id": _new_id("t"), "kind": "captions", "clips": pieces})
     used = {asset["id"], *(c["asset_id"] for c in layers)}
     taken = [a for a in _assets(source) if a["id"] in used]
     # built under a name that is no project, then renamed: it is there whole or not at all

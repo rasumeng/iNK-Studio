@@ -68,7 +68,7 @@ def test_captions_hide_on_the_layers_frames_alone(client, root, tmp_path, base, 
     said = [{"text": "Made", "start_ms": 0, "end_ms": 2000}]
     monkeypatch.setattr(sequence.words, "listen", lambda *a, **k: said)
     monkeypatch.setattr(sequence.words, "corrected", lambda s, f: s)
-    monkeypatch.setattr(sequence.words, "lines", lambda *a: [{"words": said, "start_ms": 0, "end_ms": 2000}])
+    monkeypatch.setattr(sequence.words, "lines", lambda *a: [{"words": said, "start_ms": 0, "end_ms": 2000, "props": {}}])
     clips = [_clip(under, 0, 2000, captions="On", caption_style="Punchy")]
     # half a second in, for two seconds
     saved = _save(client, project, tracks=_tracks(

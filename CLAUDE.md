@@ -93,6 +93,10 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/sequence.py`, `ink/templates/sequence.html`: preview and export of a saved project. An export leaves sound files
   silent unless the author says each is their own reading. Never approved, sent or put in the vault. Not hashed:
   raise `DRAWN` to draw renders again
+- `ink/cuts.py`: moves a cut the studio made in a talk to where the picture and the sound jump the least, never over a word.
+  `proposals.settled` uses it for every new pause, um or AI cut
+- The `captions` track of a project holds single captions set apart (look, place, the author's wording); the rest stay automatic.
+  The AI editor may change how captions look, where they sit and which words share one, never their wording
 - `ink/motion.py`, `ink/templates/motion.html`: the animated edit of a project, the same idea as `ink/editor.py` for the timeline.
   Each graphic becomes a silent video asset (`source.type` `graphic`, its code in `<project>/graphics/`) and a layer. The code is a model's: it runs
   only in paint.py's closed browser, never on the page. Words in graphics that nobody said are listed. Words it thinks were misheard are only

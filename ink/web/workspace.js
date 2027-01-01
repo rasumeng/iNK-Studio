@@ -108,6 +108,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function readProject(doc) {
     const track = doc.tracks.find(t => t.kind === "sequence");
     Object.assign(state, { revision: doc.revision, track_id: track.id, name: doc.name, ratio: doc.ratio,
+      pieces:doc.tracks.find(t => t.kind === "captions") ?? null, cue:null,
       music:doc.tracks.find(t => t.kind === "music") ?? null, musicSelected:false,
       layers:doc.tracks.find(t => t.kind === "layers") ?? null, layerId:null, assets: doc.assets, clips: track.clips, selected: 0, time: 0, dirty: false, undo: [], redo: [] });
   }
@@ -175,7 +176,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const captions = new Map();
   const frames = new Map();
   const frameNote = el("small", { role:"status" });
-  let shownLine, spoken;
+  let shownLine, spoken, refreshSplit;
   const frame = 1 / 30;
   const step = direction => seek(state.time + direction * frame);
   const previous = button("‹", () => step(-1));
@@ -381,6 +382,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function content() {
     const tracks = [{ id: state.track_id, kind: "sequence", clips: state.clips }];
     if (state.layers) tracks.push(state.layers);
+    if (state.pieces) tracks.push(state.pieces);
     if (state.music) tracks.push(state.music);
     return { name: state.name, ratio: state.ratio, tracks };
   }
@@ -514,7 +516,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   };
   function snapshot() {
     const { name, clips, selected, time, ratio } = state;
-    return { name, music:structuredClone(state.music), musicSelected:state.musicSelected, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
+    return { name, pieces:structuredClone(state.pieces), cue:structuredClone(state.cue), music:structuredClone(state.music), musicSelected:state.musicSelected, layers:structuredClone(state.layers), layerId:state.layerId, clips:structuredClone(clips), selected, time, ratio };
   }
   function remember() {
     pause(); state.undo.push(snapshot());
@@ -593,6 +595,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     return Math.min(total(), (asset(song()).duration_ms - song().in_ms) / 1000);
   }
   function selectMusic() {
+    state.cue = null;
     state.layerId = null;
     state.musicSelected = true;
     pane = "Clip";
@@ -609,6 +612,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     tracks.focus();
   }
   function selectLayer(l) {
+    state.cue = null;
     state.musicSelected = false;
     state.layerId = l.id;
     pane = "Clip";
@@ -728,6 +732,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const changed = state.selected !== index;
     state.selected = index;
     paint();
+    if (state.cue && !previewOnly) showInspector();
     if (changed && !previewOnly) { showInspector(); showTracks(); }
     if (resume && !play.disabled && state.time < total()) toggle();
   }
@@ -758,6 +763,19 @@ function workspaceScreen(project, limits, previewOnly = false) {
     lastTick = now;
     if ((timed ? media.currentTime >= clip.out_ms / 1000 : time >= start + length(clip)) || (timed && media.ended)) {
       const next = state.clips[state.selected + 1];
+      if (limits.captions && timed && loaded.kind === "video" && softEligible(clip,next) && next.props.join === "Soft" && media.readyState >= 2) {
+        const still = el("canvas", { width:media.videoWidth, height:media.videoHeight });
+        still.getContext("2d").drawImage(media,0,0);
+        still.className = media.className;
+        still.style.cssText = media.style.cssText;
+        still.style.translate = getComputedStyle(media).translate;
+        requestAnimationFrame(() => {
+          if (!playing || !canvas.isConnected) return;
+          canvas.insertBefore(still,overlay);
+          const fade = still.animate([{opacity:1},{opacity:0}],130);
+          fade.onfinish = () => still.remove();
+        });
+      }
       if (timed && !media.ended && next?.asset_id === clip.asset_id && next.in_ms === clip.out_ms) {
         // Adjacent halves of one shot share the decoder and the playback clock.
         state.selected++;
@@ -955,6 +973,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     return limits.split && schedule.some(({start,l}) => l.place === "Top" && start <= time && time < start + length(l));
   }
   function updateClock() {
+    refreshSplit?.();
     if (limits.music) syncMusic();
     if (limits.split) {
       const shift = topAt(state.time) ? limits.split * 100 + "cqh" : "0px";
@@ -978,20 +997,22 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     const run = captionRun(c), said = c.in_ms + ms - run.in_ms;
     const line = c.props.captions === "On" && captions.get(captionKey(c))?.find(l => l.start_ms <= said && said < l.end_ms);
-    const seam = !!(line && topAt(state.time));
+    const look = line?.props ? { ...c.props, ...line.props } : c.props;
+    const seam = !!(line && look.caption_place !== "Free" && topAt(state.time));
+    if (limits.captions && line) styleLine(look, line);
     if (caption.classList.contains("ws-seam") !== seam) caption.classList.toggle("ws-seam", seam);
     const suppressed = limits.graphics && schedule.some(({start,l}) =>
       l.captions === false && state.time >= start && state.time < start + length(l));
-    caption.hidden = !line || !!suppressed;
+    caption.hidden = !line || look.captions === "Off" || !!suppressed;
     if (line !== shownLine) {
       shownLine = line;
       spoken = null;
 
-      if (line && c.props.caption_style === "Highlight") {
+      if (line && look.caption_style === "Highlight") {
         caption.replaceChildren(...line.words.flatMap(w => [el("span", { text:w.text }), " "]));
       } else caption.textContent = line?.text || "";
     }
-    if (line && c.props.caption_style === "Highlight") {
+    if (line && look.caption_style === "Highlight") {
       const index = line.words.findLastIndex(w => w.start_ms <= said);
       const word = caption.children[index];
       if (spoken !== word) {
@@ -1097,6 +1118,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     state.time = offset(state.selected); renderCut();
   }
   // The unbroken stretch of the recording around a clip, as words.run: a split alone does not end a caption.
+  function softEligible(a,b) {
+    return a && b && a.asset_id === b.asset_id && a.out_ms < b.in_ms;
+  }
   function captionRun(c) {
     const joined = (a, b) => a && b && a.asset_id === b.asset_id && a.out_ms === b.in_ms &&
       captionKeys().every(key => a.props[key] === b.props[key]);
@@ -1106,9 +1130,237 @@ function workspaceScreen(project, limits, previewOnly = false) {
     while (joined(state.clips[last], state.clips[last + 1])) last++;
     return { in_ms:state.clips[first].in_ms, out_ms:state.clips[last].out_ms };
   }
+  function pieces(c) {
+    return state.pieces?.clips.filter(p => p.asset_id === c.asset_id) || [];
+  }
   function captionKey(c) {
     const run = captionRun(c);
-    return [c.asset_id,run.in_ms,run.out_ms,c.props.caption_style || "Clean"].join(":");
+    const edits = limits.captions && pieces(c).filter(p => p.from_ms < run.out_ms && p.to_ms > run.in_ms);
+    return JSON.stringify([c.asset_id,run.in_ms,run.out_ms,c.props.caption_style || "Clean",edits]);
+  }
+  const lookKeys = () => captionKeys().filter(k => k.startsWith("caption_"));
+  function styleLine(p, line = shownLine) {
+    caption.dataset.style = p.caption_style;
+    caption.dataset.place = p.caption_place;
+    const wide = Math.min(84, 2*Math.min(p.caption_x,100-p.caption_x)-4);
+    const css = "color:" + p.caption_color + ";--mark:" + p.caption_mark + ";--size:" + p.caption_size/100 +
+      (p.caption_place === "Free" ? ";left:" + (p.caption_x-wide/2) + "%;right:auto;width:" + wide + "%;top:" + p.caption_y + "%;bottom:auto;transform:translateY(-50%)" : "");
+    if (caption.dataset.look !== css) caption.style.cssText = caption.dataset.look = css;
+    caption.classList.toggle("editable", !playing && !previewOnly);
+    caption.classList.toggle("picked", !!state.cue && state.cue.from_ms === line?.from_ms);
+  }
+  function linesOnTrack() {
+    const result = [];
+    let time = 0;
+    for (const c of state.clips) {
+      const run = captionRun(c);
+      if (c.in_ms === run.in_ms && c.props.captions === "On") {
+        for (const line of captions.get(captionKey(c)) || [])
+          result.push({ ...line, asset_id:c.asset_id, clipId:c.id, at:time + line.start_ms/1000 });
+      }
+      time += length(c);
+    }
+    return result;
+  }
+  function chooseLine(line, jump = true) {
+    pause();
+    state.layerId = null;
+    state.musicSelected = false;
+    state.cue = line;
+    pane = "Clip";
+    if (jump) seek(line.at);
+    switchTab("tools");
+    showInspector();
+    showTracks();
+  }
+  if (limits.captions && !previewOnly) {
+    caption.tabIndex = 0;
+    caption.setAttribute("aria-label","Move caption");
+    const clamp = (key,value) => Math.round(Math.max(limits.props[key].min, Math.min(limits.props[key].max,value)));
+    function currentLine() {
+      return linesOnTrack().find(l => l.at <= state.time && state.time < l.at + (l.end_ms-l.start_ms)/1000);
+    }
+    caption.onpointerdown = e => {
+      const line = currentLine();
+      if (!line || playing || e.button || !e.isPrimary) return;
+      const box = canvas.getBoundingClientRect(), rect = caption.getBoundingClientRect();
+      const resize = state.cue && e.clientX >= rect.right-22 && e.clientY >= rect.bottom-22;
+      const base = { ...selected().props, ...line.props };
+      const x = (rect.left+rect.width/2-box.left)*100/box.width;
+      const y = (rect.top+rect.height/2-box.top)*100/box.height;
+      caption.setPointerCapture(e.pointerId);
+      caption.focus({preventScroll:true});
+      let patch;
+      caption.onpointermove = move => {
+        const dx = move.clientX-e.clientX, dy = move.clientY-e.clientY;
+        if (!patch && Math.hypot(dx,dy)<3) return;
+        const across = x + dx*100/box.width;
+        const snap = !resize && Math.abs(across-50)<2;
+        canvas.classList.toggle("ws-guide", snap);
+        patch = resize ? { caption_size:clamp("caption_size",base.caption_size*(1+2*dx/rect.width)) } :
+          { caption_place:"Free", caption_x:clamp("caption_x",snap ? 50 : across), caption_y:clamp("caption_y",y+dy*100/box.height) };
+        caption.classList.remove("ws-seam");
+        styleLine({ ...base, ...patch });
+      };
+      caption.onlostpointercapture = () => {
+        caption.onpointermove = caption.onlostpointercapture = null;
+        canvas.classList.remove("ws-guide");
+        chooseLine(line,false);
+        if (patch) editLine(line,patch);
+        caption.focus({preventScroll:true});
+      };
+    };
+    caption.ondblclick = () => inspector.querySelector("textarea")?.focus();
+    caption.onkeydown = e => {
+      if (playing || !state.cue || !e.key.startsWith("Arrow")) return;
+      e.preventDefault(); e.stopPropagation();
+      const rect = caption.getBoundingClientRect(), box = canvas.getBoundingClientRect();
+      const step = e.shiftKey ? 5 : 1;
+      const p = { ...selected().props,...state.cue.props };
+      const x = p.caption_place === "Free" ? p.caption_x : 50;
+      const y = p.caption_place === "Free" ? p.caption_y : (rect.top+rect.height/2-box.top)*100/box.height;
+      editLine(state.cue,{ caption_place:"Free",
+        caption_x:clamp("caption_x",x + (e.key === "ArrowRight" ? step : e.key === "ArrowLeft" ? -step : 0)),
+        caption_y:clamp("caption_y",y + (e.key === "ArrowDown" ? step : e.key === "ArrowUp" ? -step : 0)) });
+    };
+  }
+  function drawLane() {
+    const lane = tracks.querySelector(".ws-subs");
+    if (!lane) return;
+    lane.replaceChildren();
+    for (const line of linesOnTrack()) {
+      const block = button(line.text, () => chooseLine(line), "ws-line");
+      block.style.left = line.at/total()*100 + "%";
+      block.style.width = (line.end_ms-line.start_ms)/1000/total()*100 + "%";
+      block.title = line.text;
+      block.classList.toggle("custom", !!line.piece);
+      block.classList.toggle("muted", line.props.captions === "Off");
+      block.setAttribute("aria-pressed", String(line.clipId === state.cue?.clipId && line.from_ms === state.cue.from_ms));
+      block.onkeydown = e => {
+        if (e.key !== "Delete") return;
+        e.preventDefault(); e.stopPropagation();
+        chooseLine(line);
+        editLine(line,{ captions:"Off" });
+      };
+      lane.append(block);
+    }
+  }
+  function pieceFor(line) {
+    state.pieces ??= { id:"t_" + crypto.randomUUID().replaceAll("-",""), kind:"captions", clips:[] };
+    let p = pieces(line).find(p => p.id === line.piece);
+    if (!p) {
+      p = { id:newClipId(), asset_id:line.asset_id, from_ms:line.from_ms, to_ms:line.to_ms, props:{} };
+      line.piece = p.id;
+      state.pieces.clips.push(p);
+    }
+    return p;
+  }
+  function editLine(line, changes, wording) {
+    remember();
+    const p = pieceFor(line);
+    const base = state.clips.find(c => c.id === line.clipId).props;
+    for (const [key,value] of Object.entries(changes)) {
+      if (base[key] === value) delete p.props[key];
+      else p.props[key] = value;
+    }
+    if (wording !== undefined) {
+      if (wording) p.text = wording;
+      else delete p.text;
+    }
+    line.props = { ...p.props };
+    renderCut();
+  }
+  function lookControls(box, props, change) {
+    function add(label,key,type) {
+      const spec = limits.props[key];
+      const input = type === "select" ? el("select", {}, spec.choices.map(text => el("option",{text}))) :
+        el("input",{ type, min:spec.min, max:spec.max });
+      input.value = props[key] ?? spec.default;
+      input.onchange = () => change({ [key]:type === "range" ? +input.value : input.value });
+      box.append(el("label", {}, label,input));
+    }
+    add("Style","caption_style","select");
+    add("Size","caption_size","range");
+    add("Colour","caption_color","color");
+    if (props.caption_style === "Highlight") add("Highlight colour","caption_mark","color");
+    add("Position","caption_place","select");
+    if (props.caption_place === "Free") {
+      add("Across","caption_x","range");
+      add("Down","caption_y","range");
+    }
+  }
+  function inspectLine(line) {
+    const piece = pieces(line).find(p => p.id === line.piece);
+    const base = state.clips.find(c => c.id === line.clipId);
+    if (!base) { state.cue = null; return showInspector(); }
+    const props = { ...base.props, ...line.props };
+    const input = el("textarea",{ rows:3, maxlength:limits.captions.max_text, placeholder:line.text, "aria-label":"Caption wording" });
+    input.value = piece?.text || "";
+    input.onchange = () => editLine(line,{},input.value.trim());
+    inspector.append(el("label", {}, "Wording", input));
+    if (piece?.text) inspector.append(button("Back to what was said", () => editLine(line,{},"")));
+    lookControls(inspector,props,changes => editLine(line,changes));
+    const hide = el("input",{ type:"checkbox" });
+    hide.checked = props.captions === "Off";
+    hide.onchange = () => editLine(line,{ captions:hide.checked ? "Off" : "On" });
+    inspector.append(el("label", {}, hide,"Hide"));
+    function boundary() {
+      const at = Math.round((state.time-line.at)*1000) + line.start_ms;
+      if (at < line.start_ms || at >= line.end_ms) return -1;
+      return line.words.findIndex((word,i) => i > 0 && word.start_ms > at);
+    }
+    const splitLine = button("Split at playhead", () => {
+      remember();
+      const index = boundary();
+      const left = pieceFor(line);
+      const right = structuredClone(left);
+      right.id = newClipId();
+      left.to_ms = right.from_ms = line.words[index].at_ms;
+      if (left.text) {
+        const words = left.text.split(/\s+/);
+        left.text = words.slice(0,index).join(" ");
+        right.text = words.slice(index).join(" ");
+        if (!right.text) delete right.text;
+      }
+      state.pieces.clips.push(right);
+      state.cue = null;
+      renderCut();
+    });
+    refreshSplit = () => { splitLine.disabled = boundary() < 1; };
+    refreshSplit();
+    inspector.append(splitLine);
+    const lines = linesOnTrack();
+    const next = lines[lines.findIndex(l => l.clipId === line.clipId && l.from_ms === line.from_ms)+1];
+    if (next?.asset_id === line.asset_id && next.from_ms >= line.to_ms) inspector.append(button("Join with next", () => {
+      remember();
+      const first = pieceFor(line), second = pieces(next).find(p => p.id === next.piece);
+      first.to_ms = next.to_ms;
+      if (first.text && second?.text) first.text += " " + second.text;
+      else delete first.text;
+      state.pieces.clips = state.pieces.clips.filter(p => p !== second);
+      state.cue = null;
+      renderCut();
+    }));
+    inspector.append(button("Use this look for all captions", () => {
+      remember();
+      for (const c of spokenClips()) for (const k of lookKeys()) c.props[k] = props[k] ?? limits.props[k].default;
+      const all = state.pieces?.clips || [];
+      for (const p of all) for (const k of lookKeys()) delete p.props[k];
+      if (state.pieces) {
+        state.pieces.clips = all.filter(p => p.text || Object.keys(p.props).length ||
+          all.some(q => q.asset_id === p.asset_id && (q.from_ms === p.to_ms || q.to_ms === p.from_ms)));
+        if (!state.pieces.clips.length) state.pieces = null;
+      }
+      state.cue = null;
+      renderCut();
+    }), button("Reset", () => {
+      if (!piece) return;
+      remember();
+      state.pieces.clips = state.pieces.clips.filter(p => p !== piece);
+      if (!state.pieces.clips.length) state.pieces = null;
+      state.cue = null;
+      renderCut();
+    }));
   }
   function captionText(c, lines) {
     const from = c.in_ms - captionRun(c).in_ms, to = from + c.out_ms - c.in_ms;
@@ -1121,7 +1373,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     try {
       const file = basePath + "/assets/" + c.asset_id;
       const style = limits.props.caption_style ? "&style=" + encodeURIComponent(c.props.caption_style || "Clean") : "";
-      const data = await api(file + "/captions?in_ms=" + run.in_ms + "&out_ms=" + run.out_ms + style, { signal:life.signal });
+      const data = limits.captions ? await api(file + "/captions", { signal:life.signal, json:{
+        in_ms:run.in_ms, out_ms:run.out_ms, style:c.props.caption_style || "Clean", pieces:pieces(c)
+      } }) : await api(file + "/captions?in_ms=" + run.in_ms + "&out_ms=" + run.out_ms + style, { signal:life.signal });
       if (data.state === "none") data.state = (await api(file + "/words", { method:"POST", signal:life.signal })).state;
       if (data.state === "ready") captions.set(key, data.lines);
       else {
@@ -1132,6 +1386,15 @@ function workspaceScreen(project, limits, previewOnly = false) {
         }, 2500);
       }
       updateClock();
+      if (limits.captions) {
+        if (data.state !== "ready" || !state.clips.includes(c) || captionKey(c) !== key) return;
+        drawLane();
+        if (state.cue && state.cue.asset_id === c.asset_id) {
+          const updated = linesOnTrack().find(l => l.clipId === state.cue.clipId && l.from_ms === state.cue.from_ms);
+          if (updated) state.cue = updated;
+        }
+        return;
+      }
       for (const slot of tracks.querySelectorAll("[data-caption]")) {
         if (slot.dataset.caption !== key) continue;
         const clip = state.clips.find(one => one.id === slot.dataset.clip);
@@ -1243,18 +1506,20 @@ function workspaceScreen(project, limits, previewOnly = false) {
       const slot = el("span", { "data-caption":captionKey(c), "data-clip":c.id });
       slot.style.width = width;
       if (on) {
-        slot.textContent = captionText(c, captions.get(captionKey(c)) || []) || "Captions";
+        if (!limits.captions) slot.textContent = captionText(c, captions.get(captionKey(c)) || []) || "Captions";
         if (limits.words && item.status !== "missing") fetchLines(c);
       }
       subs.append(slot);
 
     }
-    if (limits.words && state.clips.some(c => c.props.captions === "On")) tracks.append(subs);
+    if (limits.words && state.clips.some(c => c.props.captions === "On")) { tracks.append(subs); if (limits.captions) drawLane(); }
     if (focused?.layer) [...overlays.children].find(b => b.dataset.layer === focused.layer)?.focus({ preventScroll:true });
     if (focusIndex !== undefined) lane.children[state.selected]?.focus({ preventScroll:true });
     updateClock();
   }
   tracks.onpointerdown = event => {
+    if (event.target.closest(".ws-line")) return;
+    if (state.cue && event.target.closest("[data-index]")) { state.cue = null; showInspector(); }
     if (event.target.closest(".ws-song") || event.button || !selected() || !event.isPrimary) return;
     const segment = event.target.closest("[data-index]");
     const index = segment ? +segment.dataset.index : -1;
@@ -1502,7 +1767,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
         if (p.animate) assets = (await api(basePath, { signal })).assets;
       } catch (error) { problem(error); return; }
       if (signal.aborted) return;
-      const player = workspaceScreen({ ...project, ...p.result, assets }, limits, true);
+      const proposed = [...p.result.tracks];
+      if (state.pieces && !proposed.some(t => t.kind === "captions")) proposed.push(state.pieces);
+      const player = workspaceScreen({ ...project, ...p.result, tracks:proposed, assets }, limits, true);
       signal.addEventListener("abort", player.dispose, { once: true });
       const modal = el("dialog", { class: "ws-output ws-look", "aria-label": "Proposed timeline" },
         row(el("h3", { text: "Proposal · read only" }), button("Close", () => modal.close())), player);
@@ -1743,10 +2010,18 @@ function workspaceScreen(project, limits, previewOnly = false) {
     words();
   }
   const captionOptions = el("div", { class:"ws-caption-options" });
-  const captionKeys = () => ["captions","caption_style","caption_place"].filter(key => limits.props[key]?.choices);
+  const captionKeys = () => limits.captions ? limits.captions.props : ["captions","caption_style","caption_place"].filter(key => limits.props[key]?.choices);
   const spokenClips = () => state.clips.filter(c => ["video","audio"].includes(asset(c).kind));
   const onlyThis = el("input", { type:"checkbox" });
   function showInspector() {
+    refreshSplit = null;
+    if (state.cue && !state.clips.some(c => c.id === state.cue.clipId)) state.cue = null;
+    if (state.cue && pane === "Clip") {
+      inspector.replaceChildren();
+      for (const b of paneBar.children) b.setAttribute("aria-pressed", String(b.textContent === pane));
+      inspectLine(state.cue);
+      return;
+    }
     behind = false;
     const c = selected(), item = c && asset(c);
     for (const b of paneBar.children) b.setAttribute("aria-pressed", String(pane === b.textContent));
@@ -1831,6 +2106,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (["video","image"].includes(item.kind)) inspector.append(el("h3",{ text:"Frame" }),
       field("Fit","fit",["Fit whole picture","Fill the frame"]),frameNote,range("Zoom","scale",100,220),
       group("Colour",range("Brightness","brightness",0,200),range("Contrast","contrast",0,200),range("Saturation","saturation",0,200)));
+    if (limits.captions && timed && softEligible(state.clips[state.selected-1], c)) {
+      const join = el("select", {}, el("option", { value:"Cut",text:"Hard" }), el("option", { value:"Soft",text:"Soft" }));
+      join.value = c.props.join || "Cut";
+      join.onchange = () => { remember(); c.props.join = join.value; renderCut(); };
+      inspector.append(el("label", {}, "Cut into this clip", join));
+    }
     if (timed && limits.props.captions) {
       inspector.append(field("Captions","captions",["Off","On"]));
       const keys = captionKeys().slice(1);
@@ -1838,7 +2119,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (spokenClips().length > 1) inspector.append(el("label", { class:"ws-only" }, onlyThis, "Only this clip"));
       captionOptions.replaceChildren();
       captionOptions.hidden = c.props.captions !== "On";
-      for (const key of keys) captionOptions.append(field(key === "caption_style" ? "Style" : "Place", key, limits.props[key].choices));
+      if (limits.captions) lookControls(captionOptions, c.props, changes => {
+        remember();
+        for (const clip of spokenClips()) Object.assign(clip.props, changes);
+        renderCut();
+      });
+      else for (const key of keys) captionOptions.append(field(key === "caption_style" ? "Style" : "Place", key, limits.props[key].choices));
       if (keys.length) inspector.append(captionOptions);
     }
     inspector.append(group("Title",field("Title","text"),range("Size","size",2,18),range("Position","y",10,90),
@@ -1889,6 +2175,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     }
     else if (key === " " && (!e.target.closest("button,a,summary") || e.target.closest(".ws-segment"))) toggle();
     else if (key === "s") split.click();
+    else if (state.cue && ["delete","backspace"].includes(key)) editLine(state.cue, { captions:"Off" });
     else if (key === "delete" || key === "backspace") { if (selected()) reorder(state.selected,null); }
     else if (key === "arrowleft" || key === "arrowright") seek(state.time + (key === "arrowleft" ? -1 : 1) * (e.shiftKey ? 1 : frame));
     else return;

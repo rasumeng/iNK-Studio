@@ -47,7 +47,7 @@ limits, the places a layer can take, and every clip property with its default an
 ### Layers: pictures and clips over the speaker
 
 The optional second track is `{"id": "t_…", "kind": "layers", "clips": [layer]}`, always after the sequence track.
-A project without it is unchanged; the schema is still 1. Capabilities: `"tracks": ["sequence", "layers", "music"]`,
+A project without it is unchanged; the schema is still 1. Capabilities: `"tracks": ["sequence", "layers", "captions", "music"]`,
 `max_tracks: 3`, `max_layers: 100`, `places`, `split`. Tracks are found by `kind`; their order is sequence, layers,
 music, each at most once. A save whose `tracks` leaves one out removes it.
 
@@ -91,6 +91,12 @@ animated edit does; pause cutting, proposals and restore keep them.
 
 ### Music: one song under the video
 
+The optional track `{"id": "t_…", "kind": "captions", "clips": [piece]}` sets single captions apart. A piece is
+`{"id": "c_…", "asset_id", "from_ms", "to_ms", "text"?, "props"}`: the words said from `from_ms` up to `to_ms` of the recording
+(times in the recording, so a piece stays with its words when clips move) become one caption. `props` holds what differs from
+the clip: any of `capabilities.captions.props`, where `captions: "Off"` hides it. `text` is the author's own wording; no
+model may write it. All other captions stay automatic. Capabilities: `"captions": {"max", "max_text", "props"}`.
+
 The optional track `{"id": "t_…", "kind": "music", "clips": [song]}` holds no song or one:
 
 ```json
@@ -122,7 +128,9 @@ As in `workspace.js`: `volume` 0–100, `brightness`, `contrast`, `saturation` 0
 (percent), `size` 2–18 (percent of canvas width, `cqw`), `y` 10–90 (title centre, percent of canvas height),
 `fade_ms` 100–3000 (the UI's `fade` seconds × 1000), `fit` `contain`/`cover`/`follow` (fill
 the frame and keep the speaker in view; video only, else as `cover`), `caption_style` `Clean`/`Punchy`/`Highlight`,
-`caption_place` `Low`/`High`, `motion` `None`/`Fade`/`Rise`,
+`caption_place` `Low`/`High`/`Free` (its middle at `caption_x`, `caption_y`, in percent), `caption_size` (percent), `caption_color`,
+`caption_mark` (the box in `Highlight`), `join` `Cut`/`Soft` (how the picture goes over at a jump inside one recording:
+`Soft` lets the old one fade for 4 frames; the sound always runs over for 50 ms), `motion` `None`/`Fade`/`Rise`,
 `captions` `Off`/`On` (subtitles from the words heard in the clip's file; drawn by Preview and Export),
 colours `#rrggbb`. `text` and `name` are stored exactly as sent. A textarea already turns `\r\n` into `\n`.
 
@@ -318,7 +326,7 @@ of video with speech. It is `working` for several minutes; the worker makes noth
 | `GET /assets/{aid}/words` | | `{state, error, words}` |
 | `POST /assets/{aid}/words` | | starts listening; the same object |
 | `PUT /assets/{aid}/words` | `{i, text}` | the same object. `text: null` undoes the correction |
-| `GET /assets/{aid}/captions?in_ms=0&out_ms=5000&style=Clean` | | `{state, lines: [{text, start_ms, end_ms, words: [{text, start_ms}]}]}`, counted from `in_ms` |
+| `POST /assets/{aid}/captions` | `{in_ms, out_ms, style, pieces}` (the pieces as the page has them) | `{state, lines: [{text, start_ms, end_ms, from_ms, to_ms, piece, props, words: [{text, start_ms, at_ms}]}]}`: `start_ms` and `end_ms` count from `in_ms`, `from_ms`, `to_ms` and `at_ms` are times in the recording |
 | `POST /tools/pauses` | `{base_revision}` | a proposal, `who: "studio"` |
 | `DELETE /renders/{renderId}` | | 204: cancels a queued or running render, or removes a finished one |
 

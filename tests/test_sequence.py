@@ -204,3 +204,27 @@ def test_a_quiet_video_is_made_as_loud_as_posts_are(client, tmp_path):
         level = float(said.rpartition("I:")[2].split()[0])
         assert -18 < level < -14 if name == "quiet" else level <= -70
         project = saved
+
+
+def _level_of(video, at, y):
+    """How many red picture points there are in the strip around this share of the height."""
+    raw = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", str(at), "-i", str(video), "-frames:v", "1", "-vf",
+                          f"crop=iw:ih*0.06:0:ih*{y - 0.03},format=rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    return sum(r > 200 and g < 60 and b < 60 for r, g, b in zip(raw[::3], raw[1::3], raw[2::3]))
+
+
+def test_a_soft_cut_blends_and_a_hard_one_does_not(client, tmp_path):
+    path = tmp_path / "two.mp4"
+    subprocess.run([find_ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:size=320x320:rate=30:d=2", "-f", "lavfi", "-i",
+                    "color=c=blue:size=320x320:rate=30:d=2", "-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-filter_complex",
+                    "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2:a", "-pix_fmt", "yuv420p", path], check=True)
+    project = _new(client, ratio="1:1")
+    video = _import(client, project, path).json()
+    for join in ("Cut", "Soft"):
+        project = _save(client, project, tracks=_clips(project, _clip(video, 0, 1000), _clip(video, 3000, 4000, join=join))).json()
+        view = _render(client, project, "preview")
+        assert view["state"] == "done", view["error"]
+        out = _video(client, view, tmp_path)
+        assert _frames(out) == 60 and _pixel(out, 0.9)[0] > 200
+        red = [_pixel(out, 1 + (k + 0.5) / 30)[0] for k in (0, 2, 5)]
+        assert red[2] < 20 and (red[0] > 150 > red[1] > 40 if join == "Soft" else red[0] < 20)

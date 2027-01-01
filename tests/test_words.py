@@ -47,9 +47,9 @@ def test_words_are_heard_corrected_and_captioned(client, files, monkeypatch):
     client.put(f"{at}/words", json={"i": 1, "text": ""})
     shown = client.put(f"{at}/words", json={"i": 0, "text": "gull"}).json()["words"]
     assert shown[0] == {"i": 0, "text": "gull", "heard": "pelican", "start_ms": 200}
-    lines = client.get(f"{at}/captions", params={"in_ms": 0, "out_ms": 2000}).json()["lines"]
+    lines = client.post(f"{at}/captions", json={"in_ms": 0, "out_ms": 2000}).json()["lines"]
     assert " ".join(line["text"] for line in lines) == "gull harbor"
-    assert client.get(f"{at}/captions", params={"in_ms": 5, "out_ms": 5}).status_code == 400
+    assert client.post(f"{at}/captions", json={"in_ms": 5, "out_ms": 5}).status_code == 400
     again = client.post(f"{url}/renders", json={"revision": 2, "kind": "preview"}).json()
     _wait(client)
     assert again["id"] != first["id"]  # the corrected words make another video
@@ -190,13 +190,13 @@ def test_punchy_and_highlight_have_shorter_lines_with_word_times():
              for style in ("Clean", "Punchy", "Highlight")}
     assert sizes == {"Clean": [6, 6, 2], "Punchy": [3, 3, 3, 3, 2], "Highlight": [4, 4, 4, 2]}
     second = words.lines(said, 1000, 3000, "Punchy")[1]
-    assert second["words"][0] == {"text": "word7", "start_ms": second["start_ms"]} and second["start_ms"] == 400
+    assert second["words"][0] == {"text": "word7", "start_ms": second["start_ms"], "at_ms": 1400} and second["start_ms"] == 400
 
 
 def test_the_caption_style_is_checked(client, files, monkeypatch):
     _, video, url = _setup(client, files, monkeypatch)
     at = f"{url}/assets/{video['id']}/captions"
-    assert client.get(at, params={"in_ms": 0, "out_ms": 2000, "style": "Loud"}).status_code == 400
+    assert client.post(at, json={"in_ms": 0, "out_ms": 2000, "style": "Loud"}).status_code == 400
 
 
 def test_a_caption_never_only_flashes():

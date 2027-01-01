@@ -43,7 +43,7 @@ def test_the_music_is_saved_checked_and_kept(client, root, files, tmp_path):
     project = _new(client)
     video, sound, image = (_import(client, project, files[k]).json() for k in ("video", "audio", "image"))
     about = client.get("/api/projects/capabilities").json()
-    assert about["tracks"] == ["sequence", "layers", "music"] and about["max_tracks"] == 3 and about["split"] == 0.25
+    assert about["tracks"] == ["sequence", "layers", "captions", "music"] and about["max_tracks"] == 4 and about["split"] == 0.25
     assert about["music"] == {"volume": {"default": 20, "min": 0, "max": 100}, "fade_ms": 1500}
 
     bare = _save(client, project, tracks=_tracks(project, [_clip(video, 0, 2000)], song=_song(sound))).json()
