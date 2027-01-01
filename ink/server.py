@@ -1530,8 +1530,11 @@ def create_app(config=None, run=None, token=None, pairing=None):
         return _proposal_view(project_id, _project(proposals.read, root, project_id, proposal_id))
 
     @app.post("/api/projects/{project_id}/proposals/{proposal_id}/apply")
-    def proposal_apply(project_id: str, proposal_id: str):
-        out = _project(proposals.decide, root, config, project_id, proposal_id, True, changed=True)
+    def proposal_apply(project_id: str, proposal_id: str, payload: dict = Body({})):
+        over = payload.get("base_revision")
+        if over is not None and type(over) is not int:
+            return JSONResponse({"detail": "base_revision is the saved revision to replace"}, 400)
+        out = _project(proposals.decide, root, config, project_id, proposal_id, True, over, changed=True)
         return out if isinstance(out, Response) else {"proposal": out[0], "project": out[1]}
 
     @app.post("/api/projects/{project_id}/proposals/{proposal_id}/reject")

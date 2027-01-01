@@ -264,7 +264,7 @@ differences:
 | `POST /api/projects/{id}/proposals` | `{base_revision, who, request, model?}` asks Claude or Codex | the proposal, `working` |
 | `POST /api/projects/{id}/proposals` | `{base_revision, ops, summary?}` | the proposal, `ready` |
 | `GET /api/projects/{id}/proposals` and `/{proposalId}` | | proposals, newest first, or one |
-| `POST …/{proposalId}/apply` | | `{proposal, project}`: a new revision |
+| `POST …/{proposalId}/apply` | nothing, or `{base_revision}`: the revision to put it in place of, when the timeline changed since it was made | `{proposal, project}`: a new revision |
 | `POST …/{proposalId}/reject` | | `{proposal, project: null}` |
 
 `who` is `claude` or `codex`; the installed ones and their models are in `GET /api/editors`.
@@ -302,7 +302,8 @@ second halves made by earlier splits. Each result is checked like a save.
 
 ### Animated edit
 
-`POST …/proposals` with `{base_revision, who, animate: true, request?, model?}`. The editor cuts pauses and passages,
+`POST …/proposals` with `{base_revision, who, animate: true, request?, model?, from?}`. `from` is the id of a `ready` proposal of
+the same revision: the editor changes that suggestion, which stays as it is, and leaves a new one (also without `animate`). The editor cuts pauses and passages,
 turns on captions when there are none, zooms, and draws graphics (see Layers) timed to the words. For up to 3 minutes
 of video with speech. It is `working` for several minutes; the worker makes nothing else meanwhile.
 

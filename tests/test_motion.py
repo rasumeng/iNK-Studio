@@ -136,3 +136,31 @@ def test_a_word_that_was_probably_misheard_is_asked_about(client, root, files, e
     assert client.get(at).json()["words"][1]["text"] == "carry"  # only the author changes it
     assert client.put(at, json={"i": 1, "text": "marry"}).status_code == 200
     assert client.get(f"{url}/proposals/{made['id']}").json()["misheard"] == []
+
+
+def test_a_suggestion_can_be_changed_before_it_is_applied(client, files, editor):
+    _, _, url = _setup(client, files)
+    first = _ask(client, url, 2)
+    editor[1][:] = [{"say": "Kept.", "caption_look": {"size": 150}, "shots": [{"keep": 1}]}]
+    second = _ask(client, url, 2, request="Bigger captions", **{"from": first["id"]})
+    assert second["state"] == "ready", second["error"]
+    length = [sum(c["out_ms"] - c["in_ms"] for c in p["result"]["tracks"][0]["clips"]) for p in (first, second)]
+    assert length == [1700, 1700] and {c["props"]["caption_size"] for c in second["result"]["tracks"][0]["clips"]} == {150}
+    assert "Bigger captions" in editor[0][-1][0] and client.get(url).json()["revision"] == 2
+
+    editor[1][:] = [{"summary": "Louder.", "ops": [{"op": "set_ratio", "ratio": "1:1"}]}]
+    quick = _ask(client, url, 2, animate=False, request="Square", **{"from": second["id"]})
+    assert quick["state"] == "ready", quick["error"]
+    drawn = quick["result"]["tracks"][1]["clips"][0]["asset_id"]
+    assert drawn in second["made"]
+    for p in (first, second):  # the graphics of a rejected one stay while another suggestion shows them
+        client.post(f"{url}/proposals/{p['id']}/reject")
+    assert client.get(f"{url}/assets/{drawn}/media").status_code == 200
+    assert client.get(f"{url}/assets/{first['made'][0]}/media").status_code == 404
+    gone = client.post(f"{url}/proposals", json={"base_revision": 2, "who": "claude", "animate": True, "request": "x", "from": first["id"]})
+    assert gone.status_code == 409
+    now = _save(client, client.get(url).json(), name="Renamed since").json()
+    use = f"{url}/proposals/{quick['id']}/apply"
+    assert [client.post(use, json=j).status_code for j in ({}, {"base_revision": 1}, {"base_revision": "3"})] == [409, 409, 400]
+    done = client.post(use, json={"base_revision": now["revision"]}).json()["project"]  # the author agreed to replace it
+    assert done["ratio"] == "1:1" and done["revision"] == now["revision"] + 1

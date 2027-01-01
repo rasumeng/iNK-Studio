@@ -1767,11 +1767,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (error.status === 409) refresh();
     }
     async function decide(p, action) {
-      if (saving || busy || (action === "apply" && (state.dirty || remoteRevision || p.base_revision !== state.revision))) return;
+      if (saving || busy || (action === "apply" && (state.dirty || remoteRevision))) return;
+      const over = action === "apply" && p.base_revision !== state.revision;
+      if (over && !confirm("This was made from v" + p.base_revision + ". Use it in place of the timeline you have now? That one stays as v" + state.revision + " in History.")) return;
       saving = true; checking++; root.inert = true; indicate();
       message.textContent = "";
       try {
-        const reply = await api(url + "/" + enc(p.id) + "/" + action, { method: "POST" });
+        const reply = await api(url + "/" + enc(p.id) + "/" + action, over ? { json:{ base_revision:state.revision } } : { method: "POST" });
         if (signal.aborted) return;
         if (action === "apply") load(reply.project);
         display(records.map(r => r.id === p.id ? reply.proposal : r));
@@ -1793,7 +1795,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       const player = workspaceScreen({ ...project, ...p.result, tracks:proposed, assets }, limits, true);
       signal.addEventListener("abort", player.dispose, { once: true });
       const modal = el("dialog", { class: "ws-output ws-look", "aria-label": "Proposed timeline" },
-        row(el("h3", { text: "Proposal · read only" }), button("Close", () => modal.close())), player);
+        row(el("h3", { text: "Proposal · read only" }), button("Close", () => modal.close())), player,
+        p.who !== "studio" ? refineBox(p, () => modal.close()) : []);
       modal.onclose = () => {
         signal.removeEventListener("abort", player.dispose);
         player.dispose(); modal.remove();
@@ -1832,6 +1835,29 @@ function workspaceScreen(project, limits, previewOnly = false) {
         list();
       } catch (error) { notice.textContent = error.message; }
     }
+    const drafts = new Map();  // what is typed under each suggestion: the cards are drawn again while an editor works
+    function refineBox(p, sent = () => {}) {
+      const input = el("textarea", { rows:2, maxlength:2000, placeholder:"A small change: bigger captions, another picture at 0:05…", "data-refine":p.id });
+      input.value = drafts.get(p.id) || "";
+      input.oninput = () => drafts.set(p.id, input.value);
+      return el("div", { class:"ws-refine" }, el("label", {}, "Change this suggestion", input),
+        button("Ask for this change", async () => {
+          const text = input.value.trim();
+          if (!text) return input.focus();
+          if (await refine(p, text, p.id)) { drafts.delete(p.id); sent(); list(); }
+        }));
+    }
+    async function refine(p, text, from) {
+      if (pending || !await flush() || !confirm("Send to " + (p.sent?.to || p.who) + "?\n\n" + (p.animate ? consent : disclosure) + "\n\nRequest: " + text)) return false;
+      pending = true; update(); message.textContent = "";
+      try {
+        const made = await api(url, { signal, json:{ base_revision:p.base_revision, who:p.who, model:p.model || undefined, animate:p.animate || undefined, request:text, from } });
+        display([made, ...records.filter(r => r.id !== made.id)]);
+        list();
+        return true;
+      } catch (error) { problem(error); return false; }
+      finally { pending = false; update(); }
+    }
     function cardFor(p) {
       const card = el("article", { class: "ws-ai" },
         el("strong", { text: (p.sent?.to || EDITORS[p.who] || "Studio") + " · " + p.state }),
@@ -1842,11 +1868,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
         card.append(button("Stop", () => decide(p,"reject")));
       }
       if (p.state === "failed" || p.state === "interrupted") {
-        card.append(hint(p.error || "The request was interrupted."), button("Retry", () => p.who === "studio" ? pauses() : retry(p)));
+        card.append(hint(p.error || "The request was interrupted."), button("Retry", () => p.from ? refine(p, p.request, p.from) : p.who === "studio" ? pauses() : retry(p)));
       }
       if (p.state === "ready") {
         const apply = button("Apply", () => decide(p, "apply"), "primary");
-        apply.dataset.revision = p.base_revision;
+        if (p.base_revision !== state.revision) apply.textContent = "Use this version";
+        apply.dataset.revision = state.revision;
         if (limits.graphics && p.animate) {
           const drawings = p.graphics || [];
           const list = el("ul", { class:"ws-ideas" });
@@ -1858,6 +1885,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
           card.append(button("Preview", () => look(p), "primary"), row(apply, button("Reject", () => decide(p,"reject"))));
         } else card.append(hint(p.summary), p.who === "studio" ? "" : differences(p.changes), button("Preview", () => look(p)),
           row(apply, button("Reject", () => decide(p, "reject"))));
+        if (p.who !== "studio") card.append(refineBox(p));
         if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => p.who === "studio" ? pauses() : retry(p)));
       }
       if (["ready","applied"].includes(p.state) && p.misheard?.length) {
@@ -1887,10 +1915,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
       shownRevision = state.revision;
       records = items;
       if (limits.graphics && pane === "Clip" && !inspector.contains(document.activeElement) && !signal.aborted) showInspector();
-      const focused = cards.contains(document.activeElement);
+      const active = document.activeElement, focused = cards.contains(active);
+      const typing = focused && active.dataset.refine, at = typing && active.selectionStart;
       cards.replaceChildren(...items.filter(p => p.state !== "rejected").map(cardFor));
       update();
-      if (focused) panel.focus();
+      const box = typing && [...cards.querySelectorAll("[data-refine]")].find(b => b.dataset.refine === typing);
+      if (box) { box.focus({ preventScroll:true }); box.setSelectionRange(at, at); }
+      else if (focused) panel.focus();
     }
     async function list() {
       const mine = ++serial;
