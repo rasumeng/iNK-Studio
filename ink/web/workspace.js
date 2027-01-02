@@ -177,8 +177,15 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const empty = el("div", { class: "ws-empty" }, el("strong", { text: "Drop files here" }), importButton());
   let debounce, dragging = false;
   let playing = false, raf, lastTick, loaded, pane = "Clip", busy = false;
-  const paneBar = row(...["Clip", (limits.words || limits.pauses || limits.moments) && "Words", (limits.proposals || limits.pauses) && "AI"].filter(Boolean)
-    .map(text => button(text, () => { pane = text; showInspector(); })));
+  const panes = ["Clip", (limits.words || limits.pauses || limits.moments) && "Words",
+    limits.props.captions && "Captions", (limits.proposals || limits.pauses) && "AI"].filter(Boolean);
+  function openPane(text) {
+    pane = text;
+    if (text === "Clip" || text === "Captions") state.cue = null;
+    showInspector();
+    tools.scrollTop = inspector.scrollTop = 0;
+  }
+  const paneBar = row(...panes.map(text => button(text, () => openPane(text))));
   const caption = el("div", { class:"ws-caption", hidden:true });
   const captions = new Map();
   const frames = new Map();
@@ -209,13 +216,44 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const zoomIn = button("+", () => magnify(zoom * 2));
   const fit = button("Fit", () => magnify(1));
   const hiddenLayers = el("div");
+  const trackLabels = el("div", { class:"ws-track-labels", "aria-hidden":true });
   const timeline = el("section", { class:"ws-timeline", "aria-label":"Timeline" },
-    row(split, removeClip, zoomOut, zoomIn, fit),
-    scroll, hiddenLayers);
-  const tabs = el("div", { class:"ws-tabs" }, button("Media", () => switchTab("library")), button("Tools", () => switchTab("tools")));
+    row(el("h2", { text:"Timeline" }), undo, redo, split, removeClip,
+      el("small", { text:"Space · Play    S · Split    Ctrl/⌘ Z · Undo" }), zoomOut, zoomIn, fit),
+    trackLabels, scroll, hiddenLayers);
+  const phone = matchMedia("(max-width:719px)");
+  const tabs = el("div", { class:"ws-tabs" }, ...[...panes, "Media"].map(text => {
+    const control = button(text, () => {
+      if (text !== "Media") openPane(text);
+      switchTab(text === "Media" ? "library" : "tools");
+    });
+    control.dataset.tool = text;
+    control.prepend(document.getElementById("tool-" + text).content.cloneNode(true));
+    return control;
+  }));
+  const sheetTitle = el("h2");
+  const sheetBar = row(sheetTitle, button("Done", () => {
+    const index = root.dataset.tab === "library" ? panes.length : panes.indexOf(pane);
+    switchTab("");
+    tabs.children[index]?.focus({ preventScroll:true });
+  }));
+  sheetBar.classList.add("ws-sheet");
+  function sheetName() {
+    let title = pane;
+    if (pane === "Clip") {
+      if (state.cue) title = "Caption";
+      else if (state.musicSelected) title = "Music";
+      else if (state.layerId) title = "Layer";
+    }
+    sheetTitle.textContent = root.dataset.tab === "library" ? "Media" : title;
+  }
   function switchTab(id) {
     root.dataset.tab = id;
-    [...tabs.children].forEach((b, i) => b.setAttribute("aria-pressed", String(["library","tools"][i] === id)));
+    sheetName();
+    if (phone.matches && id) {
+      (id === "tools" ? tools : library).scrollTop = 0;
+      sheetBar.lastChild.focus({ preventScroll:true });
+    }
   }
   let saving = false, checking = 0, remoteRevision = 0, timer;
 
@@ -384,7 +422,30 @@ function workspaceScreen(project, limits, previewOnly = false) {
   const more = button("…", () => menu.showModal());
   const back = link("← Projects","workspace");
   back.setAttribute("aria-label","Back to projects");
-  const projectBar = el("div", { class:"ws-project" }, back, name, status, undo, redo, ratio, more, exportButton);
+  const themeSwitch = button("◐", () => document.getElementById("theme").click());
+  themeSwitch.setAttribute("aria-label", "Switch light or dark mode");
+  const projectBar = el("div", { class:"ws-project" }, back, name, status, themeSwitch, ratio, more, exportButton);
+  const ratioRow = row(hint("Aspect ratio"));
+  menu.prepend(ratioRow);
+  const menuActions = menu.lastChild;
+  const historyButton = menuActions.firstChild;
+  function arrangeHeader() {
+    ratioRow.hidden = !phone.matches;
+    more.hidden = !phone.matches;
+    if (phone.matches) {
+      ratioRow.append(ratio, themeSwitch);
+      menuActions.prepend(historyButton, videos);
+    }
+    else {
+      if (menu.open) menu.close();
+      projectBar.insertBefore(historyButton, more);
+      projectBar.insertBefore(videos, more);
+      projectBar.insertBefore(themeSwitch, more);
+      projectBar.insertBefore(ratio, more);
+    }
+  }
+  arrangeHeader();
+  phone.addEventListener("change", arrangeHeader, { signal:life.signal });
   const retrySave = button("Retry save", () => flush());
   retrySave.hidden = true;
   const alerts = row(conflict, retrySave);
@@ -517,12 +578,26 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }));
     } catch (error) { container.textContent = error.message; }
   }
-  root.append(dialog, menu, projectBar, alerts, stage, timeline, tabs, library, tools);
-  switchTab("library");
+  root.append(dialog, menu, projectBar, alerts, stage, timeline, tabs, sheetBar, library, tools);
+  switchTab("");
 
-  root.ondragover = e => e.preventDefault();
+  // Internal drops use the same actions and eligibility checks as the media buttons.
+  let mediaDrag;
+  root.ondragover = e => {
+    e.preventDefault();
+    if (!mediaDrag) return;
+    const lane = e.target.closest(".ws-lane");
+    const action = lane?.classList.contains("ws-layers") ? mediaDrag.over : mediaDrag.add;
+    e.dataTransfer.dropEffect = lane && action && !action.disabled ? "copy" : "none";
+  };
   root.ondrop = e => {
     e.preventDefault();
+    if (mediaDrag) {
+      const lane = e.target.closest(".ws-lane");
+      if (lane) (lane.classList.contains("ws-layers") ? mediaDrag.over : mediaDrag.add)?.click();
+      mediaDrag = null;
+      return;
+    }
     importFiles([...e.dataTransfer.files]);
   };
   function snapshot() {
@@ -750,6 +825,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
     seek(layerStart(state.clips, layer) + .001);
   }
   const swapStock = layer => findStock({ words:asset(layer).source.words || "", kind:asset(layer).kind === "video" ? "clip" : "picture" }, layer);
+  // Reuse the timeline's decoded strips. Opening a project needn't fetch every source.
+  const thumbnails = new Map();
   function showBin() {
     const over = limits.places && anchor(state.time);
     const items = state.assets.filter(item => !graphic(item)).map(item => {
@@ -762,6 +839,12 @@ function workspaceScreen(project, limits, previewOnly = false) {
         else if (!add.disabled) appendClip(item);
       });
       choose.title = choose.textContent;
+      if (item.kind === "video" && item.status !== "missing") {
+        if (!thumbnails.has(item.id)) thumbnails.set(item.id, el("span", { class:"ws-thumb" }));
+        choose.prepend(thumbnails.get(item.id));
+      } else if (item.kind === "image" && item.status !== "missing") {
+        choose.prepend(el("img", { class:"ws-thumb", src:item.url, alt:"", loading:"lazy" }));
+      }
       if (limits.music && item.kind === "audio") {
         const music = button("Music", () => {
           remember();
@@ -780,15 +863,26 @@ function workspaceScreen(project, limits, previewOnly = false) {
       put.disabled = add.disabled || !over || item.kind === "video" && item.duration_ms < 500 || layers().length >= limits.max_layers;
       put.title = "Put over the video";
       put.setAttribute("aria-label", "Over: put " + item.name + " over the video");
+      choose.draggable = !add.disabled;
+      choose.ondragstart = e => {
+        mediaDrag = { add, over:put };
+        e.dataTransfer.effectAllowed = "copy";
+        e.dataTransfer.setData("application/x-ink-media", "media");
+      };
+      choose.ondragend = () => { mediaDrag = null; };
+      choose.title += " · Drag to Video to append or Layers to place at the playhead";
       return row(choose, add, put);
     });
     const recordings = jobs.map(job => button(job.title, () => ingest([{ name:job.title, reference:{ job:job.slug } }])));
     const videos = shelf.map(v => button(v.name, () => ingest([{ name:v.name, reference:{ video:v.id } }])));
     const reason = limits.places && !over && state.assets.some(a => !graphic(a) && ["image","video"].includes(a.kind))
       ? [hint("Add a recording first to put media over it.")] : [];
-    const stock = limits.stock ? [button("Find free pictures and clips", () => findStock())] : [];
-    bin.replaceChildren(hint("Imports copy files to the studio."), ...stock, ...reason, ...items, ...recordings,
-      el("h3", { text:"From your folders" }), ...videos, button("+ Title card", addCard));
+    const stock = limits.stock ? [button("Pixabay", () => findStock())] : [];
+    if (stock.length) stock[0].title = "Find free pictures and clips";
+    bin.replaceChildren(hint("Imports copy files to the studio."), el("h3", { text:"My files" }),
+      ...reason, el("div", { class:"ws-assets" }, ...items), ...recordings,
+      row(button("+ Title card", addCard), ...stock),
+      el("h3", { text:"From your folders" }), ...videos);
   }
   let shelf = [], jobs = [];
   if (!previewOnly && limits.references?.includes("job")) api("/api/jobs", { signal:life.signal }).then(items => {
@@ -835,6 +929,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     for (const node of players.values()) (node.decoder || node).pause?.();
     clearSpare();
     playing = false; cancelAnimationFrame(raf); media.pause(); play.textContent = "Play";
+    play.removeAttribute("data-playing");
     if (behind) showInspector();
   }
   function seek(value, resume = false) {
@@ -856,6 +951,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (!selected() || play.disabled) return;
     if (state.time >= total()) seek(0);
     playing = true; play.textContent = "Pause"; lastTick = performance.now();
+    play.setAttribute("data-playing", "");
     if (loaded?.kind === "video" || loaded?.kind === "audio") {
       startMedia();
       prepareCut();
@@ -1660,7 +1756,17 @@ function workspaceScreen(project, limits, previewOnly = false) {
         const at = Math.min(c.in_ms + (k + .5) * shows, c.out_ms, item.duration_ms - 1);
         const n = Math.floor(at / every), tile = el("span");
         tile.style.cssText = "left:" + k * wide + "px;width:" + wide + "px;background-size:" + frames * wide + "px 100%;background-position:-" + n % frames * wide + "px 0";
-        stripFor(item.id, every, Math.floor(n / frames)).then(url => { if (url) tile.style.backgroundImage = 'url("' + url + '")'; });
+        stripFor(item.id, every, Math.floor(n / frames)).then(url => {
+          if (!url) return;
+          tile.style.backgroundImage = 'url("' + url + '")';
+          const thumb = thumbnails.get(item.id);
+          if (thumb && !thumb.style.backgroundImage) {
+            thumb.style.backgroundImage = tile.style.backgroundImage;
+            thumb.style.backgroundSize = frames * 100 + "% 100%";
+            thumb.style.backgroundPositionX = (n % frames) / Math.max(1, frames - 1) * 100 + "%";
+            thumb.style.aspectRatio = (item.width / item.height || 1);
+          }
+        });
         tiles.push(tile);
       }
       film.replaceChildren(...tiles);
@@ -1679,6 +1785,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const subs = el("div", { class:"ws-subs" });
     const ticks = el("div", { class:"ws-ticks", "aria-hidden":true });
     tracks.replaceChildren(ticks, lane);
+    trackLabels.replaceChildren();
     hiddenLayers.replaceChildren();
     const overlays = el("div", { class:"ws-lane ws-layers" });
     for (const l of layers()) {
@@ -1700,7 +1807,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       if (l === activeLayer()) handles(block);
       overlays.append(block);
     }
-    if (layers().length) lane.before(overlays);
+    if (layers().length || (!phone.matches && limits.places)) tracks.append(overlays);
     if (song()) {
       const name = asset(song()).name;
       const bar = button(name, selectMusic, "ws-song");
@@ -1709,7 +1816,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       bar.setAttribute("aria-label", "Music: " + name);
       bar.setAttribute("aria-pressed", String(state.musicSelected));
       bar.style.width = (total() ? songLength() / total() * 100 : 100) + "%";
-      lane.after(bar);
+      tracks.append(bar);
       if (focused?.music) bar.focus({ preventScroll:true });
     }
     if (!selected()) return;
@@ -1723,9 +1830,24 @@ function workspaceScreen(project, limits, previewOnly = false) {
       ticks.append(tick);
     }
 
+    const soundLane = el("div", { class:"ws-sound" });
     for (const [index,c] of state.clips.entries()) {
       const item = asset(c);
       const width = length(c) / seconds * 100 + "%";
+      if (!phone.matches) {
+        const timed = ["video","audio"].includes(item.kind);
+        const level = timed ? button("Volume " + c.props.volume + "%", () => {
+          state.layerId = null;
+          state.musicSelected = false;
+          seek(offset(index));
+          openPane("Clip");
+          showTracks();
+          const controls = inspector.querySelectorAll("input[type=range]");
+          controls[controls.length - 1]?.focus();
+        }) : el("span", { text:"Still" });
+        level.style.width = width;
+        soundLane.append(level);
+      }
       const segment = button("", e => { if (!e.detail) { state.musicSelected = false; state.layerId = null; seek(offset(index)); showInspector(); showTracks(); } }, "ws-segment");
       segment.dataset.index = index;
       segment.style.width = width;
@@ -1750,13 +1872,23 @@ function workspaceScreen(project, limits, previewOnly = false) {
 
     }
     fillFilms();
-    if (limits.words && state.clips.some(c => c.props.captions === "On")) { tracks.append(subs); if (limits.captions) drawLane(); }
+    if (limits.words && (!phone.matches || state.clips.some(c => c.props.captions === "On"))) {
+      lane.after(subs);
+      if (limits.captions) drawLane();
+    }
+    if (!phone.matches) {
+      tracks.append(soundLane);
+      for (const [node, text] of [[lane,"Video"], [subs,"Captions"], [overlays,"Layers"],
+        [tracks.querySelector(".ws-song"),"Music"], [soundLane,"Sound"]]) {
+        if (node?.parentNode === tracks) trackLabels.append(el("span", { text, class:text === "Music" ? "music-label" : "" }));
+      }
+    }
     if (focused?.layer) [...overlays.children].find(b => b.dataset.layer === focused.layer)?.focus({ preventScroll:true });
     if (focusIndex !== undefined) lane.children[state.selected]?.focus({ preventScroll:true });
     updateClock();
   }
   tracks.onpointerdown = event => {
-    if (event.target.closest(".ws-line")) return;
+    if (event.target.closest(".ws-line,.ws-sound button")) return;
     if (state.cue && event.target.closest("[data-index]")) { state.cue = null; showInspector(); }
     if (event.target.closest(".ws-song") || event.button || !selected() || !event.isPrimary) return;
     const segment = event.target.closest("[data-index]");
@@ -2325,6 +2457,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
           const wordButton = button(word.text || "…", () => {
             const time = Math.min(c.out_ms - 1, Math.max(c.in_ms, word.start_ms));
             seek(offset(state.selected) + (time - c.in_ms) / 1000);
+            if (phone.matches) edit();
           });
           if (word.start_ms < c.in_ms || word.start_ms >= c.out_ms) wordButton.className = "outside";
           wordButton.title = "Double-click or press F2 to correct";
@@ -2334,7 +2467,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
             const editor = row(input, button("OK", () => save(input.value)), button("Reset", () => save(null)));
             input.onkeydown = e => {
               if (e.key === "Enter") save(input.value);
-              if (e.key === "Escape") editor.replaceWith(wordButton);
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                editor.replaceWith(wordButton);
+                wordButton.focus();
+              }
             };
             wordButton.replaceWith(editor);
             input.select();
@@ -2344,7 +2481,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
           wordButton.onkeydown = e => { if (e.key === "F2") edit(); };
           return wordButton;
         }));
-        box.prepend(hint("Double-click, hold or press F2 to correct a word."));
+        box.prepend(hint(phone.matches ? "Tap a word to correct it." : "Double-click, hold or press F2 to correct a word."));
       } catch (error) { box.prepend(hint(error.message)); }
     }
     words();
@@ -2357,6 +2494,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
   function showInspector() {
     refreshSplit = refreshStand = null;
     if (state.cue && !state.clips.some(c => c.id === state.cue.clipId)) state.cue = null;
+    sheetName();
     if (state.cue && pane === "Clip") {
       inspector.replaceChildren();
       for (const b of paneBar.children) b.setAttribute("aria-pressed", String(b.textContent === pane));
@@ -2477,6 +2615,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }));
       return;
     }
+    if (pane === "Captions") {
+      if (!timed) return inspector.append(hint("Select a video or sound file."));
+      showCaptions(c);
+      return;
+    }
     const range = (label,key,min,max,step=1) => field(label,key,{ type:"range", min, max, step });
     const group = (text,...kids) => el("details", {}, el("summary", { text }), ...kids);
     const number = (label,key,min,max) => field(label,key,{ type:"number", min, max, step:.001 });
@@ -2491,7 +2634,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
       join.onchange = () => { remember(); c.props.join = join.value; renderCut(); };
       inspector.append(el("label", {}, "Cut into this clip", join));
     }
-    if (timed && limits.props.captions) {
+    function showCaptions(c) {
       inspector.append(field("Captions","captions",["Off","On"]));
       const keys = captionKeys().slice(1);
       onlyThis.checked = false;
@@ -2535,6 +2678,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
   });
   // The document hears them, because a press on Play or an edit can leave the focus on the page itself.
   if (!previewOnly) document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && phone.matches && root.dataset.tab && !root.querySelector("dialog[open]")) {
+      sheetBar.lastChild.click();
+      return;
+    }
     if (e.target.closest("textarea,input,select,dialog,[contenteditable]") || e.altKey) return;
     const key = e.key.toLowerCase();
     const command = e.ctrlKey || e.metaKey;

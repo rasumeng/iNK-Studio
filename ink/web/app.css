@@ -4,15 +4,15 @@
 
 :root {
   --bg: #fcfaf7; --surface: #fff; --ink: #181716; --muted: #605d59; --line: #dfdbd6;
-  --radius: 16px; --chip: #eee9e5; --accent: #2038ed; --accent-bg: #e8ebff; --primary-bg: #181716; --primary-fg: #fcfaf7;
+  --radius: 16px; --chip: #f0ede8; --accent: #2038ed; --accent-bg: #e6eaff; --primary-bg: #181716; --primary-fg: #fcfaf7;
   --good: #3f7d4e; --border: #cfc7b8;
   --serif: "EB Garamond", Georgia, serif; --display: "Cormorant Garamond", Georgia, serif;
-  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --bg: #131315; --surface: #1c1c20; --ink: #ece8df; --muted: #a19c92; --line: #2c2c32;
-  --chip: #26262c; --accent: #a5b2ff; --accent-bg: #252948; --primary-bg: #ece8df; --primary-fg: #131315;
+  --bg: #131315; --surface: #1d1d20; --ink: #fcfaf7; --muted: #bdbab7; --line: #38383d;
+  --chip: #27272b; --accent: #a4b3ff; --accent-bg: #282e54; --primary-bg: #fcfaf7; --primary-fg: #131315;
   --good: #6fbf83; --border: #3a3a42; color-scheme: dark;
 }
 * { box-sizing: border-box; }

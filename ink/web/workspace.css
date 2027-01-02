@@ -330,3 +330,111 @@
 .ws-swatch[data-style=camcorder]::after {content:"a summer ago";padding-top:25%;color:#ffe868;background:#f1d8b333;text-shadow:0 1px 2px #111;font:5cqw monospace}
 .ws-swatch[data-style=notebook]::before {content:"";inset:11% 51% 11% 6%;background:var(--sky);border:2cqw solid white;transform:rotate(-5deg)}
 .ws-swatch[data-style=notebook]::after {content:"That day";left:48%;font:italic 9cqw Georgia}
+
+/* The editor owns the viewport. Proposal previews keep their own dialog layout. */
+#app:has(#view > .workspace) {
+  max-width:none; min-height:0; height:100dvh; overflow:hidden;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+#app:has(#view > .workspace) .top {display:none}
+#view:has(> .workspace) {height:100%;min-height:0}
+#view > .workspace {
+  height:100%;min-height:0;gap:0;grid-template-rows:auto auto minmax(0,1fr) auto;
+  grid-template-columns:clamp(215px,21vw,380px) minmax(0,1fr) clamp(290px,26vw,450px);
+  grid-template-areas:"project project project" "alerts alerts alerts" "library stage tools" "timeline timeline timeline";
+  --serif:Georgia,serif;
+}
+#view > .workspace > section {height:auto;min-height:0;border-radius:0;border:none;scrollbar-width:thin}
+#view > .workspace > .ws-library {border-right:1px solid var(--line)}
+#view > .workspace > .ws-tools {border-left:1px solid var(--line)}
+#view > .workspace > .ws-stage {
+  grid-template-rows:minmax(0,1fr) auto auto;overflow:hidden;background:var(--bg);padding:14px 14px 0;gap:5px;
+}
+.workspace .ws-note {max-height:12dvh;overflow:auto}
+.ws-canvas {border-radius:7px}
+#view > .workspace > .ws-timeline {padding:4px 18px 12px;border-top:1px solid var(--line);max-height:40dvh;overflow:auto}
+.ws-project,.ws-alerts {background:var(--surface);padding:9px 16px;border-bottom:1px solid var(--line)}
+.ws-alerts {flex-wrap:wrap;max-height:18dvh;overflow:auto}
+.ws-project input {letter-spacing:-.5px}
+.ws-project [role=status] {white-space:normal;max-width:22%;overflow-wrap:anywhere}
+.workspace :is(button,a,select,input:not([type=range],[type=checkbox]),textarea) {font-weight:600}
+.workspace :is(.ws-inspector,.ws-bin) :is(button:not(.primary,.ws-words button),select,input:not([type=range],[type=checkbox]),textarea) {
+  background:var(--chip);border-color:transparent
+}
+.workspace :is(.ws-project,.ws-stage,.ws-timeline) > .ws-row > button,
+.workspace .ws-project :is(a,button):not(.primary) {background:transparent;border-color:transparent}
+.workspace .ws-project button,.workspace :is(.ws-stage,.ws-timeline) > .ws-row button {min-width:44px}
+.workspace .ws-stage .ws-row .primary {background:var(--ink);color:var(--bg);border-radius:50%;width:48px;height:48px;font-size:0;border:none}
+.ws-stage > .ws-row .primary::before {content:"▶";font-size:18px}
+.ws-stage .primary[data-playing]::before {content:"Ⅱ"}
+.ws-tools > .ws-row,.ws-library > .ws-row {position:sticky;top:-14px;z-index:2;background:var(--surface);padding:10px 0;border-bottom:1px solid var(--line)}
+.ws-tools > .ws-row {gap:1px}
+.ws-tools > .ws-row button {font-size:13px;padding:4px}
+.ws-inspector {align-content:start}
+.ws-inspector h3:first-child {font:21px Georgia,serif;overflow-wrap:anywhere}
+.workspace .ws-tools .ws-words button:is(:hover,:focus-visible) {background:var(--accent-bg)}
+.workspace button:not(:disabled):hover:not(.primary,.ws-segment) {color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.workspace .ws-sheet {display:none}
+.ws-timeline > .ws-row button:nth-child(2) {margin:0}
+.ws-timeline > .ws-row small {margin-right:auto;white-space:pre;color:var(--muted)}
+.ws-timeline > .ws-row h2 {font-size:22px;margin:0 12px 0 0}
+.ws-timeline > .ws-row button:nth-child(-n+3) {font-size:20px}
+.ws-tracks {display:flex;flex-direction:column;gap:4px}
+.ws-tracks .ws-layers {margin:0}
+.workspace .ws-song,.workspace .ws-sound > * {background:#d5eee4;color:#185746;border:1px solid var(--surface);border-radius:7px}
+[data-theme="dark"] .workspace :is(.ws-song,.ws-sound > *) {background:#18473c;color:#bcf5de}
+.workspace .ws-timeline .ws-sound button {min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 8px;font-size:13px}
+.ws-sound {display:flex}
+.ws-sound span {line-height:38px;white-space:nowrap;overflow:hidden;text-indent:12px;font-size:13px}
+.ws-tracks .ws-layers {background:var(--chip);border-radius:7px}
+.workspace .ws-layers .ws-segment:not(.ws-graphic) {background-color:#f9e8ce}
+.ws-tracks .ws-subs {background:var(--accent-bg);border-radius:7px}
+.ws-tracks .ws-subs:not(:has(.ws-line,span:not(:empty)))::before {content:"Captions off";padding-left:10px;font-size:13px;line-height:40px;color:var(--accent)}
+.ws-tracks .ws-layers:empty::before {content:"Drop media here to layer it at the playhead";padding-left:10px;font-size:13px;line-height:44px;color:var(--muted)}
+.ws-tracks .ws-subs:not(:empty),.ws-tracks .ws-subs:has(.ws-line) {height:44px}
+#view .ws-subs .ws-line {height:44px;top:0;border-color:var(--surface)}
+
+.ws-lane .ws-label {left:22px;max-width:calc(100% - 44px)}
+@media(min-width:720px) {
+  .ws-timeline .ws-scroll {margin-left:100px}
+  .ws-track-labels {float:left;width:96px;padding-top:39px;display:grid;gap:4px}
+  .ws-track-labels span {height:44px;display:flex;align-items:center;font-weight:600;color:var(--muted)}
+  .ws-track-labels span:first-child {height:70px}
+  .ws-track-labels .music-label {height:36px}
+  .workspace .ws-stage output {order:-1;margin:0 auto 0 0}
+  .workspace .ws-stage .ws-row {gap:1px}
+  .workspace .ws-stage .ws-row button {padding:2px}
+  .workspace .ws-stage .ws-row button:last-of-type {margin-right:auto}
+}
+@media(min-width:1024px) {
+  #app:has(#view > .workspace) .top {
+    display:flex;position:absolute;top:0;left:18px;width:auto;z-index:2;height:62px;padding:0
+  }
+  #app:has(#view > .workspace) .top :is(.tabs,.top-right) {display:none}
+  #app:has(#view > .workspace) .top .logo {font:24px Georgia,serif;letter-spacing:-1.4px}
+  #view .ws-project {padding-left:165px}
+}
+@media(min-width:720px) and (max-width:970px) {
+  #view > .workspace {grid-template-columns:185px minmax(0,1fr) 255px}
+  .ws-timeline > .ws-row small {font-size:0}
+  .workspace .ws-stage output {width:100%;text-align:center}
+  .ws-tools > .ws-row button {font-size:12px;padding:2px}
+  .ws-library > .ws-row,.ws-bin .ws-row {flex-wrap:wrap}
+  .ws-project {gap:2px;padding-inline:6px}
+  .ws-project button,.ws-project a {font-size:12px;padding-inline:5px}
+}
+.ws-assets {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:12px}
+.ws-assets:empty {display:none}
+.ws-assets .ws-row {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;align-content:start}
+.ws-assets .ws-row > :first-child {grid-column:1/-1}
+.workspace .ws-assets .ws-row button {padding:4px;font-size:13px}
+.workspace .ws-assets .ws-row button:nth-child(2) {min-width:44px}
+.workspace .ws-bin > .ws-row {flex-wrap:wrap}
+.workspace .ws-bin > .ws-row button {flex:1 1 105px;text-align:center;white-space:normal}
+.ws-thumb {display:block;width:auto;max-width:100%;height:74px;object-fit:contain;margin:0 auto 5px;border-radius:6px}
+.ws-thumb:not(img):not([style]) {display:none}
+.ws-assets [draggable=true] {cursor:grab}
+.ws-thumb {pointer-events:none}
+.workspace .ws-project button:not(.primary) {padding-inline:8px}
+.ws-project button {overflow-wrap:anywhere}
+.ws-alerts .ws-row button {flex:1}
