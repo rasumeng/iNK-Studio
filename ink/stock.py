@@ -1,4 +1,4 @@
-"""Free pictures and clips from Pixabay, found only when the author searches and used only when they pick one.
+"""Free pictures and clips from Pixabay, found only when the author searches, or asks the AI editor for one.
 
 The search words go to Pixabay; nothing else about the post does. What the author picks is downloaded into the job
 folder, because Pixabay asks apps not to link to its files for good.
@@ -31,18 +31,19 @@ def _ours(url):
     return parts.scheme == "https" and parts.hostname in HOSTS
 
 
-def search(key, kind, words, page=1):
-    """{"hits": [{"id", "kind", "preview", "alt", "seconds"}], "more"} for the author's own search words."""
+def search(key, kind, words, page=1, wide=False):
+    """{"hits": [{"id", "kind", "preview", "alt", "seconds"}], "more"} for these search words. wide: lying pictures, not
+    standing ones."""
     words = " ".join(words.split())
     if kind not in API or not words or len(words) > 100 or not 1 <= page <= 20:
         raise ValueError("search for 1 to 100 characters")
     if not key:
         raise ValueError("searching needs your free Pixabay key: run `ink pixabay` on the laptop")
-    asked, now = (kind, words.lower(), page), time.time()
+    asked, now = (kind, words.lower(), page, wide), time.time()
     if asked in _answers and now - _answers[asked][0] < KEEP:
         return _answers[asked][1]
     query = {"key": key, "q": words, "safesearch": "true", "per_page": 24, "page": page,
-             **({"orientation": "vertical", "image_type": "photo"} if kind == "picture" else {})}
+             **({"orientation": "horizontal" if wide else "vertical", "image_type": "photo"} if kind == "picture" else {})}
     try:
         found = json.loads(_get(API[kind] + "?" + urllib.parse.urlencode(query), 5_000_000))
     except urllib.error.HTTPError as e:  # never repeat the address: it holds the key
@@ -65,6 +66,11 @@ def search(key, kind, words, page=1):
     out = {"hits": hits, "more": page * 24 < min(found.get("totalHits", 0), 480)}
     _answers[asked] = (now, out)
     return out
+
+
+def small(hit):
+    """The bytes of a search result's small picture."""
+    return _get(hit["preview"], 5_000_000)
 
 
 def fetch(kind, hit):

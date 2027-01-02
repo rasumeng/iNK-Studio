@@ -666,7 +666,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     modal.showModal();
     return modal;
   }
-  function findStock(suggestion) {
+  function findStock(suggestion, replace) {  // replace: the layer whose picture is swapped for the one picked
     pause();
     const words = el("input", { type:"search", maxlength:100, "aria-label":"Search words",
       placeholder:"Search Pixabay", value:suggestion?.words.slice(0,100) });
@@ -736,9 +736,20 @@ function workspaceScreen(project, limits, previewOnly = false) {
       }
       state.assets.push(item);
       modal.close();
+      if (replace && layers().includes(replace)) return swap(replace, item);
       putOver(item, suggestion && suggestion.end_ms - suggestion.start_ms);
     }
   }
+  function swap(layer, item) {
+    remember();
+    const length = layer.out_ms - layer.in_ms;
+    Object.assign(layer, { asset_id:item.id, in_ms:0 });
+    layer.out_ms = Math.min(maxLength(layer), length);
+    renderCut();
+    selectLayer(layer);
+    seek(layerStart(state.clips, layer) + .001);
+  }
+  const swapStock = layer => findStock({ words:asset(layer).source.words || "", kind:asset(layer).kind === "video" ? "clip" : "picture" }, layer);
   function showBin() {
     const over = limits.places && anchor(state.time);
     const items = state.assets.filter(item => !graphic(item)).map(item => {
@@ -1945,7 +1956,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     for (const text of ["Animated edit","Quick change"]) mode.append(el("option", { text }));
     const description = hint(""), about = hint(""), privacy = hint(disclosure);
     const originalHint = request.placeholder;
-    const consent = "Sends your request, the words that were heard and small stills of the video, and the graphics when you change them. The video and its sound stay on this laptop.";
+    const consent = "Sends your request, the words that were heard and small stills of the video, and the graphics when you change them. When you ask for real pictures, it searches Pixabay with words it chooses. The video and its sound stay on this laptop.";
     function explain() {
       about.textContent = editors.find(e => e.id === who.value)?.models?.find(m => m.id === model.value)?.about || "";
     }
@@ -1981,7 +1992,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         send.textContent = animated ? changing ? "Change the animated edit" : "Animated edit" : "Ask for changes";
         description.textContent = animated ? "Cuts the talk, draws moving graphics for what you say and adds captions. Up to 3 minutes of video; takes a few minutes." : "Trims, order, look and captions.";
         privacy.textContent = animated ? consent : disclosure;
-        request.placeholder = animated ? "Optional: a mood, what to show, or what to change in the last edit." : originalHint;
+        request.placeholder = animated ? "Optional: a mood, or what to show. Like: put a city at night behind me when I talk about the crowd." : originalHint;
       }
       send.disabled = blocked || pending || !who.value || tooLong || !!(changing && !request.value.trim());
       progress.textContent = blocked ? "Save or resolve changes first." : pending ? "Sending…" :
@@ -2140,6 +2151,17 @@ function workspaceScreen(project, limits, previewOnly = false) {
           row(apply, button("Reject", () => decide(p, "reject"))));
         if (p.who !== "studio") card.append(refineBox(p));
         if (p.base_revision !== state.revision && p.request) card.append(hint("Timeline changed."), button("Ask again", () => p.who === "studio" ? pauses() : retry(p)));
+      }
+      if (["ready","applied"].includes(p.state) && p.pictures?.length) {
+        card.append(el("strong", { text:"Pictures it chose from Pixabay" }));
+        if (p.state === "ready") card.append(hint("Apply the edit to swap one, or ask for another below."));
+        for (const one of p.pictures) {
+          const swapped = () => layers().find(l => l.id === one.layer);
+          const other = button("Swap", () => swapStock(swapped()));
+          other.setAttribute("aria-label", "Swap " + one.words);
+          other.disabled = !limits.stock || p.state !== "applied" || !swapped();
+          card.append(row(hint(clock(Math.floor(one.start_ms / 1000)).split(".")[0] + " · " + one.words + (one.behind ? " · behind you" : "")), other));
+        }
       }
       if (limits.stock && ["ready","applied"].includes(p.state) && p.stock?.length) {
         card.append(el("strong", { text:"Pictures that would fit" }));
@@ -2429,6 +2451,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         };
         inspector.append(el("label", {}, label, input));
       }
+      if (limits.stock && asset(layer).source?.page) inspector.append(button("Swap this picture", () => swapStock(layer)));
       const duration = layer.out_ms - layer.in_ms;
       if (!graphic(asset(layer)) && asset(layer).kind === "video") seconds("Starts at (seconds)", layer.in_ms, 0, maxLength(layer)-duration,
         ms => { layer.in_ms = ms; layer.out_ms = ms + duration; });

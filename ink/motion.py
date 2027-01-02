@@ -20,12 +20,13 @@ from pathlib import Path
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from ink import blocks, clip, editor, frame, helper, paint, projects, proposals, sequence, style, voice, words
+from ink import blocks, clip, cutout, editor, frame, helper, paint, projects, proposals, sequence, stock, style, voice, words
 
 PAGE = Path(__file__).parent / "templates" / "motion.html"
 FPS = sequence.FPS
 MAX_SECONDS = 180  # of video: a longer one costs a lot and is better told as clips
 MAX_SHOTS = 40
+MAX_FOUND, CHOICES = 6, 8  # pictures from Pixabay in one edit, and how many results the editor chooses each from
 MOST_WORDS = 14  # in one caption the editor sets apart
 ROUNDS = 2  # times the editor sees its work; the second time only when something measured is still wrong
 BIG_LEAST = 1.2  # seconds
@@ -134,6 +135,33 @@ def clean(plan, count, before=None, look=None, make=None):
     for one, after in zip(out["shots"], out["shots"][1:]):
         if after["from"] <= one["to"]:
             raise ValueError(f"the shots at words {one['from']} and {after['from']} overlap")
+    out["pictures"] = []
+    rows = plan.get("pictures", before.get("pictures", [])) or []
+    if not isinstance(rows, list) or len(rows) > MAX_FOUND:
+        raise ValueError(f"pictures must be a list of at most {MAX_FOUND}")
+    for i, row in enumerate(rows, 1):
+        if not isinstance(row, dict):
+            raise ValueError("pictures must be a list of objects")
+        one = {"from": word(row.get("from"), f"picture {i}"), "to": word(row.get("to"), f"picture {i}")}
+        if one["from"] > one["to"]:
+            raise ValueError(f"picture {i} ends before it starts")
+        if row.get("remove") is True:
+            out["pictures"].append({**one, "remove": True})
+            continue
+        search = " ".join(str(row.get("words") or "").split())[:60]
+        if row.get("kind") not in ("picture", "clip") or not search:
+            raise ValueError(f'picture {i} needs "kind", picture or clip, and "words" to search for')
+        pick = row.get("pick", 1)
+        out["pictures"].append({**one, "kind": row["kind"], "words": search, "behind": row.get("behind") is True,
+                                "pick": pick if type(pick) is int and 1 <= pick <= CHOICES else 1})
+    out["pictures"].sort(key=lambda p: p["from"])
+    for one, after in zip(out["pictures"], out["pictures"][1:]):
+        if after["from"] <= one["to"]:
+            raise ValueError(f"the pictures at words {one['from']} and {after['from']} overlap")
+    for one in out["pictures"]:
+        for shot in out["shots"]:
+            if "remove" not in one and shot["html"] and shot["from"] <= one["to"] and one["from"] <= shot["to"]:
+                raise ValueError(f"the picture at word {one['from']} and the shot at word {shot['from']} overlap: a moment has one of them")
     return out
 
 
@@ -606,6 +634,32 @@ def inspect(root, config, project_id, doc, shots, theme, canvas, face, safe, sai
     return paint.sheets(pictures, labels), list(dict.fromkeys(wrong)), list(dict.fromkeys(unsaid))
 
 
+# --- real pictures -----------------------------------------------------------------------------------------------
+
+def _results(config, one, wide, seconds):
+    """The search results the editor chooses this picture from. Long enough clips come first."""
+    found = stock.search(config.get("pixabay_key", ""), one["kind"], one["words"], wide=wide)["hits"]
+    return sorted(found, key=lambda hit: (hit["seconds"] or seconds) < seconds)[:CHOICES]
+
+
+def _seen(found):
+    """The sheets of these [(name, results)], each result with its number."""
+    pictures, labels = [], []
+    for name, hits in found:
+        for n, hit in enumerate(hits, 1):
+            try:
+                pictures.append(stock.small(hit))
+                labels.append(f"{name}: {n}" + (f", {hit['seconds']} s" if hit["seconds"] else ""))
+            except (OSError, ValueError):
+                continue  # one that does not load is not shown
+    return paint.sheets(pictures, labels) if pictures else []
+
+
+def _chosen(doc, assets):
+    """[(layer, start_ms, end_ms)] of the pictures an AI editor chose before."""
+    return [row for row in projects.placed(doc) if assets.get(row[0]["asset_id"], {}).get("source", {}).get("words")]
+
+
 # --- the work ---------------------------------------------------------------------------------------------------
 
 def _before(root, project_id, doc, said):
@@ -693,8 +747,8 @@ def _run(root, config, project_id, record, note, tell, made):
     safe, band = _room(canvas, props)
     sheets = paint.sheets(first, [f"{t:.1f} s" for t in times])
     tell(0.12)
-    base = _brief(said, record["request"], canvas, face, safe, band, doc, old, ours,
-                  _light(root, config, project_id, doc, said))
+    base = _brief(said, record["request"], canvas, face, safe, band, doc, old | {row[0]["asset_id"] for row in _chosen(doc, assets)}, ours,
+                  _light(root, config, project_id, doc, said), _asked(config, doc, assets) if record["request"] else "")
     changing = f"\n\n# Your plan so far\n{json.dumps(before, ensure_ascii=False)}\n\n{AGAIN}" if before else ""
     spent = {"input": 0, "output": 0, "dollars": None}
     director, _, maker = (record.get("model") or helper.models(who, config)[1]).rpartition("+")
@@ -715,6 +769,8 @@ def _run(root, config, project_id, record, note, tell, made):
             try:
                 plan = clean(editor.read_answer(answer), len(said), latest, ours,
                              lambda shot: blocks.build(shot, said, canvas, face, safe, ours["captions"]["mark"]))
+                if not record["request"] or not config.get("pixabay_key"):
+                    plan["pictures"] = []  # only when the author asks for them
                 extra, most = style.owns(plan["shots"], ours)
                 bare = ours.get("blocks") and not any(s.get("block") for s in plan["shots"])
                 if not attempt and (extra or bare):
@@ -761,6 +817,25 @@ def _run(root, config, project_id, record, note, tell, made):
         shots = _timed(plan, said, spoken(root, project_id, cut), _seconds(cut))
         return _zoomed(cut, shots, assets), shots
 
+    wide, results, missed = canvas[0] > canvas[1], {}, []
+
+    def searched(plan):
+        """Sheets of what Pixabay has for the plan's pictures, for searches the editor has not seen the results of."""
+        new = []
+        for one in plan["pictures"]:
+            key = (one.get("kind"), one.get("words"))
+            if "remove" in one or key in results:
+                continue
+            note(f"Searching Pixabay for “{one['words']}”")
+            try:
+                results[key] = _results(config, one, wide, max(2, said[one["to"]]["at"] - said[one["from"]]["at"] + 1))
+            except ValueError as e:
+                results[key] = []
+                missed.append(str(e))
+            new.append((f"“{one['words']}”", results[key]))
+        empty = [name for name, hits in new if not hits]
+        return _seen(new), [f"Pixabay has nothing for {name}: search for something simpler, or leave it out" for name in empty]
+
     unsaid = []
     for turn in range(ROUNDS + 1):
         edited, shots = built(plan)
@@ -777,12 +852,16 @@ def _run(root, config, project_id, record, note, tell, made):
             if turn == ROUNDS:
                 raise
             pictures, wrong, broken = sheets, [str(e)], True
-        if turn == ROUNDS or turn and not wrong:
+        if turn == ROUNDS:
             break
+        offered, nothing = searched(plan)
+        if turn and not wrong and not offered and not nothing:
+            break
+        pictures, wrong = [*pictures, *offered], [*wrong, *nothing]
         note(f"{helper.NAMES[who]} is checking its work" if not turn else f"{helper.NAMES[who]} is correcting {len(wrong)} thing(s)")
         found = "\n".join(f"- {w}" for w in wrong) or "- nothing was found automatically"
         try:
-            now = ask(f"{base}\n\n# Your plan\n{json.dumps(plan, ensure_ascii=False)}\n\n{REVIEW}\n\nWhat the studio measured:\n{found}",
+            now = ask(f"{base}\n\n# Your plan\n{json.dumps(plan, ensure_ascii=False)}\n\n{REVIEW}{CHOOSE if offered else ''}\n\nWhat the studio measured:\n{found}",
                       pictures, plan)
         except ValueError:
             if broken:
@@ -792,6 +871,7 @@ def _run(root, config, project_id, record, note, tell, made):
         plan = {**now, "say": now["say"] or plan["say"]}
         if same:
             break
+    searched(plan)  # what it asked for last has not been looked up
     edited, shots = built(plan)
     layers = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -811,14 +891,44 @@ def _run(root, config, project_id, record, note, tell, made):
                 if shot.get("behind"):
                     layer["behind"] = True
                 layers.append(layer if shot["captions"] else {**layer, "captions": False})
-    edited = _with_layers(edited, layers + _others(doc, old))
+    others, found = _others(doc, old), []
+    for one in _timed({"shots": [{**p, "search": p.get("words")} for p in plan["pictures"]]}, said, spoken(root, project_id, edited), _seconds(edited)):
+        replaced = [layer["id"] for layer, start, end in _chosen(_with_layers(edited, others), assets)
+                    if start < one["end"] * 1000 and one["start"] * 1000 < end]
+        under, at = _moment(edited, one["start"])
+        if "remove" not in one:
+            hits = results.get((one["kind"], one["search"])) or []
+            if not hits or not under["asset_id"] or assets[under["asset_id"]]["kind"] == "image":
+                missed.append(f"nothing was found for “{one['search']}”")
+                continue
+            hit = hits[min(one["pick"], len(hits)) - 1]
+            note(f"Downloading “{one['search']}” from Pixabay")
+            tell(0.96)
+            try:
+                data, page = stock.fetch(hit["kind"], hit["id"])
+                with tempfile.TemporaryDirectory(dir=root, prefix=".upload-", ignore_cleanup_errors=True) as tmp:
+                    path = Path(tmp) / "asset"
+                    path.write_bytes(data)
+                    asset = projects.import_asset(root, config, project_id, path, f"Pixabay {hit['kind']} {hit['id']}", page, one["search"])
+            except ValueError as e:
+                missed.append(str(e))
+                continue
+            made.append(asset["id"])
+            layer = {"id": projects._new_id("c"), "asset_id": asset["id"], "over": {"asset_id": under["asset_id"], "at_ms": at}, "in_ms": 0,
+                     "out_ms": min(round(one["length"] * 1000), asset["duration_ms"] or projects.LONGEST_LAYER_STILL), "place": "Full",
+                     **({"behind": True} if one["behind"] else {})}
+            others.append(layer)
+            found.append({"layer": layer["id"], "start_ms": round(one["start"] * 1000), "end_ms": round(one["start"] * 1000) + layer["out_ms"],
+                          "kind": one["kind"], "words": one["search"], "behind": one["behind"]})
+        others = [layer for layer in others if layer["id"] not in replaced]
+    edited = _with_layers(edited, layers + others)
     known = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
     result = projects._document({k: edited[k] for k in ("name", "ratio", "tracks")}, known)
     was = projects.revision(root, project_id, record["base_revision"])
     proposals._ready(record, was, result, [])
     record["graphics"] = [{"start_ms": round(s["start"] * 1000), "end_ms": round(s["end"] * 1000), "idea": s["idea"]}
                           for s in shots if s["html"]]
-    record["made"], record["unsaid"] = made, unsaid
+    record["made"], record["unsaid"], record["pictures"] = made, unsaid, found
     now = {tuple(w["key"]): w["at"] for w in spoken(root, project_id, result)}
     record["stock"] = []
     for one in plan["stock"]:
@@ -831,12 +941,16 @@ def _run(root, config, project_id, record, note, tell, made):
                           for n, maybe in plan["misheard"].items() if tuple(said[n]["key"]) in left and maybe != said[n]["word"]]
     shorter = round(_seconds(was) - _seconds(result), 1)
     record["summary"] = plan["say"]
+    if missed:
+        record["summary"] += f" Not every picture could be added: {'; '.join(dict.fromkeys(missed))}."
+    if any(one["behind"] for one in found) and not cutout.model_path():
+        record["summary"] += " To stand in front of a picture you need the free cut-out tool: select the picture on the timeline and press Get it. Until then it covers you."
     record["activity"].append(f"Made {len(layers)} graphic(s)" + (f", {shorter} seconds shorter" if shorter > 0 else ""))
 
 
 # --- what the editor is told ------------------------------------------------------------------------------------
 
-def _brief(said, request, canvas, face, safe, band, doc, graphics, ours, light=""):
+def _brief(said, request, canvas, face, safe, band, doc, graphics, ours, light="", real=""):
     width, height = canvas
     lines, line = [], []
     for n, w in enumerate(said):
@@ -863,8 +977,28 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics, ours, light="
         rest = rest.split("# What to cut", 1)[1].split("# One good shot")[0]
         guide = f"{head}{_manner(ours)}\n\n# What to cut{rest.rstrip()}"
     return (f"{guide}\n\n{style.told(ours)}\n\n# This video\n{where} Captions take y = {band[0]} to {band[1]}. An \"over\" graphic stays clear of both. When "
-            f"there is no room for it, use \"top\".{own}{light}\n\n# What the author asked for\n"
+            f"there is no room for it, use \"top\".{own}{light}{real}\n\n# What the author asked for\n"
             f"{request or 'Nothing special: make the edit you would be proud of.'}\n\n# What is said, as number:word\n" + "\n".join(lines))
+
+
+def _asked(config, doc, assets):
+    """What the editor is told about real pictures, which it may add when the author's request asks for them."""
+    if not config.get("pixabay_key"):
+        return ("\n\n# Real pictures\nThe studio has no picture library yet. When the author asks for a real picture or clip, say in "
+                "\"say\" that it needs their free Pixabay key: they run `ink pixabay` on the laptop.")
+    there = "".join(f'\nThere already, from {start / 1000:.1f} to {end / 1000:.1f} s: "{assets[layer["asset_id"]]["source"]["words"]}", '
+                    f'{"behind the speaker" if layer.get("behind") else "over the video"}.' for layer, start, end in _chosen(doc, assets))
+    return f"""
+
+# Real pictures
+Only when the request below asks for a real picture, photo, video clip, footage or background, or for something to be put
+behind the speaker: add "pictures" to your JSON, up to {MAX_FOUND} moments, each as
+{{"from": word, "to": word, "kind": "picture" or "clip", "words": "two to four plain English words for what is seen", "behind": true}}.
+The studio searches a free library with those words and you choose from what it finds. It fills the screen. With "behind": true
+the speaker is cut out and stands in front of it: that suits a place or a mood, and the request when it says so. With false it covers
+the speaker, for something the viewer has to see whole. Let a moment last 2 to 8 seconds and begin on the word it is about.
+Such a moment has no shot of its own and the captions go on over it. When the request does not ask for this, leave "pictures" out.{there}{"""
+To change one of those, list its moment with what it should be. To take one away, list it with "remove": true. Leave the others out.""" if there else ""}"""
 
 
 def _manner(ours):
@@ -1022,6 +1156,13 @@ becomes the next thing. Leave out every idea that would only show the words. Whe
 has to change for the new request, and say that the rest stays."""
 
 FOLLOW = editor.FOLLOW
+
+CHOOSE = """
+
+The last sheets are what the library found for your "pictures", each with its number; the stills do not show them yet. Choose: give each picture "pick", the
+number that fits the sentence best. Look for one clear subject, room for the captions, and for "behind" an open, calm picture
+without people in the middle, where the speaker stands. Of a clip, take one that is at least as long as its moment. When
+none fits, change "words" and the studio searches once more."""
 
 AGAIN = """The author has seen the video made from this plan. What they asked for is new: do exactly that and leave the rest as it
 is. Send the whole JSON again. For a shot that stays as it was write only {"keep": its number}, counted from 1; add a field to

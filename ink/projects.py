@@ -525,15 +525,16 @@ def _add(folder, asset):
         jobs._write(folder / "assets.json", jobs._dump([*_assets(folder), asset]))
 
 
-def import_asset(root, config, project_id, uploaded, name, page=None):
-    """Keep an uploaded file, which is moved into the project. page: where on the web it came from."""
+def import_asset(root, config, project_id, uploaded, name, page=None, words=None):
+    """Keep an uploaded file, which is moved into the project. page: where on the web it came from. words: what the AI
+    editor searched for when it chose it."""
     folder = _folder(root, project_id)
     about, asset_id = inspect(uploaded), _new_id("a")
     ending = about.pop("ending")
     name = _text(Path(name.replace("\\", "/")).name[:200] or f"{about['kind']}.{ending}", "name", 200)
     (folder / "media").mkdir(exist_ok=True)
     asset = {"id": asset_id, "name": name, **about, "bytes": Path(uploaded).stat().st_size,
-             "source": {"type": "import", **({"page": page} if page else {})}, "file": f"{asset_id}.{ending}"}
+             "source": {"type": "import", **({"page": page} if page else {}), **({"words": words} if words else {})}, "file": f"{asset_id}.{ending}"}
     jobs.replace(uploaded, folder / "media" / asset["file"])
     _add(folder, asset)
     return asset_view(root, config, project_id, asset)
@@ -568,15 +569,16 @@ def graphic_code(root, project_id, asset_id):
 
 
 def drop_graphics(root, project_id, ids):
-    """Remove those of these graphics that no saved revision shows. Other ids are ignored."""
+    """Remove those of these graphics, and pictures the AI editor chose, that no saved revision uses. Other ids are ignored."""
     folder = _folder(root, project_id)
     with lock:
         try:  # a revision that cannot be read might use any of them
-            used = {c["asset_id"] for n in _numbers(folder) for c in track(_read(folder, n), "layers")}
+            used = {c["asset_id"] for n in _numbers(folder) for t in _read(folder, n)["tracks"] for c in t["clips"]}
         except (OSError, ValueError, KeyError, TypeError):
             return
         assets = _assets(folder)
-        gone = [a for a in assets if a["id"] in ids and a["source"]["type"] == "graphic" and a["id"] not in used]
+        gone = [a for a in assets if a["id"] in ids and (a["source"]["type"] == "graphic" or a["source"].get("words"))
+                and a["id"] not in used]
         if not gone:
             return
         jobs._write(folder / "assets.json", jobs._dump([a for a in assets if a not in gone]))
