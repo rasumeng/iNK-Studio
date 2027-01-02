@@ -5,7 +5,7 @@ from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F4
 from test_sequence import _pixel, _render, _video, _wait
 from test_server import client  # noqa: F401
 
-from ink import frame, recording
+from ink import frame, framing, recording
 
 LOOKS = [[i * 0.5, 0.2 if i < 6 else 0.8, False] for i in range(12)]
 
@@ -98,3 +98,29 @@ def test_a_video_no_wider_than_the_canvas_is_not_searched(client, files, monkeyp
     monkeypatch.setattr(frame, "track", lambda *a, **k: 1 / 0)
     found = client.post(url, params={"ratio": "16:9"}).json()  # the test video is 16:9
     assert found["state"] == "ready" and found["found"] and found["moves"] == [[0, 0.5]]
+
+
+def test_only_the_stretches_used_of_a_long_recording_are_looked_through(client, root, files, monkeypatch):
+    from ink import projects
+    asked = []
+
+    def part(path, start, end, size, tell):
+        asked.append([start, end])
+        tell(1)
+        return [[start + 0.5 * i, 0.2 if start + 0.5 * i < 1000 else 0.8, False] for i in range(int(end - start) * 2)]
+    monkeypatch.setattr(framing, "_track", part)
+    saved, url = _setup(client, files, monkeypatch)
+    asset = {**projects._assets(projects._folder(root, saved["id"]))[0], "duration_ms": 3_600_000}
+
+    def doc(*spans):
+        return {"tracks": [{"kind": "sequence", "clips": [{"asset_id": asset["id"], "in_ms": a, "out_ms": b} for a, b in spans]}]}
+    found = framing.find(root, {}, saved["id"], asset, doc=doc((990_000, 1_050_000), (1_060_000, 1_090_000)))
+    assert asked == [[970, 1110]]
+    moves = framing.camera(found, (9, 16))
+    assert moves[0][0] == 0 and moves[0][1] < moves[-1][1] and 998 < moves[-1][0] < 1001
+    framing.find(root, {}, saved["id"], asset, doc=doc((980_000, 1_105_000)))
+    assert len(asked) == 1  # still inside what was seen
+    found = framing.find(root, {}, saved["id"], asset, doc=doc((2_000_000, 2_060_000)))
+    assert asked[1:] == [[1980, 2080]] and found["seen"] == [[970, 1110], [1980, 2080]]
+    monkeypatch.setattr(projects, "_latest", lambda folder: doc((3_000_000, 3_050_000)))
+    assert framing.view(root, saved["id"], asset, {}, "9:16")["state"] == "none"

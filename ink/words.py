@@ -125,9 +125,10 @@ def view(root, project_id, asset, progress):
     if words is None:
         state = progress.get("state")
         state = state if state in ("queued", "running", "error") else "none"
-        return {"state": state, "error": progress.get("error") if state == "error" else None, "words": []}
+        return {"state": state, "share": progress.get("share") if state == "running" else None,
+                "error": progress.get("error") if state == "error" else None, "words": []}
     shown = corrected(words, fixes(root, project_id, asset))
-    return {"state": "ready", "error": None,
+    return {"state": "ready", "share": None, "error": None,
             "words": [{"i": i, "text": text, "heard": was, "start_ms": at}
                       for i, ((text, at), (was, _)) in enumerate(zip(shown, words))]}
 

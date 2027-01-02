@@ -197,7 +197,7 @@ const saved = await api(`/api/projects/${project.id}`, { method: "PUT", json: {
 ```
 
 - `kind` is `video`, `audio` or `image`. A picture has `duration_ms: null`; sound has no width or height.
-- `source.type` is `import` (copied into the project, up to 2 GB), `job` (the light `base.mp4` of a recorded video's
+- `source.type` is `import` (copied into the project, up to 10 GB), `job` (the light `base.mp4` of a recorded video's
   post) or `video` (a file on the Videos page, `GET /api/videos` `id`, read where it is).
 - `status: "missing"`: the file was moved, changed or deleted, the folder is no longer watched, its drive is not
   there, or another post took the job's name. The clips stay and can still be saved. The media URL answers 404.
@@ -350,7 +350,7 @@ of video with speech. It is `working` for several minutes; the worker makes noth
 | Call | Body | Answer |
 | --- | --- | --- |
 | `GET /assets/{aid}/strip?every_ms=500&part=3` | | one JPEG, 20 equal tiles in a row; tile i is the video at `every_ms * (part * 20 + i + 0.5)`. `every_ms` is one of `steps`. 404 if not a video, or past its end |
-| `GET /assets/{aid}/words` | | `{state, error, words}` |
+| `GET /assets/{aid}/words` | | `{state, share, error, words}` |
 | `POST /assets/{aid}/words` | | starts listening; the same object |
 | `PUT /assets/{aid}/words` | `{i, text}` | the same object. `text: null` undoes the correction |
 | `POST /assets/{aid}/captions` | `{in_ms, out_ms, style, pieces}` (the pieces as the page has them) | `{state, lines: [{text, start_ms, end_ms, from_ms, to_ms, piece, props, words: [{text, start_ms, at_ms}]}]}`: `start_ms` and `end_ms` count from `in_ms`, `from_ms`, `to_ms` and `at_ms` are times in the recording |
@@ -386,7 +386,8 @@ marked from its `start_ms` to the next word's (the last until the line ends). `H
   `s*s*(3-2s)` with `s = clamp((t - t_i) / ease_ms, 0, 1)`; otherwise 1 from `t_i`, else 0. The picture covers the
   canvas (times zoom); with W its width and w the canvas's, its left edge is `max(0, min(W - w, W*x - w/2))`.
 - A render with `follow` looks first when that was not done; if it cannot, or sees no face, it draws the middle.
-- Kept in `<project>/words/<asset id>.framing.json`.
+- Kept in `<project>/words/<asset id>.framing.json`. In a recording over 10 minutes only the stretches the saved timeline uses are
+  looked through, so the state is `none` again once a clip goes outside them.
 
 ## Moments and extract
 

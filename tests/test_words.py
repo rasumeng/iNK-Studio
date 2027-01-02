@@ -37,7 +37,7 @@ def test_a_strip_is_a_row_of_equal_tiles(client, files, monkeypatch, tmp_path):
 def test_words_are_heard_corrected_and_captioned(client, files, monkeypatch):
     project, video, url = _setup(client, files, monkeypatch, captions="On")
     at = f"{url}/assets/{video['id']}"
-    assert client.get(f"{at}/words").json() == {"state": "none", "error": None, "words": []}
+    assert client.get(f"{at}/words").json() == {"state": "none", "share": None, "error": None, "words": []}
     assert client.put(f"{at}/words", json={"i": 0, "text": "gull"}).status_code == 400
     client.post(f"{at}/words")
     _wait(client)
