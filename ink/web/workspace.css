@@ -487,3 +487,9 @@
 .ws-credit {overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
 .ws-credit > div {padding:10px;background:var(--chip);border-radius:7px;margin-bottom:8px}
 .ws-music-picker button:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+
+/* Keep the picker heading and close action compact on narrow screens. */
+.ws-music-picker > .ws-row {align-items:center;gap:12px;flex-wrap:nowrap}
+.ws-music-picker > .ws-row h3 {margin:0}
+#view .workspace .ws-music-picker > .ws-row button {flex:0 0 auto;width:auto;margin-left:auto}
+.ws-music-picker .ws-moods + [role=status] {margin:8px 0 12px}
