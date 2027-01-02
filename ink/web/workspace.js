@@ -1348,7 +1348,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     caption.dataset.style = p.caption_style;
     caption.dataset.place = p.caption_place;
     const wide = Math.min(84, 2*Math.min(p.caption_x,100-p.caption_x)-4);
+    const dark = [1,3,5].reduce((n,i) => n + parseInt(p.caption_color.slice(i,i+2),16), 0) < 150;  // as in sequence.html
     const css = "color:" + p.caption_color + ";--mark:" + p.caption_mark + ";--size:" + p.caption_size/100 +
+      (dark ? ";text-shadow:0 0 .3em #fff,0 0 .15em #fff,0 0 .08em #fff" : "") +
       (p.caption_place === "Free" ? ";left:" + (p.caption_x-wide/2) + "%;right:auto;width:" + wide + "%;top:" + p.caption_y + "%;bottom:auto;transform:translateY(-50%)" : "");
     if (caption.dataset.look !== css) caption.style.cssText = caption.dataset.look = css;
     caption.classList.toggle("editable", !playing && !previewOnly);

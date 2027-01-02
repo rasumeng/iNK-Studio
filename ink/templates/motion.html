@@ -121,7 +121,9 @@
 
   /* As in sequence.html. */
   function lookOf(p, place) {
-    const look = `color:${p.caption_color};--mark:${p.caption_mark};--size:${p.caption_size / 100};`;
+    // dark words get a light edge, so that they are read on a light page and on the video
+    const dark = [1, 3, 5].reduce((n, i) => n + parseInt(p.caption_color.slice(i, i + 2), 16), 0) < 150;
+    const look = `color:${p.caption_color};--mark:${p.caption_mark};--size:${p.caption_size / 100};` + (dark ? "text-shadow:0 0 .3em #fff,0 0 .15em #fff,0 0 .08em #fff;" : "");
     if (place !== "Free") return look;
     const wide = Math.min(84, 2 * Math.min(p.caption_x, 100 - p.caption_x) - 4);
     return look + `left:${p.caption_x - wide / 2}%;right:auto;width:${wide}%;top:${p.caption_y}%;bottom:auto;transform:translateY(-50%)`;

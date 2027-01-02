@@ -270,3 +270,32 @@ def test_the_colours_of_every_style_are_kept_and_others_are_not(name):
     look = {"color": chosen["captions"]["color"], "mark": "#123456"}
     motion._keep_colours(look, chosen)
     assert look == {"color": chosen["captions"]["color"]}
+
+
+def test_a_style_is_made_of_its_own_shots(client, root, files, editor):
+    project, _, url = _setup(client, files)
+    body = {k: project[k] for k in ("name", "ratio", "tracks")}
+    revision = client.put(url, json={**body, "base_revision": 2, "style": "slowed"}).json()["revision"]
+    editor[1][:] = [{"shots": [{"from": 0, "to": 3, "place": "top", **BOX}], "caption_look": {"style": "Highlight", "size": 120},
+                     "stock": [{"from": 0, "to": 1, "kind": "picture", "words": "sea birds"}]}]
+    made = _ask(client, url, revision)
+    assert made["state"] == "ready", made["error"]
+    assert "ready-made shots" in editor[0][1][0] and "# One good shot" not in editor[0][0][0]
+    assert made["graphics"] == [] and made["stock"][0]["words"] == "sea birds" and made["stock"][0]["end_ms"] > 0
+    assert {c["props"]["caption_style"] for c in made["result"]["tracks"][0]["clips"]} == {"Word"}
+    assert {c["props"]["caption_size"] for c in made["result"]["tracks"][0]["clips"]} == {120}
+
+
+def test_only_so_many_drawings_of_the_editors_own(root):
+    own, block = {"html": "<p></p>"}, {"html": "<p></p>", "block": "page"}
+    extra, most = style.owns([block, own, block, own], style.STYLES["page"])
+    assert (len(extra), most) == (1, 1) and style.owns([own, own], style.load(root)) == ([], None)
+
+
+@pytest.mark.parametrize("name", ["big", "paper"])
+def test_words_the_speaker_stands_in_front_of(name):
+    said = [{"word": "Gulls"}]
+    make = lambda s: blocks.build(s, said, (1080, 1920), {"left": 380, "right": 700, "top": 520, "bottom": 900},
+                                  {"left": 70, "right": 940, "top": 200, "bottom": 1500}, "#ffb83d")
+    shot = motion.clean({"shots": [{"from": 0, "to": 0, "block": name}]}, 1, make=make)["shots"][0]
+    assert shot["behind"] and motion.PLACES[shot["place"]] == "Full"
