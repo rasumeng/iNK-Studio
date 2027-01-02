@@ -56,7 +56,7 @@ async function openWorkspace(id) {
     bin.replaceChildren(el("summary", { text:"Recently deleted (" + gone.length + ")" }), ...gone.map(p => el("div", { class:"project-gone" },
       el("span", {}, el("strong", { text:p.name }), el("span", { class:"small", text:size(p.bytes) + " · " + projectSummary(p) })),
       restore(p), act("Delete for good", "Delete " + p.name + " for good", button => {
-        if (confirm("Delete “" + p.name + "” for good? Its edits and the videos made from it in the studio are removed. Copies you downloaded and recordings in your folders stay. This cannot be undone."))
+        if (confirm("Delete “" + p.name + "” for good? Its edits, the copies of files you imported into it and the videos made from it are removed. Videos you downloaded and recordings in your folders stay. This cannot be undone."))
           change("deleted/" + p.id, "DELETE", null, button);
       }))));
   }
