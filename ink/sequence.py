@@ -30,7 +30,7 @@ SCRAP = 500  # ms: a caption hidden by a graphic does not come back for less tha
 ACROSS = 0.05  # seconds the sound before a jump cut runs on under what comes after it
 BLEND = 4  # frames the picture before a "Soft" cut takes to go
 MAX_MS = recording.WHOLE * 1000
-DRAWN = 8  # part of a render's id: a new number draws everything again
+DRAWN = 9  # part of a render's id: a new number draws everything again
 RENDER_ID = r"(preview|export)-[0-9a-f]{16}"
 
 
@@ -308,6 +308,22 @@ def _captions(page, tmp, n, lines, seconds, props, splits=(), hides=()):
     return listed
 
 
+def _rec(page, tmp, n, done, count):
+    """A list ffmpeg reads as one track for a clip that starts at frame done: the camcorder's light and running time."""
+    shown = []
+    for second in range(done // FPS, (done + count - 1) // FPS + 1):
+        picture = tmp / f"rec{second}.png"
+        if not picture.exists():
+            page.evaluate("text => drawRec(text)", f"{second // 60}:{second % 60:02}")
+            page.screenshot(path=picture, omit_background=True)
+        shown.append((picture, (min(done + count, (second + 1) * FPS) - max(done, second * FPS)) / FPS))
+    page.evaluate("() => drawRec(null)")
+    listed = tmp / f"rec{n}.txt"
+    listed.write_text("".join(f"file '{p.name}'\nduration {d:.6f}\n" for p, d in shown)
+                      + f"file '{shown[-1][0].name}'\n", "utf-8")
+    return listed
+
+
 def _layers(browser, tmp, doc, sources, width, height):
     """What _segment needs of each layer that shows: its box in pixels, its frames, and its picture or video."""
     out, eased = [], projects.eased(doc, {i: a for i, (a, _) in sources.items()})
@@ -421,7 +437,8 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None, folder=None)
                 _segment(segment, c, count, props, still, path, sound, title, rise, width, height, preset, quality,
                          lambda share, done=done, count=count: tell((done + share * count) / total * 0.95), spoken, follow,
                          over, ends, (clips[n - 1], looks) if jumps(n) else None, jumps(n + 1), mark,
-                         style.grade(doc.get("style", "calm")), masks, doc.get("style") == "collage")
+                         style.grade(doc.get("style", "calm")), masks, doc.get("style") == "collage",
+                         _rec(page, tmp, n, done, count) if doc.get("style") == "camcorder" else None)
                 segments.append(segment)
                 done += count
         finally:
@@ -532,7 +549,7 @@ def _there(one, began, n="n"):
 
 
 def _segment(out, c, count, props, still, path, sound, title, rise, width, height, preset, quality, tell, spoken=None,
-             follow=None, over=(), ends=(False, False), left=None, jumps=False, mark=None, grade="", masks={}, edge=False):
+             follow=None, over=(), ends=(False, False), left=None, jumps=False, mark=None, grade="", masks={}, edge=False, rec=None):
     """ends: whether the sound begins and stops here, rather than running on from and into the clips beside it.
     left: (the clip before, where the speaker is) at a jump cut: its sound, and its picture when the cut is soft, run on
     for a moment under this one. jumps: whether the next cut is one too, and so takes care of the end of this sound.
@@ -679,6 +696,11 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
         hide = f":enable='not({hidden})'" if hidden else ""
         graph.append(f"[{last}][spoken]overlay=0:0:format=rgb:eof_action=repeat{hide}[heard]")
         last = "heard"
+    if rec:
+        layer = add("-f", "concat", "-safe", 0, "-i", rec)
+        graph.append(f"[{layer}:v]fps={FPS},format=rgba[timer]")
+        graph.append(f"[{last}][timer]overlay=0:0:format=rgb:eof_action=repeat[timed]")
+        last = "timed"
     if mark:
         layer = add("-loop", 1, "-framerate", FPS, "-i", mark)
         graph.append(f"[{last}][{layer}:v]overlay=0:0:format=rgb[marked]")
