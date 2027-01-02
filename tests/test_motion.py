@@ -300,3 +300,40 @@ def test_words_the_speaker_stands_in_front_of(name):
                                   {"left": 70, "right": 940, "top": 200, "bottom": 1500}, "#ffb83d")
     shot = motion.clean({"shots": [{"from": 0, "to": 0, "block": name}]}, 1, make=make)["shots"][0]
     assert shot["behind"] and motion.PLACES[shot["place"]] == "Full"
+
+
+def test_one_huge_word_stays_long_enough_to_read():
+    plan = {"shots": [{"from": 0, "to": 0, "block": "big"}, {"from": 2, "to": 2, "zoom": 1.2}]}
+    said = [{"key": ["a", i, 0]} for i in range(3)]
+    now = [{"key": ["a", i, 0], "at": at} for i, at in enumerate((1.0, 1.3, 2.0))]
+    one, two = motion._timed(plan, said, now, 5)
+    assert one["length"] == pytest.approx(motion.BIG_LEAST, abs=0.05) and two["start"] == one["end"]
+
+
+def test_captions_are_dark_only_while_a_page_is_behind_them(client, root, files, editor):
+    project, _, url = _setup(client, files)
+    body = {k: project[k] for k in ("name", "ratio", "tracks")}
+    revision = client.put(url, json={**body, "base_revision": 2, "style": "notebook"}).json()["revision"]
+    block = {"from": 0, "to": 1, "block": "notebook"}
+    editor[1][:] = [{"shots": [block, {"from": 3, "to": 3, "block": "notebook"}], "caption_look": {"color": "#1B1A17"}}]
+    made = _ask(client, url, revision)
+    assert made["state"] == "ready", made["error"]
+    assert not [t for t in made["result"]["tracks"] if t["kind"] == "captions"]
+    assert {c["props"]["caption_color"] for c in made["result"]["tracks"][0]["clips"]} == {"#ffffff"}
+
+    editor[1][:] = [{"shots": [block, {"from": 3, "to": 3, "block": "notebook"}, {"from": 4, "to": 5, "place": "top", **BOX}]}]
+    made = _ask(client, url, revision)
+    [track] = [t for t in made["result"]["tracks"] if t["kind"] == "captions"]
+    assert {p["props"]["caption_color"] for p in track["clips"]} == {"#1b1a17"}
+
+
+def test_the_camcorder_picture_has_its_recording_light(client, files, tmp_path):
+    project, _, url = _setup(client, files)
+    body = {k: project[k] for k in ("name", "ratio", "tracks")}
+    saved = client.put(url, json={**body, "base_revision": 2, "style": "camcorder"}).json()
+    view = _render(client, saved, "preview")
+    assert view["state"] == "done", view["error"]
+    out = _video(client, view, tmp_path)
+    raw = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", "1.5", "-i", str(out), "-frames:v", "1", "-vf",
+                          "crop=iw*0.4:ih*0.08:0:ih*0.09,format=rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    assert any(r > 150 and g < 90 and b < 90 for r, g, b in zip(raw[::3], raw[1::3], raw[2::3]))

@@ -28,6 +28,7 @@ MAX_SECONDS = 180  # of video: a longer one costs a lot and is better told as cl
 MAX_SHOTS = 40
 MOST_WORDS = 14  # in one caption the editor sets apart
 ROUNDS = 2  # times the editor sees its work; the second time only when something measured is still wrong
+BIG_LEAST = 1.2  # seconds
 LEAD = 0.12  # seconds a graphic starts before its first word
 STAY = 0.8  # seconds a graphic stays after the last thing in it has changed
 LOOKS = 8  # stills of the video it starts from
@@ -163,6 +164,8 @@ def _lock(plan, ours):
     for look, whole in [(plan["look"], True), *((p["look"], False) for p in plan["pieces"])]:
         if "style" in fixed:
             look.pop("style", None)
+        if whole and ours.get("on_paper"):
+            look.pop("color", None)  # dark captions are for the page only
         if fixed["color"] != "#ffffff" and (whole or str(look.get("color", "")).lower() in ("#ffffff", "#111111")):
             look.pop("color", None)
     plan["pieces"] = [p for p in plan["pieces"] if p["look"]]
@@ -223,6 +226,8 @@ def _timed(plan, said, now, seconds):
         end = min(seconds, max(heard.values()) + 1.5, seconds if after is None else after - LEAD)
         if out:
             start = max(start, out[-1]["end"])
+        if shot.get("block") == "big":  # one huge word needs a moment to be read, however fast it was said
+            end = max(end, min(seconds, start + BIG_LEAST))
         start, end = round(start * FPS) / FPS, round(end * FPS) / FPS
         if end - start < projects.SHORTEST_LAYER / 1000:
             continue
@@ -250,6 +255,41 @@ def _without(doc, said, drop, assets):
             and all(any(a <= n <= b for a, b in drop) for n in own)}
     ops = [op for op in ops if op.get("clip") not in gone] + [{"op": "remove", "clip": i} for i in sorted(gone)]
     return proposals.apply_ops(doc, ops, assets, from_model=False, most=3 * projects.MAX_CLIPS) if ops else doc
+
+
+def _on_paper(piece, ink):
+    return piece["props"] == {"caption_color": ink} and not piece.get("text")
+
+
+def _inked(doc, said, plan, ink):
+    """The document with dark captions while a drawing of the editor's own has put its light page behind them, and only
+    then: over the video they stay as they are. Ready-made shots show the words themselves."""
+    doc = copy.deepcopy(doc)
+    for track in doc["tracks"]:  # what an earlier edit set this way may not be under a page now
+        if track["kind"] == "captions":
+            track["clips"] = [p for p in track["clips"] if not _on_paper(p, ink)]
+    doc["tracks"] = [t for t in doc["tracks"] if t["kind"] != "captions" or t["clips"]]
+    dropped = {n for first, last in plan["drop"] for n in range(first, last + 1)}
+    apart = {n for p in plan["pieces"] for n in range(p["from"], p["to"] + 1)}
+    runs = []
+    for shot in plan["shots"]:
+        if not shot["html"] or shot.get("block") or shot["place"] == "over" or not shot["captions"]:
+            continue
+        run = []
+        for n in range(shot["from"], shot["to"] + 1):
+            if n in dropped:
+                continue
+            if n in apart:
+                run = []
+                continue
+            if not run or len(run) == 5 or said[run[-1]]["clip"] != said[n]["clip"] or said[run[-1]]["word"][-1:] in ".!?":
+                run = []
+                runs.append(run)
+            run.append(n)
+    if not runs:
+        return doc
+    return proposals.with_pieces(doc, [{"asset_id": said[r[0]]["key"][0], "from_ms": said[r[0]]["source"],
+                                        "to_ms": said[r[-1]]["source"] + 1, "props": {"caption_color": ink}} for r in runs])
 
 
 def _zoomed(doc, shots, assets):
@@ -716,6 +756,8 @@ def _run(root, config, project_id, record, note, tell, made):
                 {"asset_id": said[p["from"]]["key"][0], "from_ms": said[p["from"]]["source"], "to_ms": said[p["to"]]["source"] + 1,
                  "props": _props_of(p["look"])} for p in plan["pieces"]
                 if said[p["from"]]["key"][0] == said[p["to"]]["key"][0] and said[p["from"]]["source"] <= said[p["to"]]["source"]])
+            if ours.get("on_paper"):
+                cut = _inked(cut, said, plan, ours["on_paper"])
         shots = _timed(plan, said, spoken(root, project_id, cut), _seconds(cut))
         return _zoomed(cut, shots, assets), shots
 
@@ -809,7 +851,7 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics, ours, light="
     own = f"\nThe author put pictures of their own over the video at {', '.join(taken)}: leave those moments to them." if taken else ""
     for piece in projects.track(doc, "captions"):
         inside = [n for n, w in enumerate(said) if w["key"][0] == piece["asset_id"] and piece["from_ms"] <= w["source"] < piece["to_ms"]]
-        if inside:
+        if inside and not (ours.get("on_paper") and _on_paper(piece, ours["on_paper"])):
             own += (f"\nThe caption of words {inside[0]} to {inside[-1]} is set apart already: {json.dumps(_look_of(piece['props']))}"
                     + (", in the author's own wording." if piece.get("text") else "."))
     guide = GUIDE

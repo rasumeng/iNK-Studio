@@ -27,9 +27,15 @@
   #mark.left { left: 5.5%; }
   #mark.right { right: 5.5%; }
   @media (max-aspect-ratio: 5/8) { #mark { top: 7.4%; } }
+  /* The camcorder style's recording light and running time, under the mark. */
+  #rec { position: absolute; left: 5.5%; top: 7%; display: flex; align-items: center; gap: .45em; color: #fff;
+    font: 700 4.2vmin/1 "Bricolage Grotesque", system-ui, sans-serif; letter-spacing: .08em; text-shadow: 0 0 .3em #000; }
+  #rec[hidden] { display: none; }
+  #rec i { width: .7em; height: .7em; border-radius: 50%; background: #e5322d; box-shadow: 0 0 .3em #000a; }
+  @media (max-aspect-ratio: 5/8) { #rec { top: 12%; } }
   @media (max-aspect-ratio: 4/5) { #caption.High { top: 16%; } }
 </style>
-<div id="canvas"><img id="picture" alt=""><div id="title"></div><div id="caption" hidden></div><div id="mark" hidden>Edited by iNK Studio</div></div>
+<div id="canvas"><img id="picture" alt=""><div id="title"></div><div id="caption" hidden></div><div id="mark" hidden>Edited by iNK Studio</div><div id="rec" hidden><i></i><span></span></div></div>
 <script>
   const canvas = document.getElementById("canvas"), picture = document.getElementById("picture"),
     title = document.getElementById("title"), caption = document.getElementById("caption");
@@ -59,6 +65,17 @@
     if (place !== "Free") return look;
     const wide = Math.min(84, 2 * Math.min(p.caption_x, 100 - p.caption_x) - 4);
     return look + `left:${p.caption_x - wide / 2}%;right:auto;width:${wide}%;top:${p.caption_y}%;bottom:auto;transform:translateY(-50%)`;
+  }
+
+  // null puts it away again
+  function drawRec(text) {
+    const rec = document.getElementById("rec");
+    rec.hidden = text === null;
+    if (text === null) return;
+    title.hidden = picture.hidden = caption.hidden = true;
+    document.getElementById("mark").hidden = true;
+    canvas.style.backgroundColor = "";
+    rec.lastChild.textContent = "REC " + text;
   }
 
   function drawMark(side) {

@@ -91,7 +91,7 @@ STYLES = {
                                  "No slick movement."]),
     "notebook": _preset("Notebook card", "Your video in a card on a cream page, with words beside it.",
                         ("#F3EEE2", "#1B1A17", "#D9642C", "#2E6FD8"), ready=True, blocks=["notebook"],
-                        captions={"color": "#1b1a17"},  # dark with a light edge: read on the page and on the video
+                        on_paper="#1b1a17",  # the captions' colour while a page is behind them
                         habits=["The card comes three or four times, for a thought at a time, and the speaker fills the screen between.",
                                 "Calm: nothing else moves while a card is up."]),
 }
