@@ -122,6 +122,7 @@ def test_captions_keep_off_the_mouth_and_the_editor_knows_where_they_are():
 def test_a_missing_sign_in_says_what_to_do(monkeypatch):
     assert "run `claude`" in helper._plain("claude", "Authentication error")
     assert "limit" in helper._plain("codex", "You've hit your usage limit")
+    assert "internet" in helper._plain("claude", "API Error: Connection refused (ECONNREFUSED)")
     events = [{"type": "turn.failed", "error": {"message": "nope"}}]
     assert helper._read_codex(events) == ("", {}, "nope")
     done = [{"type": "item.completed", "item": {"type": "agent_message", "text": "{}"}},

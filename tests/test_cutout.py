@@ -91,6 +91,19 @@ def test_without_the_model_the_layer_is_in_front(client, files, red, monkeypatch
     assert all(_near(a(x, 270), b(x, 270)) for x in (60, 200, 340, 480))
 
 
+def test_a_cut_out_that_loses_the_face_is_not_used(client, files, person, red, monkeypatch, tmp_path):
+    monkeypatch.setattr(frame, "faces", lambda model, picture: [(600.0, 180.0, 60.0, 0.9)])  # on the right, which is cut away
+    front, _ = _project(client, files, red)
+    behind, video = _project(client, files, red, behind=True)
+    a, b = (_picture(_video(client, _render(client, p, "preview"), tmp_path), 1) for p in (front, behind))
+    assert all(_near(a(x, 270), b(x, 270)) for x in (60, 200, 340, 480))
+    url, ask = f"/api/projects/{behind['id']}/assets/{video['id']}/cutout", {"from_ms": 500, "to_ms": 1000}
+    client.post(url, params=ask)
+    _wait(client)
+    said = client.get(url, params=ask).json()
+    assert said["state"] == "error" and "cleanly" in said["error"]
+
+
 def test_the_editor_gets_a_cut_out_stretch(client, files, person, monkeypatch, root):
     saved, video = _project(client, files, behind=True)
     url = f"/api/projects/{saved['id']}/assets/{video['id']}/cutout"

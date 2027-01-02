@@ -93,6 +93,8 @@ def _plain(who, problem):
         return f"{name} is not signed in on the laptop: open a terminal there, run `{start}` and sign in, then try again"
     if any(w in low for w in ("limit", "429", "quota", "credit")):
         return f"{name} says you have reached a limit: {problem[:200]}"
+    if any(w in low for w in ("econn", "enotfound", "eai_again", "connection refused", "connection error", "unable to connect", "fetch failed", "stream disconnected")):
+        return f"{name} could not be reached: check the laptop's internet, then try again"
     return f"{name} could not answer: {problem[:300] or 'it said nothing'}"
 
 

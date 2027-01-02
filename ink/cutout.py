@@ -27,7 +27,8 @@ FPS = clip.FPS
 LONGEST = 60_000  # ms of one stretch for the editor, as long as a layer may be
 HIGH = 960  # the editor's copy is at most this high
 KEEP = 60  # cut-outs of one project; the oldest go
-DRAWN = 1  # a new number makes every cut-out again
+CHECKED = 10  # every so many frames the speaker's face is looked for in the cut-out
+DRAWN = 2  # a new number makes every cut-out again
 
 
 def model_path():
@@ -72,6 +73,27 @@ def _load():
     return alpha
 
 
+def _faces():
+    """A function that says how much of the largest face in a picture a cut-out of it kept, or None without a face."""
+    import numpy as np
+    model = frame._load()
+
+    def kept(picture, found):
+        high, wide = picture.shape[:2]
+        k = frame.SIDE / max(high, wide)
+        rows, columns = ((np.arange(int(n * k)) / k).astype(int) for n in (high, wide))
+        square = np.zeros((frame.SIDE, frame.SIDE, 3), "uint8")
+        square[:len(rows), :len(columns)] = picture[rows][:, columns, ::-1]
+        seen = frame.faces(model, square)
+        if not seen:
+            return None
+        x, y, width, _ = (n / k for n in max(seen, key=lambda face: face[2]))
+        r = width * 0.3
+        return float(found[max(0, int(y - r)):int(y + r) + 1, max(0, int(x - r)):int(x + r) + 1].mean())
+
+    return kept
+
+
 def _size(wide, high):
     share = min(1, SIDE / min(wide, high))
     return tuple(max(2, round(n * share / 2) * 2) for n in (wide, high))
@@ -93,7 +115,8 @@ def _keep(made, out):
 
 def mask(folder, asset, path, start, first, count, look, tell=lambda share: None):
     """A grey video of `count` frames, white where the speaker is: the frames from `first` on of the recording read from
-    `start` seconds, counted as sequence._segment counts them. look is sequence._look(path). Made once, then kept."""
+    `start` seconds, counted as sequence._segment counts them. look is sequence._look(path). Made once, then kept.
+    ValueError when it lost the speaker's face: a person without a head must not be shown."""
     out = Path(folder) / "cutouts" / f"{_name(asset, round(start, 4), first, count)}.mkv"
     if out.is_file():
         return out
@@ -101,7 +124,7 @@ def mask(folder, asset, path, start, first, count, look, tell=lambda share: None
     wide, high, _, fix, matrix = look
     w, h = _size(wide, high)
     convert = f":in_color_matrix={matrix}" if matrix else ""
-    alpha = _load()
+    alpha, kept, looked, lost = _load(), _faces(), 0, 0
     out.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out.parent, prefix=".tmp-", ignore_cleanup_errors=True) as tmp:
         made = Path(tmp) / "mask.mkv"
@@ -124,6 +147,8 @@ def mask(folder, asset, path, start, first, count, look, tell=lambda share: None
                     picture = np.frombuffer(raw, "uint8").reshape(h, w, 3)
                     for _ in range(1 if n else WARM):
                         found = alpha(picture)
+                    if n % CHECKED == 0 and (share := kept(picture, found)) is not None:
+                        looked, lost = looked + 1, lost + (share < 0.6)
                     # as RGB: grey video is read as full or as limited range by different filters
                     writing.stdin.write(np.repeat((found * 255).round().astype("uint8")[..., None], 3, axis=2).tobytes())
         except BaseException:
@@ -132,6 +157,8 @@ def mask(folder, asset, path, start, first, count, look, tell=lambda share: None
             raise
         if writing.returncode or not made.is_file():
             raise RuntimeError("the cut-out could not be written")
+        if lost > looked / 10:
+            raise ValueError("the speaker could not be cut out cleanly here, so this shows in front of them")
         _keep(made, out)
     return out
 
