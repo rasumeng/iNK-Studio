@@ -104,7 +104,9 @@ it may change the colours of the footage.
 
 `POST /api/stock/search {kind: "picture"|"clip", words, page}` answers `{hits: [{id, kind, preview, alt, seconds}], more}`;
 `POST /api/projects/{id}/assets/stock {kind, id}` downloads one of them and answers the new asset, whose `source` is
-`{"type": "import", "page": its address on Pixabay}`. Only when the author searches. Capabilities: `"stock"` is whether there is a key.
+`{"type": "import", "page": its address on Pixabay}`. Only when the author searches, or asks the
+animated edit for real pictures: then the proposal has `pictures: [{layer, start_ms, end_ms, kind, words, behind}]`, their layers are in
+`result`, and the `source` of each asset also has `words`, what it was found with. Capabilities: `"stock"` is whether there is a key.
 
 Extract copies the layers whose `over` is inside the stretch, with their assets (graphics with their code). No proposal operation touches layers, only an
 animated edit does; pause cutting, proposals and restore keep them.

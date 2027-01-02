@@ -10,7 +10,7 @@ from test_projects import _clip, _clips, _import, _new, _save, files  # noqa: F4
 from test_sequence import _pixel, _render, _video, _wait
 from test_server import client  # noqa: F401
 
-from ink import blocks, helper, motion, projects, recording, style
+from ink import blocks, helper, motion, projects, recording, stock, style
 from ink.reel import find_ffmpeg
 
 HEARD = {"words": [["Pelicans", 0.1], ["carry", 0.4], ["carry", 0.7], ["buckets.", 1.0], ["Gulls", 1.4], ["laugh.", 1.7]], "quiet": []}
@@ -337,3 +337,61 @@ def test_the_camcorder_picture_has_its_recording_light(client, files, tmp_path):
     raw = subprocess.run([find_ffmpeg(), "-v", "error", "-ss", "1.5", "-i", str(out), "-frames:v", "1", "-vf",
                           "crop=iw*0.4:ih*0.08:0:ih*0.09,format=rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
     assert any(r > 150 and g < 90 and b < 90 for r, g, b in zip(raw[::3], raw[1::3], raw[2::3]))
+
+
+@pytest.fixture
+def library(monkeypatch, files):
+    """A made-up Pixabay. What was searched for is kept."""
+    asked = []
+
+    def search(key, kind, text, page=1, wide=False):
+        asked.append((kind, text))
+        hits = [] if text == "nothing" else [{"id": n, "kind": kind, "preview": "", "alt": "", "seconds": None} for n in (11, 12, 13)]
+        return {"hits": hits, "more": False}
+
+    picked = []
+    monkeypatch.setattr(stock, "search", search)
+    monkeypatch.setattr(stock, "small", lambda hit: files["image"].read_bytes())
+    monkeypatch.setattr(stock, "fetch", lambda kind, hit: (picked.append(hit), (files["image"].read_bytes(), "https://pixabay.com/photos/made-up/"))[1])
+    return asked, picked
+
+
+SKY = {"from": 0, "to": 3, "kind": "picture", "words": "city skyline", "behind": True}
+
+
+def test_the_editor_chooses_a_real_picture_when_it_is_asked_to(client, root, files, editor, library, monkeypatch):
+    project, video, url = _setup(client, files)
+    monkeypatch.setitem(client.app.state.config, "pixabay_key", "made-up")
+    editor[1][:] = [{"shots": [], "pictures": [SKY]}, {"shots": [], "pictures": [{**SKY, "pick": 2}]}]
+    made = _ask(client, url, project["revision"], request="put a skyline behind me")
+    assert made["state"] == "ready", made["error"]
+    assert library == ([("picture", "city skyline")], [12])
+    assert "# Real pictures" in editor[0][0][0] and "Choose:" in editor[0][1][0] and editor[0][1][1] > editor[0][0][1]
+    layer = projects.track(made["result"], "layers")[0]
+    assert layer["behind"] and layer["place"] == "Full" and made["pictures"][0]["layer"] == layer["id"]
+    assets = {a["id"]: a for a in client.get(url).json()["assets"]}
+    assert assets[layer["asset_id"]]["source"]["words"] == "city skyline"
+
+    client.post(f"{url}/proposals/{made['id']}/apply", json={})
+    saved = client.get(url).json()
+    assert projects.track(saved, "layers")[0]["asset_id"] == layer["asset_id"]
+    # another one at that moment takes its place
+    editor[1][:] = [{"shots": [], "pictures": [{**SKY, "words": "quiet sea", "behind": False}]}]
+    again = _ask(client, url, saved["revision"], request="make it the sea")
+    assert '"city skyline", behind the speaker' in "".join(row[0] for row in editor[0])
+    layers = projects.track(again["result"], "layers")
+    assert [one["words"] for one in again["pictures"]] == ["quiet sea"] and len(layers) == 1 and "behind" not in layers[0]
+    # and a suggestion that is rejected leaves nothing behind
+    client.post(f"{url}/proposals/{again['id']}/reject", json={})
+    assert {a["source"].get("words") for a in client.get(url).json()["assets"]} == {None, "city skyline"}
+
+
+def test_no_real_picture_without_being_asked_or_when_there_is_none(client, files, editor, library, monkeypatch):
+    project, _, url = _setup(client, files)
+    monkeypatch.setitem(client.app.state.config, "pixabay_key", "made-up")
+    editor[1][:] = [{"shots": [], "pictures": [SKY]}]
+    made = _ask(client, url, project["revision"])
+    assert made["state"] == "ready" and made["pictures"] == [] and library == ([], [])
+    editor[1][:] = [{"shots": [], "pictures": [{**SKY, "words": "nothing"}]}]
+    made = _ask(client, url, project["revision"], request="a picture please")
+    assert made["state"] == "ready" and made["pictures"] == [] and "nothing was found" in made["summary"]

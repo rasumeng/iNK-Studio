@@ -72,7 +72,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
   `paint.py` or `graphics.html` un-approves finished videos edited this way, and no others
 - `ink/live.py`: marks moments while OBS records, over OBS's own WebSocket server on this laptop. The marks (`marks` in the job) become the first clips
 - `ink/usual.py`: the usual look new videos start with (`<jobs>/usual.json`)
-- `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches. Only the search words leave the
+- `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches or their request to the animated edit asks for real
+  pictures (then the editor picks, `pictures` in `ink/motion.py`, and the author can swap it). Only the search words leave the
   laptop, the key stays in `config.json` (never in a log, error or answer), and the page each came from is saved with the post
 - `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)
 - `ink/speak.py`: computer voices that read a generated reel (Pocket TTS, same install). Check a voice's own licence before

@@ -35,7 +35,8 @@ SENDS = ["your request", "the timeline: clip order, times, look settings and the
 
 ANIMATE_SENDS = ["your request", "the words heard in the videos and sounds on the timeline",
                  "small still frames of the video, without and with the graphics",
-                 "the graphics it drew before, when it changes them"]
+                 "the graphics it drew before, when it changes them",
+                 "small pictures of what Pixabay finds, when you ask for real pictures: only the search words go to Pixabay"]
 
 PROMPT = """You edit a short video as a timeline. Answer with one JSON object and nothing else:
 {"summary": "one or two plain sentences on what you changed and why", "ops": [...]}
