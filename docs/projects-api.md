@@ -168,6 +168,10 @@ Opaque strings. The editor may name new clips itself (`"c_" + crypto.randomUUID(
 | `GET /api/projects` | | `[{id, revision, name, ratio, saved_at, clips, duration_ms}]`, newest first |
 | `POST /api/projects` | `{}` or `{"name", "ratio"}` | the project, revision 1, one empty sequence track |
 | `GET /api/projects/{id}` | | the project with `assets` |
+| `DELETE /api/projects/{id}` | | `{id}`. It is set aside with all its files. 409 while the studio works on it |
+| `GET /api/projects/deleted` | | those set aside, as in the list, with `bytes` |
+| `POST /api/projects/deleted/{id}/restore` | | `{id}`, back in the list |
+| `DELETE /api/projects/deleted/{id}` | | `{id}`, removed for good with its imported copies and renders. Nothing does this on its own |
 | `PUT /api/projects/{id}` | `{base_revision, name, ratio, tracks}` | the project at its new revision |
 | `GET /api/projects/{id}/revisions` | | summaries, newest first |
 | `GET /api/projects/{id}/revisions/{n}` | | that revision, without `assets` |

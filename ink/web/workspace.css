@@ -11,6 +11,14 @@
 .project-picker [role=alert]:empty {display:none}
 .project-picker .type {overflow-wrap:anywhere}
 .project-picker .type:hover {border-color:var(--accent)}
+.project-row {position:relative}
+#view .project-row .type {padding-right:96px}
+.project-row > button {position:absolute;right:12px;top:50%;transform:translateY(-50%);min-height:44px}
+.project-undo {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.project-bin summary {min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--muted)}
+.project-gone {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.project-gone > span {flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
+.project-gone button {min-height:44px}
 .ws-project [role=status] {font-size:13px;color:var(--muted)}
 .ws-alerts .ws-row {flex-wrap:wrap}
 .ws-versions {display:grid;gap:8px}

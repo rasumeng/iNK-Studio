@@ -232,3 +232,26 @@ def test_a_save_tells_open_pages(client):
     before = client.worker.version
     _new(client)
     assert client.worker.version > before
+
+
+def test_a_deleted_project_can_be_restored_until_it_is_removed_for_good(client, files, root):
+    project = _new(client, name="Pelicans")
+    video = _import(client, project, files["video"]).json()
+    saved = _save(client, project, tracks=_clips(project, _clip(video, 0, 1500))).json()
+    url, bin = f"/api/projects/{project['id']}", "/api/projects/deleted"
+    part = client.post(f"{url}/tools/extract", json={"asset_id": video["id"], "in_ms": 0, "out_ms": 1000}).json()
+    client.worker.progress[f"proposal:{project['id']}:x"] = {"state": "running"}
+    assert client.delete(url).status_code == 409
+    client.worker.progress.clear()
+    assert client.delete(url).status_code == 200 and client.get(url).status_code == 404
+    assert [p["id"] for p in client.get("/api/projects").json()] == [part["id"]]
+    gone = client.get(bin).json()
+    assert [p["name"] for p in gone] == ["Pelicans"] and gone[0]["bytes"] > files["video"].stat().st_size
+    assert client.post(f"{bin}/{project['id']}/restore").status_code == 200
+    assert client.get(url).json() == saved and client.get(bin).json() == []
+    assert client.delete(f"{bin}/{project['id']}").status_code == 404  # only a deleted one is removed
+    client.delete(url)
+    assert client.delete(f"{bin}/{project['id']}").status_code == 200
+    assert client.get(bin).json() == [] and not list((root / ".projects").rglob(f"*{project['id']}*"))
+    assert client.get(f"/api/projects/{part['id']}/assets/{video['id']}/media").status_code == 200
+    assert files["video"].is_file() and client.delete(f"{bin}/..").status_code in (404, 405)

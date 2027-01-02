@@ -29,7 +29,7 @@ WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 34  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 35  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1314,6 +1314,24 @@ def create_app(config=None, run=None, token=None, pairing=None):
         if set(payload) - {"name", "ratio"}:
             raise HTTPException(400, "a new project takes a name and a ratio")
         return _project(lambda: projects.create(root, **payload), changed=True)
+
+    @app.get("/api/projects/deleted")
+    def projects_deleted():
+        return _project(projects.deleted, root)
+
+    @app.delete("/api/projects/deleted/{project_id}")
+    def project_remove(project_id: str):
+        return _project(projects.remove, root, project_id, changed=True)
+
+    @app.post("/api/projects/deleted/{project_id}/restore")
+    def project_undelete(project_id: str):
+        return _project(projects.undelete, root, project_id, changed=True)
+
+    @app.delete("/api/projects/{project_id}")
+    def project_delete(project_id: str):
+        if any(f":{project_id}:" in name and p.get("state") in ("queued", "running") for name, p in list(worker.progress.items())):
+            raise HTTPException(409, "the studio is still working on this project: wait until it is done, then delete it")
+        return _project(projects.delete, root, project_id, changed=True)
 
     @app.get("/api/projects/{project_id}")
     def project_load(project_id: str):

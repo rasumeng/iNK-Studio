@@ -430,6 +430,62 @@ def listing(root):
     return sorted(found, key=lambda p: p["saved_at"], reverse=True)
 
 
+def _trash(root):
+    return Path(root) / ".projects" / ".deleted"
+
+
+def _trashed(root, project_id):
+    folder = _trash(root) / project_id
+    if PROJECT_ID.fullmatch(project_id) and folder.is_dir():
+        return folder
+    raise LookupError("there is no such deleted project")
+
+
+def _move(folder, out):
+    out.parent.mkdir(exist_ok=True)
+    try:
+        jobs.replace(folder, out)
+    except PermissionError:  # Windows, while a file in it is being watched
+        raise Conflict("something in this project is in use: close it everywhere, then try again") from None
+
+
+def delete(root, project_id):
+    """Set a project aside, with its videos, until it is restored or removed for good."""
+    with lock:
+        folder = _folder(root, project_id)
+        _move(folder, _trash(root) / project_id)
+    return {"id": project_id}
+
+
+def deleted(root):
+    """Every project set aside, with the bytes its files take."""
+    found = []
+    for folder in _trash(root).iterdir() if _trash(root).is_dir() else []:
+        try:
+            found.append({**_summary(_latest(_trashed(root, folder.name))),
+                          "bytes": sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())})
+        except (OSError, ValueError, LookupError, KeyError, TypeError):
+            continue
+    return sorted(found, key=lambda p: p["saved_at"], reverse=True)
+
+
+def undelete(root, project_id):
+    with lock:
+        _move(_trashed(root, project_id), Path(root) / ".projects" / project_id)
+    return {"id": project_id}
+
+
+def remove(root, project_id):
+    """Remove a deleted project for good: its edits, what was copied into it and its finished videos. Recordings that
+    stayed in their own folder are not touched, and neither is a project that was made from one of its moments."""
+    with lock:
+        gone = _trash(root) / f".gone-{project_id}"
+        shutil.rmtree(gone, ignore_errors=True)
+        _move(_trashed(root, project_id), gone)
+    shutil.rmtree(gone, ignore_errors=True)
+    return {"id": project_id}
+
+
 def _replace_latest(folder, base, make):
     """A new revision from make(assets), only if base is still the latest. Call with the lock held."""
     current = _latest(folder)

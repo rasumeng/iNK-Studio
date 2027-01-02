@@ -89,7 +89,7 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/extras.py`, `ink/data/songs.json`: mood, caption, songs
 - `ink/jobs.py`: job folders and stage caching; `ink/cli.py`: the `ink` command
 - `ink/projects.py`: saved projects of the local editor (`<jobs>/.projects`), revision-checked, separate from jobs.
-  Contract in `docs/projects-api.md`. Its `layers` track is tied to recording time (`projects.placed`),
+  Deleting one sets it aside in `.projects/.deleted`; only the author removes it for good. Contract in `docs/projects-api.md`. Its `layers` track is tied to recording time (`projects.placed`),
   `music` under the sound rule above
 - `ink/sequence.py`, `ink/templates/sequence.html`: preview and export of a saved project. An export leaves sound files
   silent unless the author says each is their own reading. Never approved, sent or put in the vault. Not hashed:
