@@ -262,3 +262,11 @@ def test_a_style_sets_the_captions_unless_the_author_chose():
     assert style.captioned({**props, "caption_color": "#00ff00"}, style.STYLES["camcorder"])["caption_color"] == "#00ff00"
     for one in style.STYLES.values():
         projects._props(style.captioned(props, one))
+
+
+@pytest.mark.parametrize("name", list(style.STYLES))
+def test_the_colours_of_every_style_are_kept_and_others_are_not(name):
+    chosen = style.STYLES[name]
+    look = {"color": chosen["captions"]["color"], "mark": "#123456"}
+    motion._keep_colours(look, chosen)
+    assert look == {"color": chosen["captions"]["color"]}

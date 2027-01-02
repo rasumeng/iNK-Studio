@@ -88,7 +88,7 @@ def capabilities():
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
             "kinds": ["video", "audio", "image"], "references": ["job", "video"], "render": True, "renders": ["preview", "export"], "proposals": True,
             "strip": {"frames": STRIP, "steps": STEPS}, "words": True, "pauses": True, "cancel": True, "moments": True, "framing": True, "graphics": True,
-            "ease": EASE / clip.FPS, "mark": True, "styles": style.listed(),
+            "ease": EASE / clip.FPS, "mark": True, "behind": True, "styles": style.listed(),
             "props": {**{k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in NUMBERS.items()},
                       **{k: {"default": v[0], "choices": list(v)} for k, v in CHOICES.items()},
                       **{k: {"default": v} for k, v in COLORS.items()}, "text": {"default": ""}}}
@@ -205,7 +205,7 @@ def _layer(given, assets, used):
         found = assets.get(of) if isinstance(of, str) else None
         return found if found and found["kind"] in kinds else None
 
-    _keys(given, ("id", "asset_id", "over", "in_ms", "out_ms", "place", "captions"), "a layer")
+    _keys(given, ("id", "asset_id", "over", "in_ms", "out_ms", "place", "captions", "behind"), "a layer")
     shown = asset(given.get("asset_id"), ("video", "image"))
     if not shown:
         raise ValueError("a layer shows a video or picture of this project")
@@ -221,15 +221,18 @@ def _layer(given, assets, used):
         raise ValueError("over names a video or sound of this project and a time in it, in whole milliseconds")
     if under["source"]["type"] == "graphic":
         raise ValueError("a graphic is a layer")
-    captions = given.get("captions", True)
-    if type(captions) is not bool:
-        raise ValueError("captions is true or false")
+    captions, behind = given.get("captions", True), given.get("behind", False)
+    if type(captions) is not bool or type(behind) is not bool:
+        raise ValueError("captions and behind are true or false")
     place = given.get("place", "Full")
     if not isinstance(place, str) or place not in PLACES:
         raise ValueError(f"place must be one of: {', '.join(PLACES)}")
+    if behind and place != "Full":
+        raise ValueError("only a layer that fills the screen can be behind the speaker")
     return {"id": _id(given.get("id"), "c", used), "asset_id": shown["id"],
             "over": {"asset_id": under["id"], "at_ms": at}, "in_ms": start, "out_ms": end, "place": place,
-            **({} if captions else {"captions": False})}  # stored only when false: an old project saves unchanged
+            **({} if captions else {"captions": False}),  # stored only when it says something: an old project saves unchanged
+            **({"behind": True} if behind else {})}
 
 
 def _song(given, assets, used):
@@ -522,15 +525,15 @@ def _add(folder, asset):
         jobs._write(folder / "assets.json", jobs._dump([*_assets(folder), asset]))
 
 
-def import_asset(root, config, project_id, uploaded, name):
-    """Keep an uploaded file, which is moved into the project."""
+def import_asset(root, config, project_id, uploaded, name, page=None):
+    """Keep an uploaded file, which is moved into the project. page: where on the web it came from."""
     folder = _folder(root, project_id)
     about, asset_id = inspect(uploaded), _new_id("a")
     ending = about.pop("ending")
     name = _text(Path(name.replace("\\", "/")).name[:200] or f"{about['kind']}.{ending}", "name", 200)
     (folder / "media").mkdir(exist_ok=True)
     asset = {"id": asset_id, "name": name, **about, "bytes": Path(uploaded).stat().st_size,
-             "source": {"type": "import"}, "file": f"{asset_id}.{ending}"}
+             "source": {"type": "import", **({"page": page} if page else {})}, "file": f"{asset_id}.{ending}"}
     jobs.replace(uploaded, folder / "media" / asset["file"])
     _add(folder, asset)
     return asset_view(root, config, project_id, asset)

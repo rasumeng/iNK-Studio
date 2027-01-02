@@ -96,7 +96,7 @@ def test_a_render_is_cancelled_waiting_or_running(client, root, files, monkeypat
     _, _, url = _setup(client, files, monkeypatch)
     running, gate = threading.Event(), threading.Event()
 
-    def slow(tmp, doc, sources, record, tell, heard, looks, side):
+    def slow(tmp, doc, sources, record, tell, *more):
         running.set()
         gate.wait(30)
         tell(0.5)

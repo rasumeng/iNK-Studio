@@ -47,6 +47,13 @@ def grade(chosen):
     return GRADES.get(chosen, "")
 
 
+SPEEDS = {"slowed": 0.8}  # the whole video plays at this speed, words and graphics with it: 30 pictures a second become 24
+
+
+def speed(chosen):
+    return SPEEDS.get(chosen, 1)
+
+
 # The styles the author can choose for a project. "ready" is whether its own look can be made yet.
 STYLES = {
     "calm": {**CALM, "about": "Your own: serif titles, warm amber, quiet movement.", "ready": True, "needs": []},
@@ -66,7 +73,7 @@ STYLES = {
                            blocks=["glow"], motion={"enter": 0.8, "exit": 0.5, "ease": "cubic-bezier(.22,1,.36,1)"},
                            habits=["Slow and quiet: short glowing lines, and few of them.",
                                    "Full-screen pictures of places and things move slowly, never pop."]),
-    "slowed": _preset("Slowed sermon", "One big word at a time on a faded, grainy picture.",
+    "slowed": _preset("Slowed sermon", "One big word at a time on a faded, grainy picture, played a little slower.",
                       ("#0B0B0C", "#F2F0EB", "#E9E4D8", "#A8A29A"), "Anton", ready=True,
                       captions={"style": "Word", "place": "Free", "y": 66},
                       motion={"enter": 0.7, "exit": 0.5, "ease": "cubic-bezier(.22,1,.36,1)"},
@@ -104,7 +111,7 @@ def captioned(props, style):
 
 def listed():
     """What the page needs to offer the styles."""
-    return [{"id": i, **{k: s[k] for k in ("name", "about", "needs", "ready")}} for i, s in STYLES.items()]
+    return [{"id": i, **{k: s[k] for k in ("name", "about", "needs", "ready")}, "speed": speed(i)} for i, s in STYLES.items()]
 
 
 def load(root, chosen="calm"):

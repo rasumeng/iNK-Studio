@@ -248,6 +248,8 @@
 .ws-moments progress {width:100%;accent-color:var(--accent)}
 .ws-moments a {color:var(--accent);padding:6px}
 .ws-overlay {position:absolute;inset:0;pointer-events:none;isolation:isolate}
+.ws-canvas:is([data-look=documentary],[data-look=slowed]) .ws-overlay::before {content:"";position:absolute;inset:0;z-index:-1;
+  background:radial-gradient(farthest-corner,transparent 45%,#0008)}
 .ws-overlay :is(img,video) {object-fit:cover;border-radius:0}
 .ws-layers {position:relative;height:44px;margin-bottom:4px;overflow:hidden}
 .workspace .ws-layers .ws-segment {position:absolute;height:100%;background-size:cover;background-position:center;cursor:grab}
@@ -266,6 +268,8 @@
 .ws-tools label.ws-only {display:flex;align-items:center;gap:8px;cursor:pointer}
 .workspace .ws-only input {width:20px;min-height:20px;accent-color:var(--accent)}
 .ws-overlay canvas {position:absolute;object-fit:cover}
+.ws-canvas .ws-overlay .ws-speaker {translate:0 var(--split,0px)}
+.ws-canvas .ws-overlay .ws-speaker:not(.ws-follow) {inset:0;width:100%;height:100%}
 .workspace .ws-layers .ws-graphic {background:#574480;color:white;border:1px solid #bfa9fa}
 .ws-ideas {margin:0;padding-left:1.2em}
 .ws-ideas span {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -286,3 +290,43 @@
 .ws-canvas.ws-guide::after {content:"";position:absolute;inset-block:0;left:50%;width:1px;background:white;pointer-events:none}
 .ws-inspector textarea {max-width:100%;min-width:0}
 .ws-inspector input[type=color] {max-width:100%}
+
+.ws-output.ws-picker {width:min(92vw,820px);overscroll-behavior:contain}
+.ws-picker>.ws-row {justify-content:space-between;margin-bottom:12px;flex-wrap:wrap}
+.ws-picker input {flex:1;min-width:145px}
+.ws-styles,.ws-stock {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
+.ws-stock {grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
+.workspace .ws-stock button {padding:3px;position:relative;overflow:hidden}
+.ws-stock img {display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px}
+.ws-stock span {position:absolute;right:7px;bottom:7px;background:#111c;color:white;padding:2px 6px;border-radius:4px}
+.workspace .ws-styles button {display:flex;flex-direction:column;gap:5px;text-align:left;padding:9px;overflow-wrap:anywhere}
+.ws-styles small {color:var(--muted)}
+.ws-styles [aria-checked=true] {box-shadow:inset 0 0 0 2px var(--accent);background:var(--accent-bg)}
+.ws-styles [aria-checked=true] b:first-of-type::after {content:" · Selected";color:var(--accent)}
+.ws-style-button {display:flex;align-items:center;gap:9px}
+.ws-style-button .ws-swatch {width:44px}
+.ws-swatch {
+  --sky:radial-gradient(circle at 72% 33%,#ffedbd 0 7%,transparent 7.5%),linear-gradient(165deg,transparent 60%,#405557 61%),linear-gradient(#86a7b3,#f3ba8d);
+  display:block;width:100%;aspect-ratio:2.5;position:relative;overflow:hidden;container-type:inline-size;
+  background:var(--sky);border-radius:6px;color:white;text-align:center
+}
+.ws-swatch::before,.ws-swatch::after {position:absolute;inset:0;display:grid;place-content:center;font:bold 8cqw/1 var(--sans)}
+.ws-swatch:is([data-style=behind],[data-style=collage],[data-style=camcorder]) i {
+  position:absolute;inset:20% 31% -10%;background:radial-gradient(ellipse 22% 32% at 50% 34%,#202630 98%,transparent),
+    radial-gradient(ellipse 49% 43% at 50% 100%,#202630 98%,transparent)
+}
+.ws-swatch[data-style=behind]::before {content:"MOVE";font-size:30cqw;letter-spacing:-.06em}
+.ws-swatch[data-style=collage] {background:#bd6244}
+.ws-swatch[data-style=collage]::before {content:"";background:#eddfbf;clip-path:polygon(0 42%,22% 28%,26% 33%,49% 19%,55% 22%,100% 0,100% 74%,72% 85%,68% 80%,0 100%)}
+.ws-swatch[data-style=collage] i {filter:drop-shadow(1cqw 0 white) drop-shadow(-1cqw -1cqw white)}
+.ws-swatch:is([data-style=page],[data-style=notebook]) {background:#f6ecd7;color:#382c23}
+.ws-swatch[data-style=page]::before {content:"";inset:12% 18%;background:repeating-linear-gradient(#695c4b 0 1cqw,transparent 1cqw 5cqw)}
+.ws-swatch[data-style=page]::after {content:"one bright day";inset:36% 20%;background:#ffda68;font:italic 8cqw Georgia}
+.ws-swatch[data-style=documentary]::after {content:"We came home.";background:#10233488;text-shadow:0 0 3cqw white}
+.ws-swatch[data-style=slowed]::after {content:"Still";font:italic 24cqw Georgia;background:repeating-radial-gradient(#fff3 0 .4px,#332d3522 .6px 1px) 0 0/3px 4px,#998e8555}
+.ws-swatch[data-style=verse] {background:#23202a}
+.ws-swatch[data-style=verse]::before {content:"in the";bottom:35%;font:9cqw Georgia}
+.ws-swatch[data-style=verse]::after {content:"light";top:24%;font:italic 13cqw Georgia;color:#efc772}
+.ws-swatch[data-style=camcorder]::after {content:"a summer ago";padding-top:25%;color:#ffe868;background:#f1d8b333;text-shadow:0 1px 2px #111;font:5cqw monospace}
+.ws-swatch[data-style=notebook]::before {content:"";inset:11% 51% 11% 6%;background:var(--sky);border:2cqw solid white;transform:rotate(-5deg)}
+.ws-swatch[data-style=notebook]::after {content:"That day";left:48%;font:italic 9cqw Georgia}

@@ -107,6 +107,8 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/blocks.py`: ready-made shots of the styles (highlighted page, verse card, notebook card, torn paper, glowing line,
   huge word). The AI editor names one and the word numbers, the studio writes the code, so the words are the said ones.
   A style also sets how captions look and may grade the footage (`style.GRADES`, drawn in `ink/sequence.py`)
+- `ink/cutout.py`: cuts the speaker out of a project's video (Robust Video Matting, GPL-3.0, so it is downloaded to
+  `~/.cache/ink-studio` when the author asks and never bundled), for layers with `behind`. Not hashed: raise `DRAWN` there to cut out again
 - `ink/framing.py`: where the speaker is in a project's video (`fit` `follow`), with `ink/frame.py`
 - `ink/proposals.py`: edit operations Claude or Codex propose for a project, applied only by the author. No operation from a
   model may carry text. Only what `SENDS` lists leaves the laptop
