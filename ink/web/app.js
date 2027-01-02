@@ -375,11 +375,35 @@ async function libraryScreen(refresh) {
       button.setAttribute("aria-pressed", String(selected));
     }
     list.replaceChildren();
+    list.classList.toggle("post-board", label === "All");
+    if (label === "All" && entries.some(matches)) {
+      // Keep the board and the filters on the same definitions. A job can
+      // briefly be approved before its vault copy appears.
+      const lanes = [...filters.slice(2), filters[1], ["Approved", post => !post.id && post.state === "approved"]];
+      for (const [label, accepts] of lanes) {
+        const inLane = post => matches(post) && accepts(post);
+        const count = entries.filter(inLane).length;
+        const extra = label === "Draft" || label === "Approved";
+        if (extra && !count) continue;
+        const title = label === "Ready to post" ? "Ready" : label === "Draft" ? "Drafts" : label;
+        const lane = el("section", { class:extra ? "post-lane supplemental" : "post-lane", "aria-label":title },
+          el("h2", {}, title, el("small", { text:count })));
+        appendGroups(lane, inLane, title);
+        if (!count) lane.append(el("p", { class:"muted", text:"No posts in this column." }));
+        list.append(lane);
+      }
+    } else appendGroups(list, matches, label);
+    if (!list.childElementCount && query) {
+      list.append(el("p", { role: "status", text: "No matching titles in this filter." }));
+    } else if (!list.childElementCount) list.append(el("div", { class: "start" },
+      el("p", { text: empty }), el("a", { href: "#/studio", text: "Start a post" })));
+  }
+  function appendGroups(container, include, lane) {
     for (const { key, parents, clips } of groups.values()) {
-      const visible = clips.filter(matches);
-      const rows = parents.filter(matches).map(post => projectCard({ ...post, recording: post.recording || !!clips.length }));
+      const visible = clips.filter(include);
+      const rows = parents.filter(include).map(post => projectCard({ ...post, recording: post.recording || !!clips.length }));
       if (!visible.length) {
-        list.append(...rows);
+        container.append(...rows);
         continue;
       }
       const name = sources.get(key)?.title || parents[0]?.title || key;
@@ -388,11 +412,12 @@ async function libraryScreen(refresh) {
       const caption = rows.length ? count : count + " from " + name;
       let heading = el("strong", { class: "small", text: caption });
       if (visible.length > 3) {
-        children.hidden = !expanded.has(key);
-        heading = el("button", { class: "back", "data-group": key, onclick: () => {
+        const groupId = lane + "/" + key;
+        children.hidden = !expanded.has(groupId);
+        heading = el("button", { class: "back", "data-group": groupId, onclick: () => {
           children.hidden = !children.hidden;
-          if (children.hidden) expanded.delete(key);
-          else expanded.add(key);
+          if (children.hidden) expanded.delete(groupId);
+          else expanded.add(groupId);
           update();
         } });
         function update() {
@@ -401,12 +426,8 @@ async function libraryScreen(refresh) {
         }
         update();
       }
-      list.append(el("section", { class: "collection", "aria-label": name }, rows, heading, children));
+      container.append(el("section", { class: "collection", "aria-label": name }, rows, heading, children));
     }
-    if (!list.childElementCount && query) {
-      list.append(el("p", { role: "status", text: "No matching titles in this filter." }));
-    } else if (!list.childElementCount) list.append(el("div", { class: "start" },
-      el("p", { text: empty }), el("a", { href: "#/studio", text: "Start a post" })));
   }
   for (const filter of filters) {
     const [label, matches] = filter;
@@ -415,7 +436,7 @@ async function libraryScreen(refresh) {
   }
   show(filters.find(([label]) => label === libraryFilter) || filters[0]);
   return [el("section", { class: "library" },
-    el("div", { class: "v-head" }, el("h1", {}, "Post ", el("em", {}, "library")),
+    el("div", { class: "v-head" }, el("h1", {}, "Posts"),
       el("a", { href: "#/videos" }, "Folders"), el("a", { href: "#/post" }, "Publish"),
       el("a", { href: "#/activity" }, "Activity"), el("a", { href: "#/studio" }, "Text posts")), search, controls, list)];
 }
@@ -1720,8 +1741,8 @@ function editorPreference() {
 async function settingsScreen() {
   const [profile, look, posting] = await Promise.all([api("/api/profile"), videoDefaults(), bufferSettings()]);
   return [el("section", { class: "preferences" },
-    el("div", { class: "v-head" }, el("h1", {}, "Studio ", el("em", {}, "settings"))),
-    el("a", { href: "#/videos", class: "open-editor" }, "Videos"), el("a", { href: "#/post", class: "open-editor" }, "Publish"),
+    el("div", { class: "v-head" }, el("h1", {}, "Settings"),
+      el("a", { href: "#/videos" }, "Videos"), el("a", { href: "#/post" }, "Publish")),
     el("div", { class: "preferences-grid" },
       el("div", { class: "preference-stack" },
         el("section", { class: "preference" }, ...posting),
