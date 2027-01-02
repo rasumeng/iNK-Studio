@@ -28,37 +28,111 @@ async function openWorkspace(id) {
   const create = el("button", { class: "btn", text: "Choose video", onclick: () => picker.click() });
   const maxSize = limits.max_import_bytes >= 1e9 ? (limits.max_import_bytes / 1e9) + " GB" : (limits.max_import_bytes / 1e6) + " MB";
   const status = el("p", { role: "alert" });
-  const undo = el("p", { class:"project-undo", role:"status" });
-  const bin = el("details", { class:"project-bin", hidden:true });
-  // Deleting only sets a project aside, so a mistaken tap costs nothing.
-  async function change(path, method, done, button) {
-    button.disabled = true;
-    status.textContent = "";
-    undo.replaceChildren();
-    try {
-      await api(PROJECTS + "/" + path, { method });
-      done?.();
-      await root.refreshProjects();
-    } catch (error) {
-      status.textContent = error.message;
-      button.disabled = false;
-    }
-  }
-  const act = (text, label, run) => el("button", { type:"button", class:"chip", text, "aria-label":label, onclick:e => run(e.currentTarget) });
-  const restore = (p, text = "Restore") => act(text, text + " " + p.name, button => change("deleted/" + p.id + "/restore", "POST", null, button));
-  const discard = p => act("Delete", "Delete " + p.name, button => change(p.id, "DELETE", () => {
-    undo.replaceChildren("Deleted “" + p.name + "”. ", restore(p, "Undo"));
-    undo.querySelector("button").focus();
-  }, button));
+  const summary = el("summary");
+  const rows = el("div");
+  const bin = el("details", { class:"project-bin", hidden:true }, summary, rows);
+  const undo = el("div", { class:"project-undo", hidden:true });
+  const message = el("span", { role:"status" });
+  const error = el("span", { role:"alert" });
+  const heading = el("h2", { id:"erase-title" });
+  const warning = el("p", { role:"alert" });
+  const cancel = el("button", { class:"chip", text:"Cancel", autofocus:true, onclick:() => dialog.close() });
+  const erase = el("button", { class:"erase", text:"Delete for good" });
+  const dialog = el("dialog", { class:"project-confirm", "aria-labelledby":"erase-title", "aria-describedby":"erase-copy" },
+    heading, el("p", { id:"erase-copy", text:"Its edits, the copies of files you imported into it and the videos made from it are removed. Videos you downloaded and recordings in your folders stay. This cannot be undone." }),
+    warning, el("div", { class:"project-actions" }, cancel, erase));
+
+  const name = p => p.name || "Untitled project";
   const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(bytes / 1e6)) + " MB";
+  const act = (p, text, run) => el("button", { type:"button", class:"chip", text,
+    "data-action":text + p.id, "aria-label":text + " " + name(p), onclick:run });
+  function focusAction(key) {
+    const target = [...root.querySelectorAll("[data-action]")].find(node => node.dataset.action === key);
+    if (target?.getClientRects().length) target.focus();
+    else (bin.hidden ? search : summary).focus();
+  }
+  let pending = false, disposed = false, selected;
+  function dismiss() {
+    undo.hidden = true;
+    message.textContent = error.textContent = "";
+    if (undo.dataset.id) focusAction("Open" + undo.dataset.id);
+    else search.focus();
+    delete undo.dataset.id;
+  }
+  const close = el("button", { class:"project-icon", text:"×", "aria-label":"Dismiss message", onclick:dismiss });
+  function notice(action) {
+    undo.replaceChildren(el("div", {}, message, error), ...(action ? [action] : []), close);
+    undo.hidden = false;
+  }
+  async function change(p, mode) {
+    if (pending || disposed) return;
+    pending = true;
+    const restore = mode === "restore";
+    const path = mode === "delete" ? p.id : "deleted/" + p.id + (restore ? "/restore" : "");
+    error.textContent = warning.textContent = "";
+    try {
+      await api(PROJECTS + "/" + path, { method:restore ? "POST" : "DELETE" });
+      if (disposed) return;
+      if (mode === "delete") {
+        const back = act(p, "Undo", () => change(p, "restore"));
+        undo.dataset.id = p.id;
+        notice(back);
+        message.textContent = "Deleted “" + name(p) + "”.";
+        back.focus({ preventScroll:true });
+      } else {
+        if (mode === "erase") dialog.close();
+        if (undo.dataset.id === p.id || !undo.dataset.id) {
+          undo.hidden = true;
+          delete undo.dataset.id;
+          message.textContent = "";
+        }
+      }
+    } catch (err) {
+      if (dialog.open) warning.textContent = err.message;
+      else {
+        if (undo.hidden) notice();
+        error.textContent = err.message;
+      }
+      return;
+    } finally {
+      pending = false;
+    }
+    // Undo must be available even while the list requests are in flight.
+    await root.refreshProjects();
+    if (!disposed && restore && document.activeElement === document.body) focusAction("Open" + p.id);
+  }
+  function confirmErase(p) {
+    if (pending) return;
+    selected = p;
+    heading.textContent = "Delete “" + name(p) + "” for good?";
+    erase.setAttribute("aria-label", "Delete for good “" + name(p) + "”");
+    warning.textContent = "";
+    dialog.showModal();
+  }
+  erase.onclick = () => change(selected, "erase");
+  dialog.onclose = () => {
+    if (!disposed && !dialog.open) focusAction("Delete for good" + selected.id);
+  };
+  function discard(p) {
+    const button = act(p, "Delete", () => change(p, "delete"));
+    button.className = "project-icon";
+    button.title = "Delete project";
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7");
+    svg.append(path);
+    button.replaceChildren(svg);
+    return button;
+  }
   function showBin(gone) {
     bin.hidden = !gone.length;
-    bin.replaceChildren(el("summary", { text:"Recently deleted (" + gone.length + ")" }), ...gone.map(p => el("div", { class:"project-gone" },
-      el("span", {}, el("strong", { text:p.name }), el("span", { class:"small", text:size(p.bytes) + " · " + projectSummary(p) })),
-      restore(p), act("Delete for good", "Delete " + p.name + " for good", button => {
-        if (confirm("Delete “" + p.name + "” for good? Its edits, the copies of files you imported into it and the videos made from it are removed. Videos you downloaded and recordings in your folders stay. This cannot be undone."))
-          change("deleted/" + p.id, "DELETE", null, button);
-      }))));
+    summary.textContent = "Recently deleted (" + gone.length + ")";
+    rows.replaceChildren(...gone.map(p => el("div", { class:"project-gone" },
+      el("span", {}, el("strong", { text:name(p) }), el("span", { class:"small", text:size(p.bytes) + " · " + projectSummary(p) })),
+      el("div", { class:"project-actions" }, act(p, "Restore", () => change(p, "restore")),
+        act(p, "Delete for good", () => confirmErase(p))))));
   }
   const progress = el("progress", { hidden:true, "aria-label":"Creating project" });
   const search = el("input", { type:"search", class:"text", placeholder:"Search projects", "aria-label":"Search projects" });
@@ -114,7 +188,7 @@ async function openWorkspace(id) {
         el("p", { text:"Choose or drop a video up to " + maxSize + " for the timeline." +
           (limits.moments ? " Open Words to find moments and save each one as a new project." : "") })),
       el("a", { href:"#/upload", text:"Upload for clips" }), el("a", { href:"#/videos", text:"Browse videos" })),
-    el("div", { class:"studio-heading" }, el("h2", { text:"Saved projects" }), search), undo, count, list, bin);
+    el("div", { class:"studio-heading" }, el("h2", { text:"Saved projects" }), search), count, list, bin, undo, dialog);
 
   let request = 0;
   root.refreshProjects = async () => {
@@ -122,22 +196,24 @@ async function openWorkspace(id) {
     try {
       const [projects, gone] = await Promise.all([api(PROJECTS), api(PROJECTS + "/deleted")]);
       if (mine !== request) return;
-      const focus = list.querySelector("a:focus")?.href;
+      const active = document.activeElement;
+      const focus = (list.contains(active) || rows.contains(active)) && active.dataset.action;
       showBin(gone);
-      list.replaceChildren(...projects.map(p => el("div", { class:"project-row" }, el("a", { class: "type", href: "#/workspace/" + p.id, title:new Date(p.saved_at).toLocaleString() },
+      list.replaceChildren(...projects.map(p => el("div", { class:"project-row" }, el("a", { class: "type", "data-action":"Open" + p.id, href: "#/workspace/" + p.id, title:new Date(p.saved_at).toLocaleString() },
         el("span", { class:"project-format", "aria-hidden":"true" }, el("span", { style:"aspect-ratio:" + (limits.ratios.includes(p.ratio) ? p.ratio.replace(":", "/") : "1") })),
         el("span", { class: "t" }, el("strong", { text: p.name || "Untitled project" }),
           el("span", { class: "small", text: projectSummary(p) }))), discard(p))));
       filter();
 
-      if (focus) [...list.querySelectorAll("a")].find(a => a.href === focus)?.focus({ preventScroll: true });
+      if (focus) focusAction(focus);
+      if (active === summary && bin.hidden) search.focus();
     } catch (error) {
       if (error instanceof NotPaired) { if (!root.isConnected) throw error; }
       status.textContent = error.message;
     }
   };
   root.canLeave = () => !create.disabled;
-  root.dispose = () => { request++; };
+  root.dispose = () => { disposed = true; request++; dialog.close(); };
   await root.refreshProjects();
   return root;
 }

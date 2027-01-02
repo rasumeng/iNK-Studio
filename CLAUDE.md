@@ -130,6 +130,10 @@ A job folder holds `original.txt`, `job.json`, `analysis.json`, `storyboard.json
 ## Working with Codex
 
 Claude does the backend and orchestrates; Codex does UI and UX design in `ink/web/` (rules in `AGENTS.md`).
+**Codex decides every change to how the studio looks or works on screen, however small**: one button, one label or one
+moved control goes to Codex too. An implementation with a part on screen is not done, and not merged, until Codex has designed
+that part. Claude never ships a placeholder.
+
 Hand it one task at a time with `tools/codex_ui.py`, then review the diff, run the tests and look at screenshots
 before committing. The script never commits. From the ChatGPT app, Codex may commit `ink/web/` files on a `codex/<topic>`
 branch; review it the same way (no poems, names or handles in images or sample text), then merge.
@@ -141,7 +145,7 @@ branch; review it the same way (no poems, names or handles in images or sample t
 - Model: `gpt-6-luna` for small CSS or copy fixes, the default `gpt-6.2-sol` for most work, `gpt-6.3-astra` for
   designing a new screen.
 - Corrections go to the same session with `--resume`; a new task starts a new one.
-- Fix it yourself when the brief would be longer than the change.
+- Claude edits `ink/web/` itself only where nothing on screen changes: wiring, a crash, an API field or version.
 
 ## Merging
 
