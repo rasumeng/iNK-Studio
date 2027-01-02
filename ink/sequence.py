@@ -138,7 +138,7 @@ def prepare(root, config, project_id, number, kind, own_audio=(), mark=False):
     captioned = {c["asset_id"] for c in clips if c["asset_id"] and c["props"].get("captions") == "On"}
     fixed = {i: f for i in sorted(captioned) if (f := words.fixes(root, project_id, sources[i][0]))}
     cut = any(c.get("behind") for c, _, _ in projects.placed(doc)) and cutout.model_path()  # without the model it is another video
-    drawn = [DRAWN, number, own, *([fixed] if fixed else []), *(["mark"] if mark else []), *(["cut"] if cut else [])]  # corrected words make another video
+    drawn = [DRAWN, number, own, *([fixed] if fixed else []), *(["mark"] if mark else []), *(["cut2"] if cut else [])]  # corrected words make another video
     render_id = f"{kind}-" + hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:16]
     size = KINDS[kind][0]
     width, height = (int(n * size) // 2 * 2 for n in SIZES[doc["ratio"]])  # x264 takes only even sizes
@@ -644,7 +644,7 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
             shows = f"overlay=0:0:format=rgb:enable='between(n,{first},{first + frames - 1})'"
             if edge:  # blurred and hardened again, the outline grows by about the blur
                 blur = height / 80
-                graph.append(f"{grey},split[grey{k}][wider{k}]")
+                graph.append(f"{grey},lut=y='clip((val-150)*4,0,255)',split[grey{k}][wider{k}]")  # cut with scissors: no smoke
                 graph.append(f"[wider{k}]gblur=sigma={blur:.1f},lut=y='clip((val-16)*20,0,255)'[border{k}]")
                 graph.append(f"color=c=0xFBF8F1:s={width}x{height}:r={FPS},format=gbrp[paper{k}]")
                 graph.append(f"[paper{k}][border{k}]alphamerge[sheet{k}]")
