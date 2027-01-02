@@ -7,6 +7,7 @@ var(--wN), N its number."""
 import html
 
 PAPER, PRINT = "#F3EEE2", "#1B1A17"  # a printed page is this whatever the style's colours are
+KRAFT = "#D8CCB2"
 BLOCKS = {  # name: (places it can take, the first is the usual one, most words, what the editor is told)
     "page": (("top", "away"), 36, "a printed page slides in with the words, and a highlighter crosses the gold ones as they "
              "are said. For a verse, a quote or the key line."),
@@ -17,8 +18,8 @@ BLOCKS = {  # name: (places it can take, the first is the usual one, most words,
     "paper": (("away",), 8, "the speaker stands on a paper page and the words land on torn strips behind their head, the "
               "gold ones underlined by hand. For a list, a turn or a strong phrase."),
     "glow": (("over", "away"), 10, "one short glowing line. For a phrase that sets the scene."),
-    "big": (("over",), 3, "one to three words, as large as the screen allows, clear of the face. For the one word a "
-            "sentence is about."),
+    "big": (("over",), 6, "one word, as wide as the screen, behind the speaker's head. From and to are the phrase it "
+            "stays up for, and the word shown is the first gold one. For the one word a sentence is about."),
 }
 
 
@@ -65,9 +66,9 @@ def _page(said, gold, title, canvas, place, mark, **_):
 
 
 def _verse(said, gold, title, canvas, **_):
-    size = _fit(" ".join(w for _, w in said), canvas[0] * 0.78, canvas[1] * 0.42, 56, 128)
+    size = _fit(" ".join(w for _, w in said), canvas[0] * 0.8, canvas[1] * 0.56, 64, 170)
     css = (".light{position:absolute;inset:0;background:radial-gradient(circle at 50% 38%,var(--accent),transparent 62%);opacity:.16}"
-           ".mid{position:absolute;left:10%;right:10%;top:12%;bottom:22%;display:flex;flex-direction:column;justify-content:center;"
+           ".mid{position:absolute;left:8%;right:8%;top:10%;bottom:20%;display:flex;flex-direction:column;justify-content:center;"
            "text-align:center}"
            ".title{font:700 46px var(--body);letter-spacing:.18em;text-transform:uppercase;color:var(--accent);margin-bottom:46px}"
            f".text{{font:400 {size}px/1.22 var(--display)}}"
@@ -82,14 +83,13 @@ def window(canvas, face):
     """(left, top, width, height) of the notebook card: around the speaker's face, or the middle when none was found."""
     width, height = canvas
     if face:
-        cx, cy = (face["left"] + face["right"]) / 2, (face["top"] + face["bottom"]) / 2
-        tall = face["bottom"] - face["top"]
+        cx, tall, brow = (face["left"] + face["right"]) / 2, face["bottom"] - face["top"], face["top"]
     else:
-        cx, cy, tall = width / 2, height * 0.45, height * 0.18
-    w = min(width * 0.76, max(width * 0.62, tall * 2))
-    h = min(height * 0.42, max(height * 0.32, tall * 2.1))
+        cx, tall, brow = width / 2, height * 0.18, height * 0.36
+    w = min(width * 0.78, max(width * 0.62, tall * 2))
+    h = min(height * 0.48, max(height * 0.34, tall * 2.2))
     left = min(width - w - 40, max(40, cx - w / 2))
-    top = min(height - h - height * 0.08, max(height * 0.08, cy + tall * 0.2 - h / 2))
+    top = min(height - h - height * 0.08, max(height * 0.04, brow - tall * 0.6))  # the face is found below the hair
     return round(left), round(top), round(w), round(h)
 
 
@@ -131,7 +131,7 @@ def _paper(said, gold, title, canvas, face, safe, **_):
     width = canvas[0]
     # Above the head, clear of the hair. Without that much room the strips have the screen to themselves.
     if face and _headroom(face, safe, 280):
-        top, height = safe["top"] - 70, round(face["top"] - safe["top"] - (face["bottom"] - face["top"]) * 0.25) + 70
+        top, height = safe["top"] - 70, round(face["top"] - safe["top"] - (face["bottom"] - face["top"]) * 0.18) + 70
     else:
         top, height = round(canvas[1] * 0.2), round(canvas[1] * 0.5)
     rows = [[]]
@@ -139,14 +139,14 @@ def _paper(said, gold, title, canvas, face, safe, **_):
         if rows[-1] and (len(rows[-1]) == 5 or sum(len(w) + 1 for _, w in rows[-1]) + len(word) > 22):
             rows.append([])
         rows[-1].append((n, word))
-    size = int(max(40, min(110, height / (len(rows) + bool(title)) / 1.6, width * 0.82 / (22 * 0.5))))
+    size = int(max(40, min(130, height / (len(rows) + bool(title)) / 1.45, width * 0.86 / (max(sum(len(w) + 1 for _, w in r) for r in rows) * 0.5))))
     tears = ("polygon(0 8%,14% 0,31% 6%,52% 1%,70% 7%,88% 0,100% 9%,98% 52%,100% 92%,83% 100%,61% 94%,43% 100%,22% 95%,0 100%,2% 47%)",
              "polygon(1% 0,19% 7%,40% 0,58% 6%,79% 1%,99% 7%,97% 45%,100% 100%,76% 93%,55% 100%,36% 94%,15% 100%,0 91%,3% 50%)")
     strips = "".join(f"<p class='strip' style='--at:var(--w{row[0][0]});rotate:{(-1) ** k * (1.5 + k % 3 * 0.5)}deg;clip-path:{tears[k % 2]}'>"
                      f"{_words(row, gold)}</p>" for k, row in enumerate(rows))
-    css = (f".sheet{{position:absolute;inset:0;background:{PAPER}}}"
+    css = (f".sheet{{position:absolute;inset:0;background:{KRAFT}}}"
            f".all{{position:absolute;left:6%;right:6%;top:{top}px;height:{height}px;display:flex;flex-direction:column;"
-           "align-items:center;justify-content:center;gap:16px}"
+           f"align-items:center;justify-content:{'flex-end' if face else 'center'};gap:16px}}"
            f".strip{{background:var(--back);color:{PAPER};font:800 {size}px/1.2 var(--display);padding:.3em .6em;"
            "animation:in var(--enter) var(--ease) var(--at) both}"
            "@keyframes in{from{opacity:0;translate:0 -60px;scale:1.15}}"
@@ -183,17 +183,26 @@ def _glow(said, gold, title, canvas, place, face, safe, **_):
 
 
 def _big(said, gold, title, canvas, face, safe, **_):
+    n, word = next((one for one in said if one[0] in gold), max(said, key=lambda one: len(one[1])))
     behind = _headroom(face, safe, 200)  # room above the head: the word goes behind it
     top, room = _clear(canvas, face, safe, behind)
-    longest = max(len(w) for _, w in said)
-    size = int(min(canvas[0] * 0.9 / (longest * 0.5), room / (len(said) * 1.05), 420))
-    css = (f".huge{{position:absolute;left:3%;right:3%;top:{top}px;height:{room}px;display:flex;flex-direction:column;"
-           f"justify-content:{'flex-end' if behind else 'center'};align-items:center}}"
-           f".w{{display:block;font:400 {size}px/1.02 var(--display);text-transform:uppercase;color:var(--ink);"
+    wide = canvas[0] * 0.94 / (max(2, len(word)) * 0.55)
+    if behind and face:
+        # The hair starts about a fifth of a face above it. The head hides the foot of the letters, a third of their
+        # height at most, which is what puts the word behind it and leaves it readable.
+        hair = face["top"] - (face["bottom"] - face["top"]) * 0.2
+        size = int(min(wide, (hair - safe["top"]) / 0.62, 640))
+        room = round(hair + size * 0.3) - top
+    else:
+        size = int(min(wide, room / 0.95, 640))
+    css = (f".huge{{position:absolute;left:0;right:0;top:{top}px;height:{room}px;display:flex;justify-content:center;"
+           f"align-items:{'flex-end' if behind else 'center'}}}"
+           f".w{{white-space:nowrap;font:400 {size}px/1 var(--display);text-transform:uppercase;color:var(--ink);"
            "text-shadow:0 12px 40px rgba(0,0,0,.5);animation:in var(--enter) var(--ease) var(--at) both}"
            "@keyframes in{from{opacity:0;scale:1.5}}"
            ".gold{color:var(--accent)}")
-    return f"<div class='huge'>{_words(said, gold)}</div>", css
+    # it arrives with the phrase, not with its own word, so that it is there long enough to be read
+    return f"<div class='huge'>{_words([(n, word)], gold).replace(f'--at:var(--w{n})', f'--at:var(--w{said[0][0]})')}</div>", css
 
 
 MAKE = {"page": _page, "verse": _verse, "notebook": _notebook, "paper": _paper, "glow": _glow, "big": _big}
