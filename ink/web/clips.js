@@ -702,13 +702,14 @@ async function clipList(job, back) {
   function newRow(clip) {
     const words = el("span");
     const info = el("small");
+    const timestamp = el("small", { class:"clip-time" });
     const watch = el("button", { class: "clip-jump", type: "button", "aria-expanded": "false",
       onclick: () => {
         if (row.clip.made && row.clip.made.state !== "planned") location.hash = state.hash;
         else play(row);
       } },
       el("img", { loading: "lazy", alt: "", onerror: e => e.target.style.visibility = "hidden", src: base + "/still?at=" + (clip.part[0] + 1) }),
-      el("span", {}, words, info));
+      el("span", {}, timestamp, words, info));
     const state = el("a", { class: "back", "aria-live": "polite" });
     const amount = el("div");
     const progress = el("div", { class: "bar" }, amount);
@@ -721,7 +722,7 @@ async function clipList(job, back) {
     const buttons = el("div", { class: "btns" }, keep, skip);
     const panel = el("div", { class: "clip-inline" });
     const node = el("article", { class: "card" }, watch, panel, state, progress, buttons);
-    const row = { node, watch, panel, state, amount, progress, buttons, keep, skip, words, info };
+    const row = { node, watch, panel, state, amount, progress, buttons, keep, skip, words, info, timestamp };
     return row;
   }
 
@@ -755,7 +756,8 @@ async function clipList(job, back) {
         skipped.hidden = false; // before focus moves to it
       }
       words.textContent = "“" + (clip.opening || clipTime(clip.part[0])) + "”";
-      info.textContent = clipTime(clip.seconds) + (clip.why ? " · " + clip.why : "");
+      row.timestamp.textContent = clipTime(clip.part[0]) + " – " + clipTime(clip.part[1]) + " · " + clipTime(clip.seconds) + " long";
+      info.textContent = clip.why || "";
       node.classList.toggle("hl", selected);
       keep.setAttribute("aria-pressed", String(selected));
       skip.setAttribute("aria-pressed", String(hidden));
