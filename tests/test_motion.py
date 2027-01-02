@@ -257,7 +257,7 @@ def test_every_ready_made_shot_shows_the_said_words_in_the_style(name):
 def test_a_style_sets_the_captions_unless_the_author_chose():
     props = dict(projects.DEFAULT_PROPS)
     slowed = style.captioned(props, style.STYLES["slowed"])
-    assert (slowed["caption_style"], slowed["caption_place"], slowed["caption_y"]) == ("Word", "Free", 66)
+    assert (slowed["caption_style"], slowed["caption_place"], slowed["caption_y"]) == ("Word", "Free", 72)
     assert style.captioned(slowed, style.STYLES["camcorder"])["caption_style"] == "Clean"  # what a style set gives way
     assert style.captioned({**props, "caption_color": "#00ff00"}, style.STYLES["camcorder"])["caption_color"] == "#00ff00"
     for one in style.STYLES.values():
