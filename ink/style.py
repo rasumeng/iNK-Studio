@@ -34,7 +34,7 @@ def _preset(name, about, colors, headline="Instrument Serif", ready=False, needs
     return {**CALM, "name": name, "about": about, "colors": dict(zip(("back", "ink", "accent", "second"), colors)),
             "fonts": {**CALM["fonts"], "headline": headline},
             "captions": {"color": "#ffffff", "mark": colors[2].lower(), **(captions or {})},
-            "ready": ready, "needs": list(needs), **more}
+            "ready": ready, "needs": list(needs), "strict": True, **more}
 
 
 # What ffmpeg does to the footage itself in a style: faded colour, grain, darker corners.
@@ -58,7 +58,7 @@ def speed(chosen):
 STYLES = {
     "calm": {**CALM, "about": "Your own: serif titles, warm amber, quiet movement.", "ready": True, "needs": []},
     "behind": _preset("Word behind you", "One huge word behind your head for each idea.",
-                      ("#101014", "#F4F1EA", "#FFB83D", "#6FA8FF"), "Anton", needs=["cutout"], blocks=["big"],
+                      ("#101014", "#F4F1EA", "#FFB83D", "#6FA8FF"), "Anton", ready=True, needs=["cutout"], blocks=["big"],
                       habits=["The huge word is the main picture: a few times in a video, on the word that matters."]),
     "collage": _preset("Paper collage", "Torn paper, cut-out pictures and hand-drawn marks.",
                        ("#17171A", "#F4EFE3", "#F2C14E", "#E4572E"), "Bricolage Grotesque", ready=True, needs=["cutout", "stock"],
@@ -91,6 +91,7 @@ STYLES = {
                                  "No slick movement."]),
     "notebook": _preset("Notebook card", "Your video in a card on a cream page, with words beside it.",
                         ("#F3EEE2", "#1B1A17", "#D9642C", "#2E6FD8"), ready=True, blocks=["notebook"],
+                        captions={"color": "#1b1a17"},  # dark with a light edge: read on the page and on the video
                         habits=["The card comes three or four times, for a thought at a time, and the speaker fills the screen between.",
                                 "Calm: nothing else moves while a card is up."]),
 }
@@ -174,7 +175,23 @@ Every video of theirs looks like this, so you choose no colours and no fonts. Us
   matters, var(--second) {colours['second']} for the other side of a comparison. var(--on-accent) for text on the accent.
 - Things arrive over var(--enter) ({motion['enter']}s) and leave over var(--exit) ({motion['exit']}s), eased with var(--ease).
   Write no cubic-bezier of your own.
-{chr(10).join('- ' + h for h in style['habits'])}""" + ("\n\n" + blocks.told(style["blocks"]) if style.get("blocks") else "")
+{chr(10).join('- ' + h for h in style['habits'])}""" + "".join("\n\n" + part for part in (
+        blocks.told(style["blocks"]) if style.get("blocks") else "", STOCK if "stock" in style.get("needs", ()) else "") if part)
+
+
+STOCK = """# Real pictures for this style
+In "stock", list up to four moments where a real picture or clip from a free library would fill the screen, each as
+{"from": word, "to": word, "kind": "picture" or "clip", "words": "two to four plain English words for what is seen"}. The
+author searches with them and picks. Give those moments no shot of their own."""
+
+
+def owns(shots, style):
+    """(the editor's own drawings that are more than this style takes, how many it takes). A style made by the studio is
+    its ready-made shots: a drawing of the editor's own is the exception, one to every two of them."""
+    if not style.get("strict"):
+        return [], None
+    most = sum(bool(s.get("block")) for s in shots) // 2
+    return [s for s in shots if s["html"] and not s.get("block")][most:], most
 
 
 def strays(code, style):

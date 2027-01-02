@@ -106,6 +106,15 @@ def clean(plan, count, before=None, look=None, make=None):
             out["misheard"][word(row[0], "misheard")] = maybe
     for one in [out["look"], *(p["look"] for p in out["pieces"])]:
         _keep_colours(one, look)
+    _lock(out, look)
+    out["stock"] = []
+    for row in plan.get("stock", before.get("stock", [])) or []:
+        # A search suggestion only: one that is wrong is left out, and the edit stands.
+        if (isinstance(row, dict) and row.get("kind") in ("picture", "clip") and type(row.get("from")) is int
+                and type(row.get("to")) is int and 0 <= row["from"] <= row["to"] < count and len(out["stock"]) < 6):
+            said_ = " ".join(str(row.get("words") or "").split())[:60]
+            if said_:
+                out["stock"].append({"from": row["from"], "to": row["to"], "kind": row["kind"], "words": said_})
     if sum(last - first + 1 for first, last in out["drop"]) > count / 2:
         raise ValueError("drop takes out more than half of what is said")
     shots, old = plan.get("shots", before.get("shots", [])), before.get("shots", [])
@@ -148,6 +157,17 @@ def _keep_colours(look, ours):
             del look[key]
 
 
+def _lock(plan, ours):
+    """What makes a style's captions its own is not the editor's to change: their kind, and a colour that is not white."""
+    fixed = ours["captions"]
+    for look, whole in [(plan["look"], True), *((p["look"], False) for p in plan["pieces"])]:
+        if "style" in fixed:
+            look.pop("style", None)
+        if fixed["color"] != "#ffffff" and (whole or str(look.get("color", "")).lower() in ("#ffffff", "#111111")):
+            look.pop("color", None)
+    plan["pieces"] = [p for p in plan["pieces"] if p["look"]]
+
+
 def _look_of(props):
     return {("hide" if k == "captions" else k.removeprefix("caption_")): v == "Off" if k == "captions" else v for k, v in props.items()}
 
@@ -171,6 +191,8 @@ def _shot(shot, i, word, make=None):
            "zoom": shot.get("zoom", 1), "idea": " ".join(str(shot.get("idea") or "").split())[:500]}
     if block in list(blocks.BLOCKS):
         out["block"] = block  # the studio wrote its code
+        if shot.get("behind") is True and PLACES.get(out["place"]) == "Full":
+            out["behind"] = True  # the speaker is drawn again, in front of it
     if out["from"] > out["to"]:
         raise ValueError(f"shot {i} ends before it starts")
     if out["place"] not in list(PLACES):
@@ -561,8 +583,9 @@ def _before(root, project_id, doc, said):
         # The code names words by the numbers they had then.
         moved = {old: str(numbers[tuple(key)]) for old, key in code["named"].items() if tuple(key) in numbers}
         shot = {k: code[k] for k in ("place", "captions", "idea", "html", "css", "js")}
-        if code.get("block"):
-            shot["block"] = code["block"]
+        for key in ("block", "behind"):
+            if code.get(key):
+                shot[key] = code[key]
         for part in ("html", "css", "js"):
             shot[part] = re.sub(r"(--w|\bat\()(\d+)", lambda m: m[1] + moved.get(m[2], m[2]), shot[part])
         shots.append({**shot, "from": first, "to": last, "zoom": 1, "captions": layer.get("captions", True)})
@@ -619,6 +642,8 @@ def _run(root, config, project_id, record, note, tell, made):
     props = {**projects.DEFAULT_PROPS, **next((c["props"] for c in talking if c["props"]["captions"] == "On"),
                                               {**talking[0]["props"], **CAPTIONS})}
     props = style.captioned(props, ours)
+    if "style" in ours["captions"]:
+        props["caption_style"] = ours["captions"]["style"]
     canvas = sequence.SIZES[doc["ratio"]]
     seconds = _seconds(doc)
     times = [seconds * (i + 0.5) / LOOKS for i in range(LOOKS)]
@@ -648,13 +673,27 @@ def _run(root, config, project_id, record, note, tell, made):
             answer = answer_of(text, pictures, maker)
             tell(0.13)
             try:
-                return clean(editor.read_answer(answer), len(said), latest, ours,
+                plan = clean(editor.read_answer(answer), len(said), latest, ours,
                              lambda shot: blocks.build(shot, said, canvas, face, safe, ours["captions"]["mark"]))
+                extra, most = style.owns(plan["shots"], ours)
+                bare = ours.get("blocks") and not any(s.get("block") for s in plan["shots"])
+                if not attempt and (extra or bare):
+                    raise ValueError(f"the {ours['name']} style is made of its ready-made shots"
+                                     + (f" ({', '.join(ours['blocks'])}): use them for the main moments" if ours.get("blocks") else "")
+                                     + f". It takes {most} graphic(s) of your own beside the ones you used, and there are {len(extra)} more")
+                for shot in extra:  # asked once already: a drawing too many is left out, and its zoom stays
+                    if shot["place"] == "over" and shot["zoom"] > 1:
+                        shot.update(html="", css="", js="")
+                    else:
+                        plan["shots"].remove(shot)
+                return plan
             except ValueError as e:
                 if attempt:
                     raise ValueError(f"{helper.NAMES[who]}'s plan could not be used: {e}") from None
                 text += f"\n\nYour last answer could not be used: {e}. Send the whole corrected JSON."
 
+    if ours.get("strict"):
+        director = ""  # the style has its pictures: nothing to think up
     if director:
         note(f"{helper.NAMES[who]} is thinking of the pictures")
         idea = answer_of(f"{base}{changing}\n\n{DIRECT}", sheets, director).strip()[:12_000]
@@ -714,7 +753,7 @@ def _run(root, config, project_id, record, note, tell, made):
         note(f"Drawing {len(drawn)} graphic(s) on this laptop")
         for shot, path in zip(drawn, draw_all(drawn, plan["theme"], canvas, tmp, lambda share: tell(0.2 + 0.75 * share),
                                           ours["motion"])):
-            code = {**{k: shot[k] for k in ("keys", "place", "captions", "idea", "html", "css", "js", "block") if k in shot},
+            code = {**{k: shot[k] for k in ("keys", "place", "captions", "idea", "html", "css", "js", "block", "behind") if k in shot},
                     "theme": plan["theme"],
                     "named": {n: said[int(n)]["key"] for n in shot["words"]}}
             asset = projects.add_graphic(root, project_id, path, f"Graphic {len(layers) + 1}", shot["place"] == "over", code)
@@ -723,6 +762,8 @@ def _run(root, config, project_id, record, note, tell, made):
             layer = {"id": projects._new_id("c"), "asset_id": asset["id"], "over": {"asset_id": under["asset_id"], "at_ms": at},
                      "in_ms": 0, "out_ms": min(round(shot["length"] * 1000), asset["duration_ms"]), "place": PLACES[shot["place"]]}
             if under["asset_id"] and assets[under["asset_id"]]["kind"] != "image":  # a layer belongs to a recording
+                if shot.get("behind"):
+                    layer["behind"] = True
                 layers.append(layer if shot["captions"] else {**layer, "captions": False})
     edited = _with_layers(edited, layers + _others(doc, old))
     known = {a["id"]: a for a in projects._assets(projects._folder(root, project_id))}
@@ -732,6 +773,13 @@ def _run(root, config, project_id, record, note, tell, made):
     record["graphics"] = [{"start_ms": round(s["start"] * 1000), "end_ms": round(s["end"] * 1000), "idea": s["idea"]}
                           for s in shots if s["html"]]
     record["made"], record["unsaid"] = made, unsaid
+    now = {tuple(w["key"]): w["at"] for w in spoken(root, project_id, result)}
+    record["stock"] = []
+    for one in plan["stock"]:
+        heard_at = [now[k] for k in (tuple(said[n]["key"]) for n in range(one["from"], one["to"] + 1)) if k in now]
+        if heard_at:
+            record["stock"].append({"start_ms": round(min(heard_at) * 1000), "end_ms": round((max(heard_at) + 0.5) * 1000),
+                                    "kind": one["kind"], "words": one["words"]})
     left = {tuple(w["key"]) for w in spoken(root, project_id, result)}
     record["misheard"] = [{"asset_id": said[n]["key"][0], "i": said[n]["key"][1], "heard": said[n]["word"], "maybe": maybe}
                           for n, maybe in plan["misheard"].items() if tuple(said[n]["key"]) in left and maybe != said[n]["word"]]
@@ -764,9 +812,31 @@ def _brief(said, request, canvas, face, safe, band, doc, graphics, ours, light="
     for name, value in (("[W]", width), ("[H]", height), ("[HALF]", height // 2), ("[LOW]", safe["bottom"]), ("[HIGH]", safe["top"]),
                         ("[RIGHT]", safe["right"]), ("[SEAM]", round(height * 0.485) - (band[1] - band[0]) - 20)):
         guide = guide.replace(name, str(value))
+    if ours.get("strict"):
+        head, rest = guide.split("# The manner\n", 1)
+        rest = rest.split("# What to cut", 1)[1].split("# One good shot")[0]
+        guide = f"{head}{_manner(ours)}\n\n# What to cut{rest.rstrip()}"
     return (f"{guide}\n\n{style.told(ours)}\n\n# This video\n{where} Captions take y = {band[0]} to {band[1]}. An \"over\" graphic stays clear of both. When "
             f"there is no room for it, use \"top\".{own}{light}\n\n# What the author asked for\n"
             f"{request or 'Nothing special: make the edit you would be proud of.'}\n\n# What is said, as number:word\n" + "\n".join(lines))
+
+
+def _manner(ours):
+    """The manner of a style the studio made: its own pictures, not diagrams drawn for the sentence."""
+    if ours.get("blocks"):
+        pictures = (f"""- The ready-made shots of this style, described further down, are the pictures of this video. Put its main moments in
+  them: the opening, the key line, the ending. Write them with "block", not with code.
+- Draw no diagrams, icons or objects. A graphic of your own is only for what those shots cannot show, at most one to every
+  two of them, and in the same look. The studio leaves out any more.""")
+    else:
+        pictures = """- This style has no graphics. The video itself and its words are the picture: "shots" are only for "zoom", with no
+  html, css or js."""
+    return f"""# The manner
+This video is in the "{ours['name']}" style and must look like no other: {ours['about']}
+{pictures}
+- The first two seconds must give a reason to stay.
+- Return to the speaker's full face for feeling, jokes and the main point. About half of the video with shots is plenty,
+  and a shot usually lasts 2 to 7 seconds."""
 
 
 EXAMPLE_SAID = "40:You 41:fill 42:it 43:all 44:week, 45:and 46:one 47:small 48:hole 49:empties 50:it. 51:That 52:is 53:your 54:budget."
@@ -844,6 +914,7 @@ Only one JSON object, nothing before or after it:
  "caption_look": {{"style": "Highlight", "size": 100}},
  "caption_pieces": [{{"from": word number, "to": word number, "size": 150, ...}}],
  "misheard": [[word number, "what was probably said"]],
+ "stock": only when the style below asks for real pictures,
  "shots": [{{"from": first word number, "to": last word number, "place": "top", "captions": true, "zoom": 1,
             "idea": "the picture, and what changes in it on which word number", "html": "...", "css": "...", "js": "..."}}]}}
 "caption_look" is the look of all captions, and everything in it may be left out: then it stays as it is. "style" is Clean (up

@@ -14,8 +14,8 @@ BLOCKS = {  # name: (places it can take, the first is the usual one, most words,
               "For a verse or the line the video is about."),
     "notebook": (("over",), 16, "the video is seen through a tilted card on a cream page, with the words beside it. For a "
                  "thought the speaker should stay in view for."),
-    "paper": (("top", "away"), 18, "the words land on torn strips of paper, the gold ones underlined by hand. For a list, "
-              "a turn or a strong phrase."),
+    "paper": (("away",), 8, "the speaker stands on a paper page and the words land on torn strips behind their head, the "
+              "gold ones underlined by hand. For a list, a turn or a strong phrase."),
     "glow": (("over", "away"), 10, "one short glowing line. For a phrase that sets the scene."),
     "big": (("over",), 3, "one to three words, as large as the screen allows, clear of the face. For the one word a "
             "sentence is about."),
@@ -122,34 +122,50 @@ def _notebook(said, gold, title, canvas, face, safe, **_):
     return f"{svg}<div class='side'>{_title(title)}<p class='text'>{_words(said, gold)}</p></div>", css
 
 
-def _paper(said, gold, title, canvas, place, **_):
-    width, height = canvas[0], canvas[1] // 2 if place == "top" else canvas[1]
+def _headroom(face, safe, need):
+    """Whether there are this many pixels above the speaker's head for words they are then drawn in front of."""
+    return not face or face["top"] - safe["top"] >= need
+
+
+def _paper(said, gold, title, canvas, face, safe, **_):
+    width = canvas[0]
+    # Above the head, clear of the hair. Without that much room the strips have the screen to themselves.
+    if face and _headroom(face, safe, 280):
+        top, height = safe["top"] - 70, round(face["top"] - safe["top"] - (face["bottom"] - face["top"]) * 0.25) + 70
+    else:
+        top, height = round(canvas[1] * 0.2), round(canvas[1] * 0.5)
     rows = [[]]
     for n, word in said:  # strips of a few words
-        if rows[-1] and (len(rows[-1]) == 3 or sum(len(w) + 1 for _, w in rows[-1]) + len(word) > 16):
+        if rows[-1] and (len(rows[-1]) == 5 or sum(len(w) + 1 for _, w in rows[-1]) + len(word) > 22):
             rows.append([])
         rows[-1].append((n, word))
-    size = int(max(44, min(110, height * 0.72 / (len(rows) + bool(title)) / 1.7, width * 0.8 / (16 * 0.5))))
+    size = int(max(40, min(110, height / (len(rows) + bool(title)) / 1.6, width * 0.82 / (22 * 0.5))))
     tears = ("polygon(0 8%,14% 0,31% 6%,52% 1%,70% 7%,88% 0,100% 9%,98% 52%,100% 92%,83% 100%,61% 94%,43% 100%,22% 95%,0 100%,2% 47%)",
              "polygon(1% 0,19% 7%,40% 0,58% 6%,79% 1%,99% 7%,97% 45%,100% 100%,76% 93%,55% 100%,36% 94%,15% 100%,0 91%,3% 50%)")
     strips = "".join(f"<p class='strip' style='--at:var(--w{row[0][0]});rotate:{(-1) ** k * (1.5 + k % 3 * 0.5)}deg;clip-path:{tears[k % 2]}'>"
                      f"{_words(row, gold)}</p>" for k, row in enumerate(rows))
-    css = (".all{position:absolute;inset:6% 6% 8%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}"
-           f".strip{{background:{PAPER};color:{PRINT};font:800 {size}px/1.2 var(--display);padding:.3em .6em;"
+    css = (f".sheet{{position:absolute;inset:0;background:{PAPER}}}"
+           f".all{{position:absolute;left:6%;right:6%;top:{top}px;height:{height}px;display:flex;flex-direction:column;"
+           "align-items:center;justify-content:center;gap:16px}"
+           f".strip{{background:var(--back);color:{PAPER};font:800 {size}px/1.2 var(--display);padding:.3em .6em;"
            "animation:in var(--enter) var(--ease) var(--at) both}"
            "@keyframes in{from{opacity:0;translate:0 -60px;scale:1.15}}"
-           ".title{font:600 60px var(--note);color:var(--accent)}"
+           f".title{{font:600 56px var(--note);color:{PRINT}}}"
            ".gold{background:linear-gradient(var(--second),var(--second)) no-repeat left bottom/0% .14em;"
            "animation:line var(--enter) var(--ease) var(--at) forwards}"
            "@keyframes line{to{background-size:100% .14em}}")
-    return f"<div class='all'>{_title(title)}{strips}</div>", css
+    return f"<div class='sheet'></div><div class='all'>{_title(title)}{strips}</div>", css
 
 
-def _clear(canvas, face, safe):
-    """(top, height) of the larger room above or below the speaker's face, inside the part the app leaves free."""
+def _clear(canvas, face, safe, above_only=False):
+    """(top, height) of the larger room above or below the speaker's face, inside the part the app leaves free.
+
+    above_only: down to the face, over the hair, for words the speaker is then drawn in front of."""
     if not face:
         return safe["top"], round(canvas[1] * 0.26)
     above, below = face["top"] - safe["top"], safe["bottom"] - face["bottom"]
+    if above_only:
+        return safe["top"], max(240, round(above))
     return (safe["top"], max(160, round(above) - 30)) if above >= below else (round(face["bottom"]) + 30, max(160, round(below) - 30))
 
 
@@ -167,11 +183,12 @@ def _glow(said, gold, title, canvas, place, face, safe, **_):
 
 
 def _big(said, gold, title, canvas, face, safe, **_):
-    top, room = _clear(canvas, face, safe)
+    behind = _headroom(face, safe, 200)  # room above the head: the word goes behind it
+    top, room = _clear(canvas, face, safe, behind)
     longest = max(len(w) for _, w in said)
     size = int(min(canvas[0] * 0.9 / (longest * 0.5), room / (len(said) * 1.05), 420))
     css = (f".huge{{position:absolute;left:3%;right:3%;top:{top}px;height:{room}px;display:flex;flex-direction:column;"
-           "justify-content:center;align-items:center}"
+           f"justify-content:{'flex-end' if behind else 'center'};align-items:center}}"
            f".w{{display:block;font:400 {size}px/1.02 var(--display);text-transform:uppercase;color:var(--ink);"
            "text-shadow:0 12px 40px rgba(0,0,0,.5);animation:in var(--enter) var(--ease) var(--at) both}"
            "@keyframes in{from{opacity:0;scale:1.5}}"
@@ -199,4 +216,5 @@ def build(shot, said, canvas, face, safe, mark):
     place = shot.get("place") if shot.get("place") in places else places[0]
     markup, css = MAKE[name]([(n, said[n]["word"]) for n in range(first, last + 1)], set(gold), title,
                              canvas=canvas, place=place, face=face, safe=safe, mark=mark)
-    return {**shot, "html": markup, "css": css, "js": "", "place": place, "captions": False, "zoom": 1}
+    return {**shot, "html": markup, "css": css, "js": "", "place": place, "captions": False, "zoom": 1,
+            "behind": name == "big" and _headroom(face, safe, 200) or name == "paper" and _headroom(face, safe, 280)}
