@@ -449,9 +449,10 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None, folder=None)
                f"{spoken}[song]amix=inputs=2:duration=first:normalize=0[a]", "-map", "[a]"]  # the speech stays as loud
     if "size" not in record:  # stills have no sound to even out
         mix = _evened(["-f", "concat", "-i", listed, *music], mix)
-    clip._ffmpeg("-f", "concat", "-i", listed, *music, "-map", "0:v", *mix, "-c:v", "copy",
-                 *(["-bsf:v", f"setts=ts=TS/{speed}:duration=DURATION/{speed}"] if slower else []), "-c:a", "aac",
-                 "-b:a", "192k", *clip.CLEAN, video)
+    clip._ffmpeg("-f", "concat", "-i", listed, *music, "-map", "0:v", *mix, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", *clip.CLEAN,
+                 # after CLEAN, whose own filter it repeats: ffmpeg takes only the last -bsf:v
+                 *(["-bsf:v", "filter_units=remove_types=6,"
+                    f"setts=pts=PTS/{speed}:dts=DTS/{speed}:duration=DURATION/{speed}"] if slower else []), video)
     return video
 
 

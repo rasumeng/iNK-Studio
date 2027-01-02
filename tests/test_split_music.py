@@ -185,5 +185,6 @@ def test_the_slowed_style_plays_everything_slower_but_the_song(client, files, tm
         view = _render(client, project, "preview")
         assert view["state"] == "done" and view["duration_ms"] == 2500, view["error"]
         made = _video(client, view, tmp_path)
-        assert _frames(made) == 60 and abs(projects.inspect(made)["duration_ms"] - 2500) < 60
+        picture = projects._ffprobe(made)["streams"][0]
+        assert _frames(made) == 60 and picture["codec_type"] == "video" and abs(float(picture["duration"]) - 2.5) < 0.05
         assert abs(len(_heard(made)) / 2 / 48000 - 2.5) < 0.05
