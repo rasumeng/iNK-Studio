@@ -4,6 +4,8 @@ Read `CLAUDE.md` first; its rules apply to you too, above all: never change a po
 poems, the signature or account handles.
 
 - Your job is UI and UX design: `ink/web/`. Claude does the backend (the rest of `ink/`, tests, tools).
+- You decide every change to how the studio looks or works on screen, however small, even one button. When Claude builds
+  something with a part on screen, it asks you how that part should look and work before it ships.
 - Need a backend change? Describe the endpoint or field you need; don't make the change.
 - `docs/frontend.md` is the screen map and visual direction. Mockups are in `design/`, which git ignores: save new
   mockups and screenshots there, never in `ink/`. Sample text that ships must be fictional.

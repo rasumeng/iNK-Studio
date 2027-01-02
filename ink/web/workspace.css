@@ -9,16 +9,29 @@
 .ws-alerts {grid-area:alerts;flex-wrap:wrap}
 .ws-alerts:has(> [hidden] + [hidden]),.ws-note:empty {display:none}
 .project-picker [role=alert]:empty {display:none}
-.project-picker .type {overflow-wrap:anywhere}
-.project-picker .type:hover {border-color:var(--accent)}
-.project-row {position:relative}
-#view .project-row .type {padding-right:96px}
-.project-row > button {position:absolute;right:12px;top:50%;transform:translateY(-50%);min-height:44px}
-.project-undo {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.project-bin summary {min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--muted)}
-.project-gone {display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
+.project-picker .type {overflow-wrap:anywhere;border:none;background:transparent}
+.project-row:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr) 44px;padding-right:6px;
+  border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+.project-row:has(a:hover) {border-color:var(--accent)}
+.project-icon {align-self:center;width:44px;height:44px;border:0;border-radius:10px;cursor:pointer;
+  display:grid;place-items:center;background:transparent;color:var(--muted);font-size:22px}
+.project-icon svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.project-icon:hover {background:var(--chip);color:var(--ink)}
+.project-undo:not([hidden]) {position:sticky;bottom:24px;z-index:3;justify-self:center;width:min(100%,500px);
+  display:flex;align-items:center;gap:4px;padding:8px 6px 8px 16px;background:var(--surface);border:1px solid var(--line);
+  border-radius:16px;box-shadow:0 4px 24px #0002;font:15px/1.4 var(--sans)}
+.project-undo > div {flex:1;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+.project-undo span {display:block}
+.project-bin summary {min-height:44px;line-height:44px;cursor:pointer;color:var(--muted)}
+.project-gone {display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:16px 0;border-top:1px solid var(--line)}
 .project-gone > span {flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
-.project-gone button {min-height:44px}
+.project-actions {display:flex;flex-wrap:wrap;gap:8px}
+.project-confirm {width:min(440px,94vw);padding:clamp(16px,4vw,24px);border-radius:16px;border:1px solid var(--line);
+  background:var(--surface);color:var(--ink);overflow-wrap:anywhere;font:15px/1.5 var(--sans)}
+.project-confirm::backdrop {background:rgba(10,10,14,.58)}
+.project-confirm .project-actions {justify-content:flex-end;margin-top:20px}
+.project-confirm .erase {min-height:44px;border:none;border-radius:10px;background:#ad302b;color:white;
+  padding:0 14px;font:600 14px var(--sans);cursor:pointer}
 .ws-project [role=status] {font-size:13px;color:var(--muted)}
 .ws-alerts .ws-row {flex-wrap:wrap}
 .ws-versions {display:grid;gap:8px}

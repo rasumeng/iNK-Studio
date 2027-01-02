@@ -168,7 +168,8 @@ html { scroll-padding-block: 58px calc(90px + env(safe-area-inset-bottom)); }
 #view .intake a {flex:auto;font-size:13px;padding:0 6px}
 #view .studio-heading input {width:100%}
 #view .project-picker .types {grid-template-columns:minmax(0,1fr)}
-#view .project-picker .type:not([hidden]) {grid-template-columns:60px minmax(0,1fr) auto;gap:10px}
+#view .project-picker .type:not([hidden]) {grid-template-columns:60px minmax(0,1fr);gap:10px}
+.project-picker .project-undo {bottom:calc(76px + env(safe-area-inset-bottom))}
 .project-format {height:62px}
 .project-format span {max-width:56px;height:39px}
 #view .library .v-head h1 {width:100%}
