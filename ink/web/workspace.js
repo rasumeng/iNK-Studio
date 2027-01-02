@@ -446,7 +446,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const used = new Set(clips.map(c => c.asset_id));
     const songId = (tracks?.find(t => t.kind === "music") ?? music)?.clips[0]?.asset_id;
     if (limits.music && songId) used.add(songId);
-    const sounds = assets.filter(a => a.kind === "audio" && used.has(a.id));
+    const audio = assets.filter(a => a.kind === "audio" && used.has(a.id));
+    if (audio.some(credited)) choices.append(hint("Your music is included. Put its credit in the caption or description when you post. You can copy it after export."));
+    const sounds = audio.filter(a => !credited(a));
     const warning = hint("");
     const checks = sounds.map(sound => {
       const check = el("input", { type: "checkbox", value: sound.id, onchange: warn });
@@ -524,6 +526,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
           item.append(el("video", { controls: true, playsinline: true, preload: "none", src: r.url }));
         } else {
           item.append(el("a", { href: r.url + "?download=1", download: true, text: "Download MP4" }));
+          if (limits.music?.library && r.credits?.length) item.append(creditBlock(r.credits.join("\n\n")));
           if (r.silenced.length) item.append(hint("Silent in this export: " +
             r.silenced.map(id => state.assets.find(a => a.id === id)?.name || id).join(", ")));
         }
@@ -879,6 +882,154 @@ function workspaceScreen(project, limits, previewOnly = false) {
     modal.showModal();
     return modal;
   }
+  const credited = item => limits.music?.library && item.source?.credit;
+  function creditBlock(credit) {
+    const copy = button("Copy credit", async () => {
+      try {
+        await navigator.clipboard.writeText(credit);
+        copy.textContent = "Copied";
+      } catch {
+        feedback.textContent = "Select the credit above and copy it manually.";
+      }
+    });
+    const feedback = el("small", { role:"status" });
+    return el("div", { class:"ws-credit" }, hint("Include this credit in your caption or description."),
+      el("div", { text:credit }), copy, feedback,
+      hint("On YouTube, an automatic claim can appear. It’s released when the credit is in the description."));
+  }
+  function placeMusic(item, volume) {
+    remember();
+    state.music ??= { id:"t_" + crypto.randomUUID().replaceAll("-", ""), kind:"music", clips:[] };
+    state.music.clips = [{ id:newClipId(), asset_id:item.id, in_ms:0, volume }];
+    renderCut();
+    selectMusic();
+  }
+  function findMusic() {
+    pause();
+    const moods = el("div", { class:"ws-moods", role:"group", "aria-label":"Mood" });
+    const status = el("p", { role:"status" });
+    const list = el("div");
+    const more = button("More songs", () => search(current, page + 1));
+    more.hidden = true;
+    const modal = picker("Find music", moods, status, list, more,
+      hint("Songs by Kevin MacLeod (incompetech.com) are free to use, even on posts that earn money, as long as you include the credit in your caption or description."));
+    modal.classList.add("ws-music-picker");
+    const controller = new AbortController();
+    const { signal } = controller;
+    let current, page, request = 0, playing, adding = false;
+    function stop() {
+      if (!playing) return;
+      const { audio, label } = playing;
+      playing = null;
+      audio.onended = audio.onerror = null;
+      release(audio);
+      label("Listen");
+    }
+    function cleanup() {
+      controller.abort();
+      stop();
+    }
+    modal.addEventListener("close", cleanup, { once:true });
+    life.signal.addEventListener("abort", () => modal.close(), { signal });
+
+    function track(song) {
+      const message = el("small", { role:"status" });
+      const listen = button("", async () => {
+        const same = playing?.listen === listen;
+        stop();
+        if (same || adding) return;
+        pause();
+        message.textContent = "Loading…";
+        label("Stop");
+        const audio = new Audio();
+        playing = { audio, label, listen };
+        audio.onended = stopIfCurrent;
+        function stopIfCurrent() {
+          if (playing?.audio === audio) stop();
+        }
+        try {
+          audio.src = song.url;  // played at once: an iPhone refuses a sound that starts long after the tap
+          await audio.play();
+          if (playing?.audio === audio) message.textContent = "Playing";
+          audio.onerror = () => failed("Couldn’t play this song. Try again.");
+        } catch {  // the sound element does not say what the server answered
+          const answer = await fetch(song.url, { signal }).then(r => r.ok ? {} : r.json()).catch(() => ({}));
+          failed(answer.detail || "Couldn’t play this song. Try again.");
+        }
+        function failed(text) {
+          if (playing?.audio !== audio) return;
+          stop();
+          message.textContent = text;
+        }
+      });
+      function label(action) {
+        listen.textContent = action;
+        listen.setAttribute("aria-label", action + " " + song.title);
+        message.textContent = "";
+      }
+      label("Listen");
+      const use = button("Use", async () => {
+        if (adding) return;
+        adding = true;
+        stop();
+        message.textContent = "Adding music…";
+        try {
+          const { asset:item, volume } = await api(basePath + "/music", { json:{ song:song.id }, signal });
+          if (!modal.open || signal.aborted) return;
+          if (!state.assets.some(a => a.id === item.id)) state.assets.push(item);
+          modal.close();
+          placeMusic(item, volume);
+        } catch (error) { message.textContent = error.message; }
+        finally { adding = false; }
+      }, "primary");
+      use.setAttribute("aria-label", "Use " + song.title);
+      const description = [...song.feel, ...song.instruments.slice(0, 2)];
+      if (song.bpm) description.push(song.bpm + " bpm");
+      return el("div", { class:"ws-tune" },
+        el("div", {}, el("strong", { text:song.title }), " · " + duration(song.seconds),
+          song.short && el("small", { text:"Ends before the video" }),
+          el("small", { text:description.join(", ") }), message), listen, use);
+    }
+    function mark(mood) {
+      for (const choice of moods.children) choice.setAttribute("aria-pressed", String(choice.textContent === mood));
+    }
+    async function search(mood, number = 1) {
+      if (adding) return;
+      const token = ++request;
+      stop();
+      mark(mood);
+      if (number === 1) list.replaceChildren();
+      more.hidden = true;
+      status.textContent = mood ? "Finding " + mood + " songs…" :
+        "Matching music to what you said… This can take a minute or more. You can pick a mood now.";
+      try {
+        const query = new URLSearchParams({ page:number });
+        if (mood) query.set("mood", mood);
+        const data = await api(basePath + "/music?" + query, { signal });
+        if (!modal.open || token !== request) return;
+        current = data.mood;
+        page = number;
+        if (data.moods.join() !== [...moods.children].map(b => b.textContent).join()) setMoods(data.moods);
+        mark(current);
+        status.textContent = data.by === "start" ? current + " is a starting point. Listen to the video first for a better match." :
+          data.by === "author" ? current + " songs" : current + " fits the words in your video.";
+        const rows = data.songs.map(track);
+        list.append(...rows);
+        more.hidden = !data.more;
+        if (number > 1) rows[0]?.querySelector("button").focus();
+      } catch (error) {
+        if (token !== request || !modal.open) return;
+        status.textContent = error.message;
+        status.append(button("Retry", () => search(mood, number)));
+        status.scrollIntoView({ block:"nearest" });
+      }
+    }
+    function setMoods(names) {
+      moods.replaceChildren(...names.map(name => button(name, () => search(name))));
+    }
+    setMoods(["Hopeful", "Calm", "Playful", "Driven", "Thoughtful", "Dramatic"]);
+    search();
+  }
   function findStock(suggestion, replace) {  // replace: the layer whose picture is swapped for the one picked
     pause();
     const words = el("input", { type:"search", maxlength:100, "aria-label":"Search words",
@@ -985,13 +1136,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
           el("img", { class:"ws-thumb", src:item.url, alt:"", loading:"lazy" })));
       }
       if (limits.music && item.kind === "audio") {
-        const music = button("Music", () => {
-          remember();
-          state.music ??= { id:"t_" + crypto.randomUUID().replaceAll("-", ""), kind:"music", clips:[] };
-          state.music.clips = [{ id:newClipId(), asset_id:item.id, in_ms:0, volume:limits.music.volume.default }];
-          renderCut();
-          selectMusic();
-        });
+        const music = button("Music", () => placeMusic(item, limits.music.volume.default));
         music.title = "Play under the whole video";
         music.setAttribute("aria-label", "Music: " + item.name);
         music.disabled = add.disabled || item.duration_ms < 1000;
@@ -1018,7 +1163,8 @@ function workspaceScreen(project, limits, previewOnly = false) {
       ? [hint("Add a recording first to put media over it.")] : [];
     const stock = limits.stock ? [button("Pixabay", () => findStock())] : [];
     if (stock.length) stock[0].title = "Find free pictures and clips";
-    bin.replaceChildren(hint("Imports copy files to the studio."), el("h3", { text:"My files" }),
+    bin.replaceChildren(...(limits.music?.library ? [button("Find music", findMusic)] : []),
+      hint("Imports copy files to the studio."), el("h3", { text:"My files" }),
       ...reason, el("div", { class:"ws-assets" }, ...items), ...recordings,
       row(button("+ Title card", addCard), ...stock),
       el("h3", { text:"From your folders" }), ...videos);
@@ -1958,6 +2104,11 @@ function workspaceScreen(project, limits, previewOnly = false) {
       bar.style.width = (total() ? songLength() / total() * 100 : 100) + "%";
       tracks.append(bar);
       if (focused?.music) bar.focus({ preventScroll:true });
+    } else if (limits.music?.library && selected()) {
+      const find = button("+ Find music", findMusic, "ws-song");
+      find.dataset.music = "empty";
+      tracks.append(find);
+      if (focused?.music) find.focus({ preventScroll:true });
     }
     if (!selected()) return;
     const seconds = total();
@@ -2664,7 +2815,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
       inspector.append(el("h3", { text:sound.name }));
       control("Volume", "volume", limits.music.volume.min, limits.music.volume.max, 1);
       control("Starts at (seconds)", "in_ms", 0, (sound.duration_ms-1000)/1000, 1000);
-      inspector.append(button("Remove", removeMusic), hint("Songs stay out of the exported video unless you mark them there."));
+      if (limits.music?.library) inspector.append(button("Change song", findMusic));
+      inspector.append(button("Remove", removeMusic), credited(sound) ? creditBlock(sound.source.credit) :
+        hint("Songs stay out of the exported video unless you mark them there."));
       return;
     }
     if (layer && pane === "Clip") {
