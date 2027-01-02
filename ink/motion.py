@@ -899,10 +899,10 @@ def _run(root, config, project_id, record, note, tell, made):
         if "remove" not in one:
             hits = results.get((one["kind"], one["search"])) or []
             if not hits or not under["asset_id"] or assets[under["asset_id"]]["kind"] == "image":
-                missed.append(f"nothing was found for “{one['words']}”")
+                missed.append(f"nothing was found for “{one['search']}”")
                 continue
             hit = hits[min(one["pick"], len(hits)) - 1]
-            note(f"Downloading “{one['words']}” from Pixabay")
+            note(f"Downloading “{one['search']}” from Pixabay")
             tell(0.96)
             try:
                 data, page = stock.fetch(hit["kind"], hit["id"])

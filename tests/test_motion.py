@@ -367,6 +367,7 @@ def test_the_editor_chooses_a_real_picture_when_it_is_asked_to(client, root, fil
     assert made["state"] == "ready", made["error"]
     assert library == ([("picture", "city skyline")], [12])
     assert "# Real pictures" in editor[0][0][0] and "Choose:" in editor[0][1][0] and editor[0][1][1] > editor[0][0][1]
+    assert "Downloading “city skyline” from Pixabay" in made["activity"]
     layer = projects.track(made["result"], "layers")[0]
     assert layer["behind"] and layer["place"] == "Full" and made["pictures"][0]["layer"] == layer["id"]
     assets = {a["id"]: a for a in client.get(url).json()["assets"]}

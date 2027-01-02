@@ -749,7 +749,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     selectLayer(layer);
     seek(layerStart(state.clips, layer) + .001);
   }
-  const swapStock = layer => findStock({ words:asset(layer).source.words, kind:asset(layer).kind === "video" ? "clip" : "picture" }, layer);
+  const swapStock = layer => findStock({ words:asset(layer).source.words || "", kind:asset(layer).kind === "video" ? "clip" : "picture" }, layer);
   function showBin() {
     const over = limits.places && anchor(state.time);
     const items = state.assets.filter(item => !graphic(item)).map(item => {
@@ -2451,7 +2451,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         };
         inspector.append(el("label", {}, label, input));
       }
-      if (limits.stock && asset(layer).source?.words) inspector.append(button("Swap this picture", () => swapStock(layer)));
+      if (limits.stock && asset(layer).source?.page) inspector.append(button("Swap this picture", () => swapStock(layer)));
       const duration = layer.out_ms - layer.in_ms;
       if (!graphic(asset(layer)) && asset(layer).kind === "video") seconds("Starts at (seconds)", layer.in_ms, 0, maxLength(layer)-duration,
         ms => { layer.in_ms = ms; layer.out_ms = ms + duration; });
