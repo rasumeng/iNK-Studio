@@ -438,3 +438,15 @@
 .workspace .ws-project button:not(.primary) {padding-inline:8px}
 .ws-project button {overflow-wrap:anywhere}
 .ws-alerts .ws-row button {flex:1}
+.workspace .ws-moments {gap:14px}
+.workspace .ws-moments .moment {display:grid;gap:10px;padding:14px;border-radius:14px;border:1px solid var(--line);background:var(--bg)}
+.moment small {color:var(--accent);font-weight:600;font-size:13px;font-variant-numeric:tabular-nums}
+.moment strong {font:20px/1.2 Georgia,serif}
+.workspace .moment > :is(a,button) {justify-content:center;color:var(--accent);background:var(--accent-bg)}
+.ws-thumb-frame {display:grid;align-items:center;overflow:hidden;border-radius:7px;margin-bottom:6px;max-height:130px}
+.ws-thumb-frame:has(span:not([style])) {display:none}
+.workspace .ws-assets .ws-thumb {width:100%;height:auto;min-height:82px;object-fit:cover;margin:0;align-self:center}
+.workspace .ws-assets .ws-thumb-frame {grid-template-rows:105px}
+.workspace .ws-assets .ws-row:only-child .ws-thumb-frame {grid-template-rows:130px}
+.workspace .ws-assets .ws-row button:first-child {text-align:center}
+.workspace .ws-moments .moment p:empty {display:none}

@@ -1289,3 +1289,116 @@ main:has(.job-status, .review, .clip-list, .recovery) :focus-visible {
   .review .review-actions .btn { min-width: 0; white-space: normal; }
   .clip-list .clip-jump img { height: 100px; }
 }
+/* Shared studio layout outside the full-screen editor. */
+#app:not(:has(#view > .workspace)) {max-width:none;margin:0;--serif:Georgia,serif;--display:Georgia,serif}
+#app:not(:has(.workspace)) .top {background:var(--surface);border-bottom:1px solid var(--line)}
+#app:not(:has(.workspace)) .logo {font:24px Georgia,serif;letter-spacing:-1.4px;margin:0}
+.logo em {font-weight:bold}
+#view:not(:has(> .workspace)) :is(h1,.batch-heading) {font:normal clamp(34px,4vw,46px)/1.1 Georgia,serif;letter-spacing:-.045em;margin:0}
+#view:not(:has(> .workspace)) :is(h2.label,.v-head h2,.overview h2,.preferences h2,.publish h2,.vault-page h2) {
+  font:normal 24px/1.15 Georgia,serif;letter-spacing:-.025em;text-transform:none;margin:0;color:var(--ink)
+}
+#view:not(:has(> .workspace)) :is(h1,h2) em {font:inherit;color:inherit}
+#view:not(:has(> .workspace)) :is(.btn,.chip,.back,.type,.v-primary,.v-action,.text,.open-editor) {
+  min-height:44px;border-radius:10px;font:600 14px/1.35 var(--sans);text-decoration:none
+}
+#view:not(:has(> .workspace)) .text {font-weight:400}
+#view:not(:has(> .workspace)) :is(.btn:not(.secondary,.danger),.v-primary,.open-editor) {background:#2038ed;color:white;border:none}
+#view:not(:has(> .workspace)) :is(.secondary,.chip,.v-action,.text) {background:var(--chip);border:1px solid transparent;color:var(--ink)}
+#view:not(:has(> .workspace)) :is(.on,.chip[aria-pressed=true],.secondary[aria-pressed=true]) {background:var(--accent-bg);color:var(--accent);border-color:transparent}
+#view:not(:has(> .workspace)) :is(button,a):hover {box-shadow:inset 0 0 0 1px var(--accent)}
+#view:not(:has(> .workspace)) :focus-visible,.top :focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+#view:not(:has(> .workspace)) :is(.v-head,.studio-heading) {display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:0}
+:is(.studio-heading,.v-head) > :is(h1,h2) {margin-right:auto!important}
+.v-head > a,.intake a,.overview > .row a {display:inline-flex;align-items:center;justify-content:center;padding:0 12px;min-height:44px;border-radius:10px;text-decoration:none;background:var(--chip);font:600 14px var(--sans)}
+#view .studio-heading input {width:min(100%,320px)}
+.project-start {display:flex;gap:10px}
+.project-start .btn {width:auto;white-space:nowrap}
+#view .project-picker {display:grid;gap:26px;grid-template-columns:minmax(0,1fr);width:100%;max-width:none}
+.project-picker :is([hidden],p:empty) {display:none}
+.intake {display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:24px;border:1px dashed var(--border);background:var(--surface);border-radius:16px}
+.intake div {flex:1 1 390px}
+.intake p {font-size:14px;line-height:1.55;color:var(--muted);max-width:68ch;margin:9px 0 0}
+.intake a:first-of-type {color:var(--accent);background:var(--accent-bg)}
+#view .project-picker .types {grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:14px}
+#view .project-picker .type:not([hidden]) {display:grid;grid-template-columns:76px minmax(0,1fr) auto;align-items:center;padding:12px;gap:14px;border-radius:16px;background:var(--surface);border:1px solid var(--line)}
+.project-picker strong {font:normal 21px Georgia,serif}
+.project-picker .small {display:block;margin-top:6px;color:var(--muted)}
+.project-format {display:grid;place-items:center;background:radial-gradient(var(--line) 1px,transparent 1px) center/9px 9px,var(--bg);height:76px;border-radius:10px}
+.project-format span {height:48px;max-width:66px;border:2px solid var(--accent);border-radius:4px;background:var(--accent-bg);display:grid;place-items:center}
+.project-format span::before {content:"";border:6px solid transparent;border-left:9px solid var(--accent);transform:translateX(4px)}
+progress {accent-color:var(--accent);width:100%;height:10px}
+#view .clip-upload > div,.clip-options,.live-panel > section,.vault-actions,.review-source,.review:not(.clip-screen) .review-details,.words .word-fields,.composition,.review .clip-section,.review .review-caption,.review .review-songs {
+  padding:20px;background:var(--surface);border:1px solid var(--line);border-radius:16px;min-width:0;overflow-wrap:anywhere
+}
+#view .clip-upload input[type=file] {padding:18px 10px;background:var(--bg);border:1px dashed var(--border);border-radius:12px;width:100%}
+input[type=file]::file-selector-button {border:0;background:var(--accent-bg);color:var(--accent);min-height:44px;border-radius:9px;margin-right:10px;font:600 14px var(--sans);cursor:pointer}
+#view .shelf .v-card {background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:10px}
+#view .shelf .v-card[aria-expanded=true] {border-color:var(--accent)}
+.shelf .v-tools {gap:10px;margin:20px 0}
+.shelf :is(.v-tools input,.v-tools select) {background:var(--surface);border-radius:10px;min-height:44px}
+#view .clip-list .clip-jump .clip-time {color:var(--accent);font:600 13px var(--sans);font-variant-numeric:tabular-nums;margin:0 0 8px}
+#view .clip-list .clip-jump span span {font:normal 21px/1.25 Georgia,serif}
+#view .clip-list .card.hl {border:2px solid var(--accent);background:var(--surface)}
+#view .clip-list .btns button[aria-pressed=true] {background:var(--accent-bg);color:var(--accent)}
+#view :is(.making-list,.job-status,.recovery,.clip-list,.overview) .card {border-radius:14px;padding:16px;background:var(--surface)}
+#view :is(.job-status,.making-list,.clip-list,.overview) .bar {height:8px;border-radius:6px;background:var(--chip)}
+#view :is(.job-status,.making-list,.clip-list,.overview) .bar div {background:var(--accent)}
+.library .post-board {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:18px}
+.post-lane {min-width:0;display:grid;grid-template-columns:minmax(0,1fr);padding:18px;border:1px solid var(--line);background:var(--surface);gap:16px;border-radius:16px}
+.post-lane > h2 {display:flex;align-items:center;justify-content:space-between;font:24px Georgia,serif;margin:0}
+.post-lane h2 small {font:14px var(--sans);color:var(--muted)}
+.library .post-lane .projects {grid-template-columns:minmax(0,1fr)}
+.library .post-lane .project {display:grid;grid-template-columns:86px minmax(0,1fr);align-items:center;gap:14px;text-decoration:none;border-radius:10px}
+.library .post-lane .details {margin:0;overflow-wrap:anywhere}
+.library .post-lane .project .preview {aspect-ratio:4/5}
+.library .post-lane .preview img {height:100%;width:100%;object-fit:contain}
+.library .post-lane .collection {grid-column:1;display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.library .post-board > :not(.post-lane) {grid-column:1/-1}
+.library .post-board .supplemental {grid-column:1/-1;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+.library .supplemental > h2 {grid-column:1/-1}
+.library .post-lane.supplemental > .project:first-of-type {display:grid}
+.library .post-lane.supplemental > .project:first-of-type .preview {aspect-ratio:4/5}
+.library .post-lane .project:hover {outline:2px solid var(--accent);outline-offset:4px}
+#view .activity .attention {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+#view .activity .project {padding:12px;background:var(--surface);border-radius:14px;border:1px solid var(--line)}
+#view .activity section h2 {margin-bottom:14px}
+#view .recovery {max-width:560px;margin:8vh auto;padding:24px;overflow-wrap:anywhere}
+#view .recovery .card {background:var(--chip);border:none}
+#view .clip-list .clip-jump[aria-expanded=true] {color:var(--accent)}
+#view .clip-list .btns {display:flex;gap:10px}
+#view .clip-list .btns[hidden] {display:none}
+#view .clip-list .btns button {flex:1}
+#view .clip-list .clip-jump .clip-time {display:block}
+#view .clip-list .clip-jump small:empty {display:none}
+#view .clip-list .clip-jump small:not(.clip-time) {line-height:1.4}
+#app:not(:has(.workspace)) .top #theme svg {width:21px;min-width:21px;height:21px}
+#view .preferences {display:grid;gap:22px;grid-template-columns:minmax(0,1fr)}
+#view .preferences :is(.preference,.video-defaults) {padding:22px;border-radius:16px}
+#view .preferences .preference-stack {gap:18px}
+#view .launcher .type {background:var(--surface);border:1px solid var(--line);border-radius:14px}
+#view .launcher .type strong {font:21px Georgia,serif}
+#view .review-details :is(.review-caption,.review-songs) {border:0;padding:0}
+#view .review-head .back {padding:0 10px}
+@media(min-width:720px) {
+  #app:not(:has(.workspace)) {padding:0 0 60px}
+  #app:not(:has(.workspace)) .top {position:static;inset:auto;display:flex;flex-direction:row;align-items:center;height:auto;width:100%;min-height:65px;padding:8px 2vw;gap:24px;overflow:visible;border-right:none}
+  #app:not(:has(.workspace)) .top :is(.tabs,.top-right) {display:flex;flex-direction:row;align-items:center;position:static;margin:0;gap:6px}
+  #app:not(:has(.workspace)) .top .top-right {margin-left:auto}
+  #app:not(:has(.workspace)) .top .tabs a {flex:none;width:auto;min-height:44px;flex-direction:row;padding:0 14px;border:none;border-radius:10px;font-size:14px}
+  #app:not(:has(.workspace)) .top .tabs a.on {background:var(--accent-bg);color:var(--accent)}
+  #app:not(:has(.workspace)) .top .online {border:none;margin:0;padding:0}
+  #app:not(:has(.workspace)) #theme {font-size:0;width:44px;min-height:44px;padding:10px}
+  #view:not(:has(> .workspace)) {width:min(94%,1320px);margin:0 auto;padding:40px 12px;gap:22px}
+  #view:has(> .project-picker,> .library,> .preferences,> .shelf,> .vault-page,> .review,> .launcher,> .clip-list) {max-width:1320px}
+  #view:has(.clip-upload,.composition,.words,.live-panel,.account-page) {max-width:980px}
+  .clip-options {align-self:start}
+  .review-source,.vault-actions {align-self:start}
+  .post-lane > .project:first-of-type {display:block}
+  .library .post-lane > .project:first-of-type .preview {aspect-ratio:1.85;background:var(--chip)}
+  .library .post-lane > .project:first-of-type .details {margin-top:10px}
+}
+@media(max-width:980px) {
+  .library .post-board {grid-template-columns:minmax(0,1fr)}
+  #app:not(:has(.workspace)) .top .online {display:none}
+}

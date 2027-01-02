@@ -3,7 +3,7 @@
 const PROJECTS = "/api/projects";
 function projectSummary(p) {
   return p.ratio + " · " +
-    duration(p.duration_ms / 1000) + " · " + new Date(p.saved_at).toLocaleString();
+    duration(p.duration_ms / 1000) + " · " + new Date(p.saved_at).toLocaleDateString(undefined, { month:"short", day:"numeric", year:"numeric" });
 }
 
 async function openWorkspace(id) {
@@ -26,20 +26,36 @@ async function openWorkspace(id) {
     if (picker.files.length) start(picker.files[0]);
   } });
   const create = el("button", { class: "btn", text: "Choose video", onclick: () => picker.click() });
+  const maxSize = limits.max_import_bytes >= 1e9 ? (limits.max_import_bytes / 1e9) + " GB" : (limits.max_import_bytes / 1e6) + " MB";
   const status = el("p", { role: "alert" });
+  const progress = el("progress", { hidden:true, "aria-label":"Creating project" });
+  const search = el("input", { type:"search", class:"text", placeholder:"Search projects", "aria-label":"Search projects" });
+  const count = el("p", { class:"muted", role:"status" });
+  function filter() {
+    const term = search.value.trim().toLocaleLowerCase();
+    let found = 0;
+    for (const entry of list.children) {
+      entry.hidden = !entry.querySelector("strong").textContent.toLocaleLowerCase().includes(term);
+      if (!entry.hidden) found++;
+    }
+    count.textContent = found ? "" : term ? "No matching projects." : "Your saved projects will appear here.";
+  }
+  search.oninput = filter;
   async function start(file) {
     if (create.disabled) return;
     if (file && ((!file.type.startsWith("video/") && !/\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(file.name)) || file.size > limits.max_import_bytes)) {
-      status.textContent = "Choose a video within the import limit.";
+      status.textContent = "Choose a video up to " + maxSize + " for the timeline.";
       picker.value = "";
       return;
     }
     create.disabled = true;
+    progress.hidden = false;
+    status.textContent = "Creating project…";
     let doc;
     try {
       doc = await api(PROJECTS, { json: { name: file?.name.replace(/\.[^.]+$/, "").slice(0, limits.max_name || 80) || "Untitled project" } });
       if (file) {
-        status.textContent = "Importing…";
+        status.textContent = "Importing " + file.name + " · Keep this page open.";
         const item = await api(PROJECTS + "/" + doc.id + "/assets?name=" + enc(file.name), { method:"POST", body:file });
         doc.tracks.find(t => t.kind === "sequence").clips.push({ asset_id:item.id, in_ms:0, out_ms:item.duration_ms ?? 5000, props:{} });
         await api(PROJECTS + "/" + doc.id, { method:"PUT", json:{ base_revision:doc.revision, name:doc.name,
@@ -51,13 +67,22 @@ async function openWorkspace(id) {
       status.textContent = (doc ? "Project created. " : "") + error.message;
       picker.value = "";
       create.disabled = false;
+    } finally {
+      progress.hidden = true;
     }
   }
   const root = el("section", { class: "project-picker overview", ondragover:e => e.preventDefault(),
     ondrop:e => { e.preventDefault(); if (e.dataTransfer.files.length) start(e.dataTransfer.files[0]); } },
-    el("h1", { text:"Projects" }), picker,
-    el("div", { class:"ws-drop" }, el("h2", { text:"Drop a video here" }), create,
-      el("button", { class:"btn secondary", text:"Empty project", onclick:() => start() })), status, list);
+    el("div", { class:"studio-heading" }, el("h1", { text:"Projects" }), picker,
+      el("div", { class:"project-start" }, create,
+        el("button", { class:"btn secondary", text:"Empty project", onclick:() => start() }))),
+    progress, status,
+    el("div", { class:"intake" },
+      el("div", {}, el("h2", { text:"Working with a long recording?" }),
+        el("p", { text:"Choose or drop a video up to " + maxSize + " for the timeline." +
+          (limits.moments ? " Open Words to find moments and save each one as a new project." : "") })),
+      el("a", { href:"#/upload", text:"Upload for clips" }), el("a", { href:"#/videos", text:"Browse videos" })),
+    el("div", { class:"studio-heading" }, el("h2", { text:"Saved projects" }), search), count, list);
 
   let request = 0;
   root.refreshProjects = async () => {
@@ -66,9 +91,11 @@ async function openWorkspace(id) {
       const projects = await api(PROJECTS);
       if (mine !== request) return;
       const focus = list.querySelector(":focus")?.href;
-      list.replaceChildren(...projects.map(p => el("a", { class: "type", href: "#/workspace/" + p.id },
+      list.replaceChildren(...projects.map(p => el("a", { class: "type", href: "#/workspace/" + p.id, title:new Date(p.saved_at).toLocaleString() },
+        el("span", { class:"project-format", "aria-hidden":"true" }, el("span", { style:"aspect-ratio:" + (limits.ratios.includes(p.ratio) ? p.ratio.replace(":", "/") : "1") })),
         el("span", { class: "t" }, el("strong", { text: p.name || "Untitled project" }),
           el("span", { class: "small", text: projectSummary(p) })), "→")));
+      filter();
 
       if (focus) [...list.children].find(a => a.href === focus)?.focus({ preventScroll: true });
     } catch (error) {
@@ -101,6 +128,8 @@ function layerStart(clips, layer) {
   }
   return null;
 }
+
+const listening = data => typeof data.share === "number" ? "Listening… " + Math.round(data.share * 100) + "%" : "Listening…";
 
 function workspaceScreen(project, limits, previewOnly = false) {
   const state = { project_id: project.id };
@@ -841,9 +870,10 @@ function workspaceScreen(project, limits, previewOnly = false) {
       choose.title = choose.textContent;
       if (item.kind === "video" && item.status !== "missing") {
         if (!thumbnails.has(item.id)) thumbnails.set(item.id, el("span", { class:"ws-thumb" }));
-        choose.prepend(thumbnails.get(item.id));
+        choose.prepend(el("span", { class:"ws-thumb-frame" }, thumbnails.get(item.id)));
       } else if (item.kind === "image" && item.status !== "missing") {
-        choose.prepend(el("img", { class:"ws-thumb", src:item.url, alt:"", loading:"lazy" }));
+        choose.prepend(el("span", { class:"ws-thumb-frame" },
+          el("img", { class:"ws-thumb", src:item.url, alt:"", loading:"lazy" })));
       }
       if (limits.music && item.kind === "audio") {
         const music = button("Music", () => {
@@ -1713,7 +1743,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         if (slot.dataset.caption !== key) continue;
         const clip = state.clips.find(one => one.id === slot.dataset.clip);
         slot.textContent = clip && captionText(clip, data.lines) ||
-          (data.state === "ready" ? "No speech" : data.state === "error" ? "Captions unavailable" : "Listening…");
+          (data.state === "ready" ? "No speech" : data.state === "error" ? "Captions unavailable" : listening(data));
       }
     } catch (error) {
       captions.delete(key);
@@ -1732,6 +1762,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         })
         .then(blob => life.signal.aborted ? null : URL.createObjectURL(blob))
         .catch(error => {
+          strips.delete(key); // Allow a later paint to recover from a failed first request.
           if (!life.signal.aborted) notice.textContent = error.message;
           return null;
         });
@@ -2366,7 +2397,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
     const path = basePath + "/assets/" + c.asset_id + "/moments";
     const box = el("div", { class:"ws-moments", "aria-live":"polite" });
     inspector.append(box);
-    const find = button("Find the best moments", () => check("POST"));
+    const find = button("Find the best moments", () => check("POST"), "primary");
     box.append(find);
 
     function result({ start_ms, end_ms, why, text }) {
@@ -2405,8 +2436,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
           status.textContent = error.message;
         }
       });
-      return el("div", {}, el("strong", { text:duration((end_ms - start_ms) / 1000) + " long, at " + duration(start_ms / 1000) }),
-        why && hint(why), hint(first), row(jump, keep), make, status);
+      return el("div", { class:"moment" },
+        el("small", { text:duration(start_ms / 1000) + " – " + duration(end_ms / 1000) + " · " + duration((end_ms - start_ms) / 1000) }),
+        el("strong", { text:first }), why && hint(why), row(jump, keep), make, status);
     }
     async function check(method = "GET") {
       find.disabled = true;
@@ -2423,7 +2455,9 @@ function workspaceScreen(project, limits, previewOnly = false) {
         if (data.state === "error") box.append(hint(data.error || "Could not find moments."));
         if (data.state === "ready") {
           if (!data.moments.length) box.append(hint("No separate moments were found."));
-          else box.append(...data.moments.map(result));
+          else box.replaceChildren(el("h3", { text:"Best moments (" + data.moments.length + ")" }),
+            hint("Make a new project to keep this timeline intact. Keep only this replaces the current cut."),
+            ...data.moments.map(result), find);
         }
       } catch (error) {
         box.replaceChildren(find, hint(error.message));
@@ -2445,7 +2479,7 @@ function workspaceScreen(project, limits, previewOnly = false) {
         }
         if (!box.isConnected || life.signal.aborted) return;
         if (data.state === "queued" || data.state === "running") {
-          box.replaceChildren(hint(data.state === "queued" ? "Queued…" : "Listening…"));
+          box.replaceChildren(hint(data.state === "queued" ? "Queued…" : listening(data)));
           setTimeout(() => { if (box.isConnected) words(); }, 2000);
           return;
         }
@@ -2604,9 +2638,13 @@ function workspaceScreen(project, limits, previewOnly = false) {
     if (!c) return inspector.append(hint("Select a clip."));
     inspector.append(el("h3", { text:item.name }));
     const timed = ["audio","video"].includes(item.kind);
+    const hasMoments = limits.moments && timed && item.status !== "missing" && item.duration_ms > 120000;
+    if (pane === "Clip" && hasMoments) {
+      inspector.prepend(button("Open moments in Words", () => openPane("Words"), "primary"));
+    }
     if (pane === "Words") {
       if (timed && item.status !== "missing") {
-        if (limits.moments && item.duration_ms > 120000) showMoments(c);
+        if (hasMoments) showMoments(c);
         if (limits.words) showWords(c);
       }
       else if (!timed) inspector.append(hint("Select a video or sound file."));
@@ -2725,11 +2763,19 @@ function workspaceScreen(project, limits, previewOnly = false) {
     paint();
     return root;
   }
-  const resized = new ResizeObserver(() => { if (!dragging) showTracks(); });  // the first drawing is made off the page
+  // First paint may run detached or while the phone sheet hides the timeline.
+  const resized = new ResizeObserver(() => {
+    if (!dragging && scroll.clientWidth) showTracks();
+  });
   resized.observe(scroll);
-  life.signal.addEventListener("abort", () => resized.disconnect());
+  resized.observe(tracks);
+  life.signal.addEventListener("abort", () => {
+    resized.disconnect();
+    cancelAnimationFrame(filling);
+  });
   const assistant = (limits.proposals || limits.pauses) && timelineAssistant();
   listRenders();
   renderCut();
+  filling = requestAnimationFrame(fillFilms);
   return root;
 }

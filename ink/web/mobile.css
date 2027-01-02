@@ -158,3 +158,28 @@ html { scroll-padding-block: 58px calc(90px + env(safe-area-inset-bottom)); }
   #view .ws-project {padding-block:2px}
   #view > .workspace > .ws-stage {padding:0}
 }
+#app:not(:has(.workspace)) .top {margin-inline:-16px;padding-inline:16px}
+#app:not(:has(.workspace)) .top .online {display:flex}
+#view:not(:has(> .workspace)) {padding-top:18px;margin-top:0;gap:16px}
+#view .project-picker {gap:18px}
+#view .project-picker .project-start {width:100%}
+.project-start button {flex:1;padding-inline:6px}
+#view .intake {padding:16px;gap:10px}
+#view .intake a {flex:auto;font-size:13px;padding:0 6px}
+#view .studio-heading input {width:100%}
+#view .project-picker .types {grid-template-columns:minmax(0,1fr)}
+#view .project-picker .type:not([hidden]) {grid-template-columns:60px minmax(0,1fr) auto;gap:10px}
+.project-format {height:62px}
+.project-format span {max-width:56px;height:39px}
+#view .library .v-head h1 {width:100%}
+#view .v-head a {flex:auto;padding:0 8px;font-size:13px}
+#view .library .chips {flex-wrap:nowrap;overflow:auto}
+#view .library .post-board {grid-template-columns:minmax(0,1fr)}
+#view .post-lane {padding:14px}
+#view .preferences :is(.preference,.video-defaults),#view .clip-upload > div,.clip-options,.vault-actions,.review-source,.review:not(.clip-screen) .review-details,.words .word-fields,.composition {padding:14px}
+#view:not(:has(.workspace)) :is(input.text,textarea.text,select.text) {font-size:16px}
+#view .ws-picker form.ws-row {display:grid;grid-template-columns:minmax(0,1fr) auto}
+#view .ws-picker .ws-row input {grid-column:1/-1;width:100%;flex-basis:100%}
+#view .ws-assets {grid-template-columns:repeat(2,minmax(0,1fr))}
+#view .ws-assets .ws-row:only-child {grid-column:1/-1}
+#view .ws-moments button {min-height:44px}

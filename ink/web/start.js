@@ -29,8 +29,8 @@ async function activityScreen(refresh) {
     const title = sections.find(([, states]) => states.includes(job.state))?.[0] || "Needs attention";
     groups.get(title).push(job);
   }
-  return [el("div", { class: "overview" },
-    el("div", { class: "row" }, el("h1", {}, "Project ", el("em", {}, "activity")),
+  return [el("div", { class: "overview activity" },
+    el("div", { class: "row" }, el("h1", {}, "Activity"),
       el("a", { href: "#/home", text: "Overview" })),
     !jobs.length && el("p", { class: "muted", text: "No open projects. Start one from Overview." }),
     ...Array.from(groups, ([title, rows]) => rows.length ? el("section", {},
@@ -275,7 +275,7 @@ function uploadScreen() {
   const meter = el("div", { class: "scene-stack", hidden: true }, progress, el("div", { class: "row" }, status, cancel));
   const form = el("form", { class: "clip-screen clip-upload scene-stack", onsubmit: upload },
     el("div", { class: "scene-stack" },
-      el("label", { class: "field" }, "Upload one", file),
+      el("label", { class: "field" }, "Choose a recording", file),
       el("p", { class: "muted", text: "Choose a video up to 2 hours long from this device." })),
     el("div", { class: "scene-stack" }, el("label", { class: "field" }, "Title (optional)", title),
       error, go, meter));
@@ -316,7 +316,8 @@ function uploadScreen() {
     xhr.send(video);
   }
   form.dispose = () => { life.abort(); request?.abort(); };
-  return [...header("Upload and edit", "#/words"), account.field, form];
+  return [...header("Upload video", "#/workspace"), account.field, form,
+    el("a", { class:"back", href:"#/videos", text:"Browse recordings on the laptop" })];
 }
 
 function duration(seconds) {
@@ -363,7 +364,7 @@ function videoScreen(initialId) {
     ondragleave: e => { if (!shelf.contains(e.relatedTarget)) shelf.classList.remove("dropping"); },
     ondrop: e => { e.preventDefault(); shelf.classList.remove("dropping"); add(e.dataTransfer.files); }
   }, el("div", { class: "v-main" },
-    el("div", { class: "v-head" }, el("h1", {}, "Your ", el("em", {}, "videos")),
+    el("div", { class: "v-head" }, el("h1", {}, "Videos"),
       button("Folders", () => folders.showModal()), button("Add videos", () => picker.click(), true)),
     picker, transfers, errors, el("div", { class: "v-tools" }, search, status), grid, more), panel, folders);
   let videos = [], limit = 48, selected, revision = 0, timer;
