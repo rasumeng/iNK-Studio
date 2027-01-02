@@ -727,6 +727,10 @@ def _run(root, config, project_id, record, note, tell, made):
             look = {**props, **_props_of(plan["look"])}
             pictures, wrong, unsaid = inspect(root, config, project_id, edited, shots, plan["theme"], canvas, face,
                                               _room(canvas, look)[0], said, ours)
+            if not pictures:  # no graphics to look at: the edited video itself, for its framing
+                at = [_seconds(edited) * (i + 0.5) / LOOKS for i in range(LOOKS)]
+                pictures = paint.sheets(sequence.stills(root, config, project_id, edited, [round(t * 1000) for t in at]),
+                                        [f"{t:.1f} s" for t in at])
         except ValueError as e:  # code that never ends, say: the editor gets the chance to put it right
             if turn == ROUNDS:
                 raise

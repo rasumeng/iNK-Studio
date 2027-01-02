@@ -232,3 +232,9 @@ def test_a_split_does_not_end_a_caption_but_a_cut_does():
 
     clips = [part(0, 1000), part(1000, 1060, scale=115), part(1060, 2000), part(2400, 3000), part(3000, 4000, caption_place="High")]
     assert [words.run(clips, n) for n in range(5)] == [(0, 2000)] * 3 + [(2400, 3000), (3000, 4000)]
+
+
+def test_quick_speech_never_joins_every_word_of_the_word_style():
+    said = [(f"word{i}", i * 330) for i in range(20)] + [(f"fast{i}", 6600 + i * 120) for i in range(20)]
+    shown = words.lines(said, 0, 9500, "Word")
+    assert [len(line["words"]) for line in shown[:19]] == [1] * 19 and max(len(line["words"]) for line in shown) == 2
