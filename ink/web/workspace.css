@@ -471,3 +471,25 @@
 .workspace .ws-assets .ws-row:only-child .ws-thumb-frame {grid-template-rows:130px}
 .workspace .ws-assets .ws-row button:first-child {text-align:center}
 .workspace .ws-moments .moment p:empty {display:none}
+
+/* Music auditions follow the green music lane. */
+.workspace .ws-music-picker {width:min(94vw,640px);overflow-wrap:anywhere}
+.ws-moods {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.workspace .ws-moods button {padding-inline:2px;font-size:14px}
+.workspace .ws-moods button[aria-pressed=true] {background:#d5eee4;color:#185746;border-color:currentColor}
+[data-theme=dark] .workspace .ws-moods button[aria-pressed=true] {background:#18473c;color:#bcf5de}
+.ws-tune {display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;align-items:center;border-top:1px solid var(--line);padding:12px 0;font-variant-numeric:tabular-nums}
+.ws-tune small {display:block;color:var(--muted)}
+.ws-tune small:first-of-type:not([role]):has(+ small:not([role])),.ws-tune [role=status] {color:var(--accent)}
+.workspace .ws-tune button {padding-inline:9px}
+.workspace :is(.ws-music-picker,.ws-credit) button,.workspace .ws-song[data-music=empty] {min-height:44px;min-width:44px}
+.ws-music-picker > p:last-child,.ws-credit {font-size:14px;line-height:1.45}
+.ws-credit {overflow-wrap:anywhere;white-space:pre-wrap;user-select:text}
+.ws-credit > div {padding:10px;background:var(--chip);border-radius:7px;margin-bottom:8px}
+.ws-music-picker button:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
+
+/* Keep the picker heading and close action compact on narrow screens. */
+.ws-music-picker > .ws-row {align-items:center;gap:12px;flex-wrap:nowrap}
+.ws-music-picker > .ws-row h3 {margin:0}
+#view .workspace .ws-music-picker > .ws-row button {flex:0 0 auto;width:auto;margin-left:auto}
+.ws-music-picker .ws-moods + [role=status] {margin:8px 0 12px}

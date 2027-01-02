@@ -113,7 +113,8 @@ def _sources(root, config, project_id, doc):
 def prepare(root, config, project_id, number, kind, own_audio=(), mark=False):
     """Check a render can be made and record it. Returns the record.
 
-    Sound files are silent in an export unless named in own_audio: the author says each is their own reading.
+    Sound files are silent in an export unless named in own_audio: the author says each is their own reading. A song from
+    the music library (ink/music.py) is heard, as its licence allows, and "credits" holds what has to be written with the post.
     mark: an export says "Edited by iNK Studio", small and at the top."""
     if kind not in KINDS:
         raise ValueError("kind is preview or export")
@@ -133,7 +134,8 @@ def prepare(root, config, project_id, number, kind, own_audio=(), mark=False):
     if type(mark) is not bool:
         raise ValueError("mark is true or false")
     mark = mark and kind == "export"
-    own = sorted(set(own_audio)) if kind == "export" else []
+    licensed = {i: a["source"]["credit"] for i, (a, _) in sources.items() if i in sounds and a["source"].get("credit")}
+    own = sorted({*own_audio, *licensed}) if kind == "export" else []
     silenced = sorted(sounds - set(own)) if kind == "export" else []
     captioned = {c["asset_id"] for c in clips if c["asset_id"] and c["props"].get("captions") == "On"}
     fixed = {i: f for i in sorted(captioned) if (f := words.fixes(root, project_id, sources[i][0]))}
@@ -142,7 +144,7 @@ def prepare(root, config, project_id, number, kind, own_audio=(), mark=False):
     render_id = f"{kind}-" + hashlib.sha256(json.dumps(drawn, sort_keys=True).encode()).hexdigest()[:16]
     size = KINDS[kind][0]
     width, height = (int(n * size) // 2 * 2 for n in SIZES[doc["ratio"]])  # x264 takes only even sizes
-    record = {"id": render_id, "kind": kind, "revision": number, "own_audio": own, "mark": mark, "silenced": silenced,
+    record = {"id": render_id, "kind": kind, "revision": number, "own_audio": own, "mark": mark, "silenced": silenced, "credits": sorted(set(licensed.values())) if kind == "export" else [],
               "width": width, "height": height, "duration_ms": round(sum(_frames(clips)) * 1000 / FPS / style.speed(doc.get("style", "calm"))), "fixes": fixed, "error": None}
     path = _record(projects._folder(root, project_id), render_id)
     path.parent.mkdir(exist_ok=True)
