@@ -239,7 +239,8 @@ def lines(words, in_ms, out_ms, style="Clean", pieces=()):
         edges = [0, len(said)] if piece else _breaks(said, MOST[style])
         made += [(piece, said[a:b]) for a, b in zip(edges, edges[1:])]
     for i in range(len(made) - 2, -1, -1):  # words said too quickly to read alone are shown with the next ones
-        if made[i][0] is made[i + 1][0] is None and made[i + 1][1][0][1] - made[i][1][0][1] < QUICK:
+        if (made[i][0] is made[i + 1][0] is None and made[i + 1][1][0][1] - made[i][1][0][1] < (QUICK / 2 if style == "Word" else QUICK)
+                and len(made[i][1]) + len(made[i + 1][1]) <= 2 * MOST[style]):  # or quick speech would join them all
             made[i:i + 2] = [(None, made[i][1] + made[i + 1][1])]
     out, seconds = [], (ends - begins) / clip.FPS
     for n, (piece, said) in enumerate(made):

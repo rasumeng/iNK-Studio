@@ -281,6 +281,7 @@ def test_a_style_is_made_of_its_own_shots(client, root, files, editor):
     made = _ask(client, url, revision)
     assert made["state"] == "ready", made["error"]
     assert "ready-made shots" in editor[0][1][0] and "# One good shot" not in editor[0][0][0]
+    assert all(pictures for _, pictures, _ in editor[0])  # with no graphics it is shown the edited video
     assert made["graphics"] == [] and made["stock"][0]["words"] == "sea birds" and made["stock"][0]["end_ms"] > 0
     assert {c["props"]["caption_style"] for c in made["result"]["tracks"][0]["clips"]} == {"Word"}
     assert {c["props"]["caption_size"] for c in made["result"]["tracks"][0]["clips"]} == {120}
