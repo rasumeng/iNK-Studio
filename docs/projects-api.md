@@ -131,9 +131,27 @@ The optional track `{"id": "t_…", "kind": "music", "clips": [song]}` holds no 
 - It starts with the video and plays under everything until the video or the song ends; it does not loop. The last
   `fade_ms` before that fade linearly to silence. The speech is no quieter and the video no longer.
 - A preview plays it. An export leaves it out and lists it in `silenced` unless its id is in `own_audio`, as for sounds
-  on the sequence.
+  on the sequence. A song from the music library is the exception: see below.
 - Pause cutting, proposals, restore and rename keep it. Extract does not copy it. No proposal operation touches it and
   nothing about it is sent to a model.
+
+### The music library
+
+`capabilities.music.library` is true. The songs are Kevin MacLeod's (incompetech.com), all CC BY 4.0: free also for posts that
+earn money, as long as the credit goes with the post. The catalogue is downloaded once a week and searched on the laptop.
+
+| Request | Body | Answer |
+|---|---|---|
+| `GET /api/projects/{id}/music?mood=&page=` | | `{mood, moods, by, songs, more}` |
+| `POST /api/projects/{id}/music` | `{song}` | `{asset, volume}`: the song among the project's files, and the volume that keeps it under the speech |
+| `GET /api/music/{song}` | | the song itself (MP3), downloaded first when it is new |
+
+- Without `mood` the local model chooses it from the words heard so far, which can take a minute when it starts cold. `by`:
+  `model`, `words` (rules, without the model), `author` (a `mood` was given) or `start` (nothing was heard yet).
+- A song: `{id, title, seconds, bpm (0: unknown), feel, instruments, short (it ends before the video), url}`.
+- The asset has `source.song`, `source.credit` and `source.licence`. Adding it does not change the timeline: the page saves the
+  `music` track as for any sound. The same song is added once.
+- An export plays it without `own_audio` and has its credit in `credits`, to be pasted into the caption or description.
 
 ### Time
 
@@ -269,7 +287,7 @@ differently or written to.
 ### Sound in an export
 
 The sound of video assets is included at the clip's volume. **Sound files (`kind: "audio"`), the music included, are silent
-unless their ids are in `own_audio`**, which means the author says each one is their own reading. The studio does not
+unless their ids are in `own_audio`** or they come from the music library, which means the author says each one is their own reading. The studio does not
 bundle songs.
 `silenced` lists what was left out. The choice is per render and is not saved. Loudness is not normalised, so the
 export keeps the levels of the preview.

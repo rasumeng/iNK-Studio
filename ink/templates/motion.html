@@ -191,6 +191,21 @@
     return e.tagName === "CANVAS" || !clear(s.backgroundColor) || s.backgroundImage !== "none" || parseFloat(s.borderTopWidth) + parseFloat(s.borderLeftWidth) > 0;
   }
 
+  /* How much of a box of letters a drawn shape touches, from 0 to 1. The drawing itself counts, not the box around it. */
+  function touching(e, r) {
+    const near = { left: r.left - 8, right: r.right + 8, top: r.top - 8, bottom: r.bottom + 8 };
+    if (!(e instanceof SVGGeometryElement)) return across(near, e.getBoundingClientRect()) / area(near);
+    const to = e.getScreenCTM()?.inverse(), s = getComputedStyle(e), filled = s.fill !== "none" && +s.fillOpacity > 0.1;
+    const outlined = s.stroke !== "none" && +s.strokeOpacity > 0.1;
+    let hits = 0, all = 0;
+    for (let y = near.top; y <= near.bottom; y += 4) for (let x = near.left; x <= near.right; x += 4) {
+      const p = to && new DOMPoint(x, y).matrixTransform(to);
+      all++;
+      if (p && (filled && e.isPointInFill(p) || outlined && e.isPointInStroke(p))) hits++;
+    }
+    return hits / all;
+  }
+
   /* What a careful editor would notice in the frame on screen: words or drawings cut off, too small, on the face, in the
      way of the phone's buttons, on top of each other, or saying the same as the captions. */
   function look(i) {
@@ -228,6 +243,11 @@
       const name = `the <${e.tagName.toLowerCase()}${e.getAttribute("class") ? "." + e.getAttribute("class").split(" ")[0] : ""}> drawing`;
       if (face && across(r, face) > 0.08 * area(face)) found.push(`${name} is on the speaker's face`);
       // A ground line or a wall may leave the picture. Of anything else most has to be inside.
+      for (const t of texts) {  // words inside a shape, and a thin line under them, are meant; r has no outline in it
+        if (Math.min(wide, high) < 24 || !across({ left: t.r.left - 40, right: t.r.right + 40, top: t.r.top - 40, bottom: t.r.bottom + 40 }, r)) continue;
+        const part = touching(e, t.r);
+        if (part > 0 && part < 0.85) found.push(`${name} touches ${t.name}: leave clear room between them`);
+      }
       const box = { left: r.left, top: r.top, right: r.right + 1, bottom: r.bottom + 1 };
       if (wide < 0.8 * W && across(box, safe) < 0.6 * area(box)) found.push(`${name} is outside the area to keep to`);
     }

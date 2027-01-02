@@ -12,7 +12,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - **Never commit private content**: poems, the signature, account handles. They live in the jobs folder
   (default `~/ink-jobs`, outside the repo) and in gitignored `config.json`. Tests use text written for the tests.
 - **No real names, handles or file metadata in anything exported** (slides, captions, song lists).
-- Songs are titles only. Never download or bundle audio. The only sound a reel may carry is a reading of its own text:
+- Never bundle audio. Popular songs are titles only and are added in the app that posts. The one music the studio downloads is
+  a song the author picks from the free library (`ink/music.py`, CC BY 4.0) for a project; its credit always travels with it.
+  Otherwise the only sound a reel may carry is a reading of its own text:
   the author's recording or a computer voice the author picked, kept in the job folder as `voice.wav`, or the sound of the
   video they uploaded; the vault gets only the finished video. Spotify links are
   search links made on the phone; `songs.txt` stays titles only.
@@ -75,6 +77,9 @@ Python engine; slides are HTML/CSS rendered to PNG by headless Chromium (Playwri
 - `ink/stock.py`: free pictures and clips from Pixabay, only when the author searches or their request to the animated edit asks for real
   pictures (then the editor picks, `pictures` in `ink/motion.py`, and the author can swap it). Only the search words leave the
   laptop, the key stays in `config.json` (never in a log, error or answer), and the page each came from is saved with the post
+- `ink/music.py`: free songs for a project from Kevin MacLeod's catalogue (incompetech.com), by mood. The local model picks the mood,
+  rules rank the songs. Nothing about the project leaves the laptop. An export plays them without asking and lists `credits`. Songs
+  listened to are kept in `<jobs>/.music`
 - `ink/voice.py`: the author's recording and when each word is said (Parakeet, optional `[voice]` install)
 - `ink/speak.py`: computer voices that read a generated reel (Pocket TTS, same install). Check a voice's own licence before
   adding it: some are non-commercial (`paid: False`)

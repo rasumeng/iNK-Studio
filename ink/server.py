@@ -23,13 +23,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from starlette.requests import ClientDisconnect
 
-from ink import buffer, clip, cutout, editor, frame, framing, helper, jobs, live, llm, moments, motion, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
+from ink import buffer, clip, cutout, editor, frame, framing, helper, jobs, live, llm, moments, motion, music, notify, poem, profile, projects, proposals, recording, reel, scene, sequence, shelf, speak, stock, usual, vault, voice, words
 
 WEB = Path(__file__).parent / "web"
 FONTS = Path(__file__).parent / "fonts"
 DESIGN = Path(__file__).parent / "templates"
 COOKIE = "ink_token"
-API_VERSION = 35  # bump together with API_VERSION in web/app.js when the page needs new fields
+API_VERSION = 36  # bump together with API_VERSION in web/app.js when the page needs new fields
 MAX_POEM = 20_000  # characters
 STAGE_LABELS = {
     "listen": "Listening to your video",
@@ -1384,6 +1384,23 @@ def create_app(config=None, run=None, token=None, pairing=None):
             path = Path(tmp) / "asset"
             path.write_bytes(data)
             return _project(projects.import_asset, root, config, project_id, path, f"Pixabay {kind} {chosen}", page, changed=True)
+
+    @app.get("/api/projects/{project_id}/music")
+    def project_music(project_id: str, mood: str | None = None, page: int = 1):
+        """Songs that fit what the project says, or the mood the author chose."""
+        return _project(music.suggest, root, config, project_id, mood, page)
+
+    @app.post("/api/projects/{project_id}/music")
+    def project_song(project_id: str, payload: dict = Body(...)):
+        """Download one song into the project, with its credit and the volume that keeps it under the speech."""
+        if set(payload) != {"song"} or not isinstance(payload["song"], str):
+            raise HTTPException(400, "give the id of a song")
+        return _project(music.add, root, config, project_id, payload["song"], changed=True)
+
+    @app.get("/api/music/{song_id}")
+    def music_listen(song_id: str):
+        found = _project(music.file, root, song_id)
+        return FileResponse(found[0], media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.post("/api/projects/{project_id}/assets/reference")
     def project_reference(project_id: str, payload: dict = Body(...)):

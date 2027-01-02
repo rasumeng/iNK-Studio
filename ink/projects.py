@@ -82,7 +82,7 @@ class Unsupported(ValueError):
 
 def capabilities():
     return {"schema": SCHEMA, "timebase": TIMEBASE, "ratios": list(RATIOS), "tracks": list(TRACKS), "max_tracks": len(TRACKS),
-            "split": SPLIT, "music": {"volume": {"default": SONG_VOLUME, "min": 0, "max": 100}, "fade_ms": SONG_FADE_MS},
+            "split": SPLIT, "music": {"volume": {"default": SONG_VOLUME, "min": 0, "max": 100}, "fade_ms": SONG_FADE_MS, "library": True},
             "max_layers": MAX_LAYERS, "captions": {"max": MAX_PIECES, "max_text": MAX_CAPTION, "props": CAPTION_PROPS}, "places": {k: list(v) for k, v in PLACES.items()},
             "max_clips": MAX_CLIPS, "shortest_ms": SHORTEST, "longest_still_ms": LONGEST_STILL,
             "max_name": MAX_NAME, "max_text": MAX_TEXT, "max_import_bytes": MAX_IMPORT,
@@ -581,16 +581,16 @@ def _add(folder, asset):
         jobs._write(folder / "assets.json", jobs._dump([*_assets(folder), asset]))
 
 
-def import_asset(root, config, project_id, uploaded, name, page=None, words=None):
+def import_asset(root, config, project_id, uploaded, name, page=None, words=None, more=None):
     """Keep an uploaded file, which is moved into the project. page: where on the web it came from. words: what the AI
-    editor searched for when it chose it."""
+    editor searched for when it chose it. more: what else to remember of where it came from."""
     folder = _folder(root, project_id)
     about, asset_id = inspect(uploaded), _new_id("a")
     ending = about.pop("ending")
     name = _text(Path(name.replace("\\", "/")).name[:200] or f"{about['kind']}.{ending}", "name", 200)
     (folder / "media").mkdir(exist_ok=True)
     asset = {"id": asset_id, "name": name, **about, "bytes": Path(uploaded).stat().st_size,
-             "source": {"type": "import", **({"page": page} if page else {}), **({"words": words} if words else {})}, "file": f"{asset_id}.{ending}"}
+             "source": {"type": "import", **({"page": page} if page else {}), **({"words": words} if words else {}), **(more or {})}, "file": f"{asset_id}.{ending}"}
     jobs.replace(uploaded, folder / "media" / asset["file"])
     _add(folder, asset)
     return asset_view(root, config, project_id, asset)
