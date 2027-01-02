@@ -158,7 +158,7 @@ def _looks(root, config, project_id, doc, sources, tell):
         if (asset and asset["kind"] == "video" and c["props"].get("fit") == "follow" and asset["id"] not in looks
                 and projects.wider(path, doc["ratio"])):
             try:  # without the speaker the middle is drawn
-                looks[asset["id"]] = framing.find(root, config, project_id, asset, tell=lambda _: tell(0))
+                looks[asset["id"]] = framing.find(root, config, project_id, asset, tell=lambda _: tell(0), doc=doc)
             except Cancelled:
                 raise
             except Exception as e:
@@ -410,7 +410,7 @@ def _draw(tmp, doc, sources, record, tell, heard, looks, side=None, folder=None)
                 follow = None
                 if props["fit"] == "follow" and asset["id"] in looks:
                     start = c["in_ms"] / 1000
-                    follow = frame.from_here(frame.camera(looks[asset["id"]], SIZES[doc["ratio"]]),
+                    follow = frame.from_here(framing.camera(looks[asset["id"]], SIZES[doc["ratio"]]),
                                              start, start + count / FPS)
                 sound = path if asset["kind"] == "video" or (
                     asset["kind"] == "audio" and asset["id"] not in record["silenced"]) else None
@@ -582,7 +582,7 @@ def _segment(out, c, count, props, still, path, sound, title, rise, width, heigh
             theirs = {**projects.DEFAULT_PROPS, **before["props"]}
             went = before["out_ms"] / 1000
             move = theirs["fit"] == "follow" and looks.get(before["asset_id"])
-            move = frame.from_here(frame.camera(move, (width, height)), went, went + BLEND / FPS) if move else None
+            move = frame.from_here(framing.camera(move, (width, height)), went, went + BLEND / FPS) if move else None
             old = add("-ss", went, "-t", (BLEND + 1) / FPS, *safe, "-i", path)
             graph.append(f"color=c=0x{theirs['background'][1:]}:s={width}x{height}:r={FPS}:d={BLEND / FPS},format=rgb24[behind]")
             graph.append(f"[{old}:v:0]{_framed(theirs, wide, high, width, height, fix, matrix, move)}[gone]")

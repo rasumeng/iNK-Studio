@@ -1401,7 +1401,7 @@ def create_app(config=None, run=None, token=None, pairing=None):
     def project_listen(project_id: str, asset_id: str):
         asset, name = _words_of(project_id, asset_id)
         if words.cached(root, project_id, asset) is None:
-            worker.task(name, lambda tell: words.start(root, config, project_id, asset))
+            worker.task(name, lambda tell: words.start(root, config, project_id, asset, lambda *about: words.listen(*about, tell)))
         return _words_view(project_id, asset, name)
 
     @app.put("/api/projects/{project_id}/assets/{asset_id}/words")
