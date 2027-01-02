@@ -142,7 +142,7 @@ def _look(given, what):
 
 def _keep_colours(look, ours):
     """Caption colours the editor chose that are not of the author's style are left out: the style's stay."""
-    allowed = {c.lower() for c in [*ours["colors"].values(), *ours["captions"].values(), "#ffffff", "#111111"]}
+    allowed = {c.lower() for c in [*ours["colors"].values(), ours["captions"]["color"], ours["captions"]["mark"], "#ffffff", "#111111"]}
     for key in ("color", "mark"):
         if key in look and str(look[key]).lower() not in allowed:
             del look[key]
