@@ -28,6 +28,38 @@ async function openWorkspace(id) {
   const create = el("button", { class: "btn", text: "Choose video", onclick: () => picker.click() });
   const maxSize = limits.max_import_bytes >= 1e9 ? (limits.max_import_bytes / 1e9) + " GB" : (limits.max_import_bytes / 1e6) + " MB";
   const status = el("p", { role: "alert" });
+  const undo = el("p", { class:"project-undo", role:"status" });
+  const bin = el("details", { class:"project-bin", hidden:true });
+  // Deleting only sets a project aside, so a mistaken tap costs nothing.
+  async function change(path, method, done, button) {
+    button.disabled = true;
+    status.textContent = "";
+    undo.replaceChildren();
+    try {
+      await api(PROJECTS + "/" + path, { method });
+      done?.();
+      await root.refreshProjects();
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
+    }
+  }
+  const act = (text, label, run) => el("button", { type:"button", class:"chip", text, "aria-label":label, onclick:e => run(e.currentTarget) });
+  const restore = (p, text = "Restore") => act(text, text + " " + p.name, button => change("deleted/" + p.id + "/restore", "POST", null, button));
+  const discard = p => act("Delete", "Delete " + p.name, button => change(p.id, "DELETE", () => {
+    undo.replaceChildren("Deleted “" + p.name + "”. ", restore(p, "Undo"));
+    undo.querySelector("button").focus();
+  }, button));
+  const size = bytes => bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(bytes / 1e6)) + " MB";
+  function showBin(gone) {
+    bin.hidden = !gone.length;
+    bin.replaceChildren(el("summary", { text:"Recently deleted (" + gone.length + ")" }), ...gone.map(p => el("div", { class:"project-gone" },
+      el("span", {}, el("strong", { text:p.name }), el("span", { class:"small", text:size(p.bytes) + " · " + projectSummary(p) })),
+      restore(p), act("Delete for good", "Delete " + p.name + " for good", button => {
+        if (confirm("Delete “" + p.name + "” for good? Its edits and the videos made from it in the studio are removed. Copies you downloaded and recordings in your folders stay. This cannot be undone."))
+          change("deleted/" + p.id, "DELETE", null, button);
+      }))));
+  }
   const progress = el("progress", { hidden:true, "aria-label":"Creating project" });
   const search = el("input", { type:"search", class:"text", placeholder:"Search projects", "aria-label":"Search projects" });
   const count = el("p", { class:"muted", role:"status" });
@@ -82,22 +114,23 @@ async function openWorkspace(id) {
         el("p", { text:"Choose or drop a video up to " + maxSize + " for the timeline." +
           (limits.moments ? " Open Words to find moments and save each one as a new project." : "") })),
       el("a", { href:"#/upload", text:"Upload for clips" }), el("a", { href:"#/videos", text:"Browse videos" })),
-    el("div", { class:"studio-heading" }, el("h2", { text:"Saved projects" }), search), count, list);
+    el("div", { class:"studio-heading" }, el("h2", { text:"Saved projects" }), search), undo, count, list, bin);
 
   let request = 0;
   root.refreshProjects = async () => {
     const mine = ++request;
     try {
-      const projects = await api(PROJECTS);
+      const [projects, gone] = await Promise.all([api(PROJECTS), api(PROJECTS + "/deleted")]);
       if (mine !== request) return;
-      const focus = list.querySelector(":focus")?.href;
-      list.replaceChildren(...projects.map(p => el("a", { class: "type", href: "#/workspace/" + p.id, title:new Date(p.saved_at).toLocaleString() },
+      const focus = list.querySelector("a:focus")?.href;
+      showBin(gone);
+      list.replaceChildren(...projects.map(p => el("div", { class:"project-row" }, el("a", { class: "type", href: "#/workspace/" + p.id, title:new Date(p.saved_at).toLocaleString() },
         el("span", { class:"project-format", "aria-hidden":"true" }, el("span", { style:"aspect-ratio:" + (limits.ratios.includes(p.ratio) ? p.ratio.replace(":", "/") : "1") })),
         el("span", { class: "t" }, el("strong", { text: p.name || "Untitled project" }),
-          el("span", { class: "small", text: projectSummary(p) })), "→")));
+          el("span", { class: "small", text: projectSummary(p) }))), discard(p))));
       filter();
 
-      if (focus) [...list.children].find(a => a.href === focus)?.focus({ preventScroll: true });
+      if (focus) [...list.querySelectorAll("a")].find(a => a.href === focus)?.focus({ preventScroll: true });
     } catch (error) {
       if (error instanceof NotPaired) { if (!root.isConnected) throw error; }
       status.textContent = error.message;
