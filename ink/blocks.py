@@ -89,7 +89,8 @@ def window(canvas, face):
     w = min(width * 0.78, max(width * 0.62, tall * 2))
     h = min(height * 0.48, max(height * 0.34, tall * 2.2))
     left = min(width - w - 40, max(40, cx - w / 2))
-    top = min(height - h - height * 0.08, max(height * 0.04, brow - tall * 0.6))  # the face is found below the hair
+    top = max(brow - tall * 0.6, min(brow - tall * 0.35, height * 0.27))  # clear of the hair, with room for the words above
+    top = min(height - h - height * 0.08, max(height * 0.04, top))
     return round(left), round(top), round(w), round(h)
 
 
@@ -192,7 +193,7 @@ def _big(said, gold, title, canvas, face, safe, **_):
         # height at most, which is what puts the word behind it and leaves it readable.
         hair = face["top"] - (face["bottom"] - face["top"]) * 0.2
         size = int(min(wide, (hair - safe["top"]) / 0.62, 640))
-        room = round(hair + size * 0.3) - top
+        room = round(hair + max(size * 0.3, (face["bottom"] - face["top"]) * 0.28)) - top  # a long word is small: lower still
     else:
         size = int(min(wide, room / 0.95, 640))
     css = (f".huge{{position:absolute;left:0;right:0;top:{top}px;height:{room}px;display:flex;justify-content:center;"
